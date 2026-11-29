@@ -684,12 +684,13 @@ function poTermsBadge(o) {
 // table (see customerGroupedHTML's own comment above for why that matters).
 const ORDER_LIST_COLUMNS = ['Order No', 'Client', 'Value', 'Status', 'Date', 'Promised Delivery', 'Customer PO', 'Annexure', ''];
 function orderRowHTML(o) {
-  return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>₹${fmt(o.order_value)}</td><td>${badge(o.status)}</td><td>${fmtDMY(o.order_date)}</td>
+  return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>₹${fmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${fmtDMY(o.order_date)}</td>
     <td>${soDeliveryBadge(o.promised_delivery_date)}</td>
     <td>${poTermsBadge(o)}</td>
     <td>${o.annexure_path ? `<a class="btn small outline" href="/api/sales/orders/${o.id}/annexure" onclick="return downloadAnnexure(event, ${o.id})">Annex- Word</a> <a class="btn small outline" href="#" onclick="return downloadAnnexure(event, ${o.id}, 'pdf')">Annex- PDF</a>` : `<a class="btn small outline" href="#" onclick="return generateAnnexure(event, ${o.id})">Generate</a>`}</td>
     <td>${actionButtonsCell(`
     ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openEditSalesOrder(${o.id})">Edit</button>` : ''}
+    ${has('sales_order.manage') ? `<button class="btn small outline" type="button" onclick="setOrderType(${o.id}, '${o.order_type === 'Spares' ? 'Standard' : 'Spares'}')">Make ${o.order_type === 'Spares' ? 'Standard' : 'Spares'}</button>` : ''}
     <button class="btn small outline" type="button" onclick="toggleSOTerms(${o.id})">Commercial Terms</button>
     <button class="btn small outline" type="button" onclick="toggleSOPo(${o.id})">Customer PO</button>
     <button class="btn small outline" type="button" onclick="toggleSOItems(${o.id})">Items</button>
@@ -1289,6 +1290,12 @@ window.addSOLine = () => { SO_LINES.push({ description: '', quantity: 1, unit: '
 // to reach those same fields plus the header ones. Uses the shared
 // bgTermsFormFields()/readBgTermsFields() helpers that panel already uses.
 const SALES_ORDER_STATUSES = ['Confirmed', 'InProduction', 'PartiallyDispatched', 'Dispatched', 'Invoiced', 'Completed', 'Cancelled'];
+window.setOrderType = async (id, type) => {
+  try {
+    await api(`/sales/orders/${id}/order-type`, { method: 'PATCH', body: JSON.stringify({ order_type: type }) });
+    navigate('orders');
+  } catch (e) { alert(e.message); }
+};
 window.openEditSalesOrder = async (id) => {
   const o = (window.__SO_ORDERS_CACHE || []).find(x => x.id === id);
   if (!o) return alert('Could not find this order - try refreshing the page.');
@@ -1300,6 +1307,7 @@ window.openEditSalesOrder = async (id) => {
       <div><label>Client</label>${clientPickerHTML('eso-client', clients, o.client_id)}</div>
       <div><label>From Lead (optional)</label><select id="eso-lead"><option value="">-</option>${wonLeads.map(l => `<option value="${l.id}" ${Number(o.lead_id) === l.id ? 'selected' : ''}>#${l.id} ${esc(l.client_name)}</option>`).join('')}</select></div>
       <div><label>Order Date</label><input id="eso-date" type="date" value="${o.order_date ? String(o.order_date).slice(0, 10) : ''}"></div>
+      <div><label>Order Type</label><select id="eso-type"><option value="Standard" ${o.order_type !== 'Spares' ? 'selected' : ''}>Standard</option><option value="Spares" ${o.order_type === 'Spares' ? 'selected' : ''}>Spares</option></select></div>
       <div><label>Status</label><select id="eso-status">${SALES_ORDER_STATUSES.map(s => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
     </div>
     <div><label>Description</label><textarea id="eso-desc" rows="2" style="width:100%;">${esc(o.description || '')}</textarea></div>
@@ -1353,7 +1361,7 @@ window.saveEditSalesOrder = async (id) => {
       unit: val(`eso-it-unit-${i}`), rate: val(`eso-it-rate-${i}`), hsn_code: val(`eso-it-hsn-${i}`), gst_rate: val(`eso-it-gst-${i}`) }));
     await api('/sales/orders/' + id, { method: 'PUT', body: JSON.stringify({
       client_id: val('eso-client'), lead_id: val('eso-lead') || null, description: val('eso-desc'),
-      order_date: val('eso-date') || null, order_value: val('eso-value'), status: val('eso-status'),
+      order_date: val('eso-date') || null, order_value: val('eso-value'), status: val('eso-status'), order_type: val('eso-type'),
       promised_delivery_date: val('eso-delivery') || null, ld_percentage: val('eso-ld-pct') || null,
       ld_cap_percentage: val('eso-ld-cap') || null, ld_trigger_notes: val('eso-ld-notes') || null,
       payment_terms: val('eso-payment-terms') || null, items,
@@ -1392,6 +1400,7 @@ PAGES.orders = async (el) => {
       <div class="form-grid">
         <div><label>Client</label><select id="so-client"></select></div>
         <div><label>From Lead (optional)</label><select id="so-lead"><option value="">-</option>${wonLeads.map(l => `<option value="${l.id}">#${l.id} ${esc(l.client_name)}</option>`).join('')}</select></div>
+        <div><label>Order Type</label><select id="so-type"><option value="Standard">Standard</option><option value="Spares">Spares</option></select></div>
         <div><label>Description</label><textarea id="so-desc" rows="1"></textarea></div>
         <div><label>Promised Delivery Date</label><input id="so-delivery" type="date"></div>
       </div>
@@ -1797,7 +1806,7 @@ window.addOrder = async () => {
   try {
     const r = await api('/sales/orders', { method: 'POST', body: JSON.stringify({
       client_id: val('so-client'), lead_id: val('so-lead') || null, order_value: val('so-value'), description: val('so-desc'),
-      po_number: val('so-po-number'), po_date: val('so-po-date') || null,
+      po_number: val('so-po-number'), po_date: val('so-po-date') || null, order_type: val('so-type') || 'Standard',
       advance_percent: val('so-advance-pct') || 0, predispatch_percent: val('so-predispatch-pct') || 0,
       payment_terms: val('so-payment-terms') || null,
       lines,

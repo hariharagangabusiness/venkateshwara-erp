@@ -10,7 +10,7 @@ const { localDateStr, localMonthStr, localDateTimeStr, localDateFromValue } = re
 const { generateProformaInvoicePdf } = require('../lib/proformaInvoicePdf');
 const { generateFocAnnexurePdf } = require('../lib/focAnnexurePdf');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
-const { getCompanySettings } = require('../lib/settings');
+const { getCompanySettings, getPaidVia } = require('../lib/settings');
 const { sendMail } = require('../lib/mailer');
 const { getDepartmentEmailIdentity } = require('../lib/departmentEmail');
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
@@ -1527,7 +1527,7 @@ router.post('/operating-expenses', requirePermission('expense_voucher.create'), 
   const info = db.prepare(`
     INSERT INTO operating_expenses (expense_date, category, description, amount, paid_via, created_by)
     VALUES (?,?,?,?,?,?)
-  `).run(expense_date || localDateTimeStr(), category || null, description || null, amount, paid_via || 'Bank', req.user.id);
+  `).run(expense_date || localDateTimeStr(), category || null, description || null, amount, (paid_via && String(paid_via).trim()) || getPaidVia()[0], req.user.id);
   try {
     db.prepare(`
       INSERT INTO finance_ledger (type, reference_table, reference_id, amount, direction, description, created_by)

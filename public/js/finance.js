@@ -1917,10 +1917,11 @@ PAGES['operating-expenses'] = async (el) => {
   OE_LIST_MONTH = listMonth;
   const summaryYear = OE_SUMMARY_YEAR || String(new Date().getFullYear());
   OE_SUMMARY_YEAR = summaryYear;
-  const [rows, categories, summary] = await Promise.all([
+  const [rows, categories, summary, paidVia] = await Promise.all([
     api('/finance/operating-expenses?month=' + listMonth),
     api('/finance/operating-expense-categories'),
     api('/finance/operating-expenses/summary?year=' + summaryYear),
+    api('/settings/paid-via').catch(() => ({ options: ['Bank', 'Cash'] })),
   ]);
   const activeCats = categories.filter(c => c.active);
   const isAdmin = ME && ME.role === 'Admin';
@@ -1934,11 +1935,11 @@ PAGES['operating-expenses'] = async (el) => {
           ${activeCats.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')}
         </select></div>
         <div><label>Amount (₹)</label><input id="oe-amount" type="number"></div>
-        <div><label>Paid Via</label><select id="oe-paid-via"><option>Bank</option><option>Cash</option></select></div>
+        <div><label>Paid Via</label><select id="oe-paid-via">${paidVia.options.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('')}</select></div>
       </div>
       <div><label>Description</label><input id="oe-desc"></div>
       <div class="hig-savebar"><button class="btn" onclick="addOperatingExpense()">Add Expense</button></div>
-      ${isAdmin ? `<button class="btn small outline" type="button" onclick="openOeCategoryManager()">Manage Categories</button>` : ''}
+      ${isAdmin ? `<button class="btn small outline" type="button" onclick="openOeCategoryManager()">Manage Categories</button> <button class="btn small outline" type="button" onclick="openPaidViaManager()">Manage Paid Via</button>` : ''}
       <div id="oe-err" class="msg err" style="display:none;"></div>
     </div>
     ${collapsiblePanel('operating-expenses-list', `Operating Expenses - ${listMonth === 'all' ? 'All Time' : listMonth} (${rows.length})`, `
@@ -1969,6 +1970,48 @@ window.addOperatingExpense = async () => {
     })});
     navigate('operating-expenses');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+};
+
+// ---- Admin: order / add / remove the Operating Expense "Paid via" options (2026-11-29) ----
+// Every click saves immediately; the page behind re-renders on close so the New Expense dropdown shows the new order.
+let PAID_VIA_EDIT = [];
+function paidViaListHTML() {
+  const n = PAID_VIA_EDIT.length;
+  return `<div class="pv-list">${PAID_VIA_EDIT.map((o, i) => `<div class="pv-row" style="display:flex;gap:6px;align-items:center;padding:4px 0;">
+    <span style="flex:1;min-width:0;overflow-wrap:anywhere;">${esc(o)}</span>
+    <button class="btn small outline" type="button" ${i === 0 ? 'disabled' : ''} onclick="movePaidVia(${i}, -1)" aria-label="Move up">&uarr;</button>
+    <button class="btn small outline" type="button" ${i === n - 1 ? 'disabled' : ''} onclick="movePaidVia(${i}, 1)" aria-label="Move down">&darr;</button>
+    <button class="btn small red" type="button" ${n <= 1 ? 'disabled title="At least one option must remain"' : ''} onclick="removePaidVia(${i})">Remove</button></div>`).join('')}</div>`;
+}
+async function savePaidVia(next) {
+  const errEl = document.getElementById('pv-err'); errEl.style.display = 'none';
+  try {
+    const r = await api('/settings/paid-via', { method: 'PUT', body: JSON.stringify({ options: next }) });
+    PAID_VIA_EDIT = r.options;
+    document.getElementById('pv-list-wrap').innerHTML = paidViaListHTML();
+    return true;
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; return false; }
+}
+window.openPaidViaManager = async () => {
+  PAID_VIA_EDIT = (await api('/settings/paid-via')).options;
+  openMiniModal('Manage Paid Via', `
+    <p class="muted">Order here is the order of the Paid Via dropdown on New Operating Expense (first = default). Existing expenses keep the value they were saved with.</p>
+    <div class="form-grid"><div><label>New Option</label><input id="pv-name"></div></div>
+    <button class="btn small" type="button" onclick="addPaidVia()">Add Option</button>
+    <div id="pv-err" class="msg err" style="display:none;"></div>
+    <div id="pv-list-wrap">${paidViaListHTML()}</div>`, false);
+};
+window.movePaidVia = (i, d) => {
+  const a = PAID_VIA_EDIT.slice(), j = i + d;
+  if (j < 0 || j >= a.length) return;
+  [a[i], a[j]] = [a[j], a[i]];
+  savePaidVia(a).then(ok => ok && navigate('operating-expenses'));
+};
+window.removePaidVia = (i) => savePaidVia(PAID_VIA_EDIT.filter((_, k) => k !== i)).then(ok => ok && navigate('operating-expenses'));
+window.addPaidVia = async () => {
+  const name = val('pv-name').trim();
+  if (!name) return;
+  if (await savePaidVia([...PAID_VIA_EDIT, name])) { document.getElementById('pv-name').value = ''; navigate('operating-expenses'); }
 };
 
 // ---- Admin: manage the Operating Expense category dropdown list ----
