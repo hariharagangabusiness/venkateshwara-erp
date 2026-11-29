@@ -9,8 +9,8 @@ function soDeliveryBadge(d) { return d ? deliveryBadge(d).replace(esc(d), esc(fm
 function renderClientRows(rows) {
   return tableHTML(['Client ID', 'Name', 'Group', 'Contact', 'Phone', 'Email', 'Address', 'Source', ''], rows, c => `
     <tr><td>${esc(c.client_code)||'-'}</td><td>${esc(c.name)}</td><td>${esc(c.group_name)||'-'}</td><td>${esc(c.contact_person)}</td><td>${esc(c.phone)}</td><td>${esc(c.email)}</td><td>${esc(c.address)}</td><td>${esc(c.source)}</td>
-    <td>${actionButtonsCell(`<button class="btn small outline" onclick='editClient(${JSON.stringify(c)})'>Edit</button>
-    <button class="btn small outline" onclick="openClient360(${c.id})">View 360</button>`)}</td></tr>`);
+    <td>${actionButtonsCell(`<button type="button" class="btn small outline" onclick='editClient(${JSON.stringify(c)})'>Edit</button>
+    <button type="button" class="btn small outline" onclick="openClient360(${c.id})">View 360</button>`)}</td></tr>`);
 }
 function clientGroupOptionsHTML(selectedId) {
   return `<option value="">- None -</option>${(window.__CLIENT_GROUPS||[]).map(g => `<option value="${g.id}" ${Number(selectedId)===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}`;
@@ -32,7 +32,7 @@ PAGES.clients = async (el) => {
       </div>
       <label>Address</label>
       <textarea id="cl-address" rows="2"></textarea>
-      <div class="hig-savebar"><button class="btn" id="cl-save-btn" onclick="saveClient()">Add Client</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" id="cl-save-btn" onclick="saveClient()">Add Client</button></div>
     </div>
     ${ME.role === 'Admin' ? collapsiblePanel('client-groups', 'Customer Groups', `
       <p class="muted">A Customer Group is a pure folder - a shared name tying several companies (each its own Client row, GSTIN, address) together, same as how a conglomerate's own filing already works. Nothing about an individual client's own details is shared or duplicated - assigning one to a group only changes how Offers/Sales Orders roll up in their lists and what shows as "sibling companies" on Customer 360.</p>
@@ -43,7 +43,7 @@ PAGES.clients = async (el) => {
       <button class="btn small" type="button" onclick="addClientGroup()">Add Group</button>
       <div id="cg-err" class="msg err" style="display:none;"></div>
     `) : ''}
-    <button class="btn small outline" onclick="reportClients()">Generate Report (CSV)</button>
+    <button type="button" class="btn small outline" onclick="reportClients()">Generate Report (CSV)</button>
     ${collapsiblePanel('clients-list', `<span id="cl-count">All Clients (${clients.length})</span>`, `
       ${renderListSearch('clients', clients, ['client_code', 'name', 'group_name', 'contact_person', 'phone', 'email', 'address', 'source', 'gstin'], (rows) => {
         document.getElementById('cl-table-wrap').innerHTML = renderClientRows(rows);
@@ -109,7 +109,7 @@ function clientEditFormHTML(c, keepOpenOnSave) {
     </div>
     <label>Address</label>
     <textarea id="cle-address" rows="2" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(c.address)}</textarea>
-    <div class="hig-savebar"><button class="btn" id="cle-save-btn" onclick="saveClientEdit(${c.id}, ${!!keepOpenOnSave})">Save Changes</button></div>
+    <div class="hig-savebar"><button type="button" class="btn" id="cle-save-btn" onclick="saveClientEdit(${c.id}, ${!!keepOpenOnSave})">Save Changes</button></div>
     <div id="cle-err" class="msg err" style="display:none;margin-top:8px;"></div>
     <div id="cle-addr-panel" style="margin-top:14px;"></div>`;
 }
@@ -213,8 +213,8 @@ async function renderClientAddressesPanel(clientId, targetId) {
       <td>${[a.line1, a.line2, a.city, a.state, a.pincode].filter(Boolean).map(esc).join(', ')}</td>
       <td>${esc(a.gstin)||'-'}</td>
       <td class="row-actions">
-        <button class="btn small outline" onclick="editClientAddress(${clientId}, ${a.id}, '${targetId}')">Edit</button>
-        <button class="btn small outline" onclick="deleteClientAddress(${clientId}, ${a.id}, '${targetId}')">Delete</button>
+        <button type="button" class="btn small outline" onclick="editClientAddress(${clientId}, ${a.id}, '${targetId}')">Edit</button>
+        <button type="button" class="btn small outline" onclick="deleteClientAddress(${clientId}, ${a.id}, '${targetId}')">Delete</button>
       </td>
     </tr>`;
   const hasBilling = addresses.some(a => a.address_type === 'Billing');
@@ -338,7 +338,7 @@ function soaSectionHTML(clientId, ledger) {
       <div><label>Mode</label><select id="soa-rcpt-mode">${SOA_MODES.map(m => `<option>${m}</option>`).join('')}</select></div>
       <div><label>Reference No (optional)</label><input id="soa-rcpt-ref"></div>
     </div>
-    <button class="btn small" onclick="recordPaymentReceipt(${clientId})">Record Payment</button>
+    <button type="button" class="btn small" onclick="recordPaymentReceipt(${clientId})">Record Payment</button>
     <div id="soa-rcpt-err" class="msg err" style="display:none;margin-top:6px;"></div>
   `;
 }
@@ -450,14 +450,14 @@ async function renderLeadsPage(el) {
         <div><label>Expected Value (₹)</label><input id="ld-value" type="number"></div>
         <div><label>Enquiry Details</label><textarea id="ld-details" rows="1"></textarea></div>
       </div>
-      <div class="hig-savebar"><button class="btn" onclick="addLead()">Add Lead</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" onclick="addLead()">Add Lead</button></div>
     </div>
     <div class="toolbar">
       <div class="tabs" style="margin:0;">
         <div class="tab ${LEADS_VIEW === 'list' ? 'active' : ''}" onclick="switchLeadsView('list')">List</div>
         <div class="tab ${LEADS_VIEW === 'kanban' ? 'active' : ''}" onclick="switchLeadsView('kanban')">Kanban</div>
       </div>
-      <button class="btn small outline" onclick="reportLeads()">Generate Report (CSV)</button>
+      <button type="button" class="btn small outline" onclick="reportLeads()">Generate Report (CSV)</button>
     </div>
     ${collapsiblePanel('leads-list', `<span id="ld-count">All Leads (${leads.length})</span>`, `
       ${renderListSearch('leads', leads, ['client_name', 'product_interest', 'lead_source', 'stage', 'owner_name'], (rows) => {
@@ -480,7 +480,7 @@ function renderLeadsView(leads) {
     <td>${esc(l.product_interest)}</td><td>${esc(l.lead_source) || '-'}</td><td>₹${fmt(l.expected_value)}</td>
     <td>${badge(l.stage)}${l.stage === 'Lost' && l.lost_reason ? ` <span class="muted" style="font-size:11px;">(${esc(l.lost_reason)})</span>` : ''}</td>
     <td>${esc(l.owner_name)}</td><td>${l.days_in_stage ?? '-'}</td>
-    <td>${leadStageActions(l)} <button class="btn small outline" onclick="openLeadDetail(${l.id})">Activities</button></td></tr>`);
+    <td>${leadStageActions(l)} <button type="button" class="btn small outline" onclick="openLeadDetail(${l.id})">Activities</button></td></tr>`);
 }
 
 function renderLeadsKanban(container, leads) {
@@ -649,7 +649,7 @@ function followupsTableHTML(items) {
     <tr class="${a.due_date < today() ? 'followup-overdue' : ''}">
       <td>${esc(fmtDMY(a.due_date))}</td><td><a href="#" onclick="openLeadDetail(${a.lead_id});return false;">${esc(a.client_name)}</a></td>
       <td>${esc(a.activity_type)}</td><td>${esc(a.notes) || '-'}</td><td>${esc(a.owner_name) || '-'}</td>
-      <td><button class="btn small outline" onclick="completeLeadActivity(${a.lead_id}, ${a.id})">Mark Done</button></td></tr>`);
+      <td><button type="button" class="btn small outline" onclick="completeLeadActivity(${a.lead_id}, ${a.id})">Mark Done</button></td></tr>`);
 }
 
 // ---- Sales Orders ----
@@ -710,6 +710,22 @@ window.openSalesOrderHistory = async (id, orderNo) => {
     ? '<div style="overflow-x:auto;">' + tableHTML(['Event', 'When', 'By', 'Details'], log, l => `
         <tr><td>${esc(l.event)}</td><td style="white-space:nowrap;">${fmtDMY(l.when, true)}</td><td>${esc(l.by) || '-'}</td><td>${esc(l.details) || '-'}</td></tr>`) + '</div>'
     : '<p class="muted">No history recorded for this order yet.</p>');
+};
+// In-place refresh (navigate('orders') after a save): reopen the customer groups and the Terms / Customer PO / Items rows that were open.
+PAGE_STATE_HOOKS.orders = {
+  capture: (el) => ({
+    groups: [...el.querySelectorAll('tbody[id^="so-grp-"][id$="-body"]')].filter(b => b.style.display !== 'none').map(b => b.id.slice(0, -5)),
+    rows: [...el.querySelectorAll('tr[id^="so-terms-row-"], tr[id^="so-po-row-"], tr[id^="so-items-row-"]')].filter(r => r.style.display !== 'none').map(r => r.id),
+  }),
+  restore: async (el, st) => {
+    st.groups.forEach(g => { if (document.getElementById(g + '-body')) toggleCustomerGroupRollup(g); });
+    for (const id of st.rows) {
+      const m = /^so-(terms|po|items)-row-(\d+)$/.exec(id);
+      if (!m || !document.getElementById(id)) continue;
+      const fn = { terms: toggleSOTerms, po: toggleSOPo, items: toggleSOItems }[m[1]];
+      await fn(Number(m[2]));
+    }
+  },
 };
 window.toggleSOItems = async (id) => {
   const row = document.getElementById(`so-items-row-${id}`);
@@ -872,7 +888,7 @@ PAGES['fg-dispatches'] = async (el) => {
       </div>
       <div id="disp-prior"></div>
       <div id="disp-lines"><p class="muted">Pick a sales order with dispatchable lines.</p></div>
-      <div class="hig-savebar"><button class="btn" onclick="submitDispatch()">Dispatch</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" onclick="submitDispatch()">Dispatch</button></div>
     </div>
     ${collapsiblePanel('dispatches-list', `Dispatches (${dispatches.length})`, `
       ${renderListSearch('fg-dispatches-list', dispatches, ['dispatch_no', 'order_no', 'client_name', 'status'], renderDispatchRows, 'Search by dispatch no, order, client, or status...')}
@@ -976,7 +992,7 @@ window.openUpdateDispatchInfo = async (id, dispatchNo) => {
     openAppModal('Update Dispatch Info - ' + dispatchNo, `
       <p class="muted">Documents upload as soon as you pick them (a new file replaces the previous one for that slot). Use Save for the text fields.</p>
       ${DISPATCH_DOC_SLOTS.map(row).join('')}
-      <div class="hig-savebar"><button class="btn" id="udi-save" onclick="saveDispatchInfo(${id})">Save</button></div>`);
+      <div class="hig-savebar"><button type="button" class="btn" id="udi-save" onclick="saveDispatchInfo(${id})">Save</button></div>`);
   } catch (e) { alert(e.message); }
 };
 window.uploadDispatchDoc = async (id, tag, input) => {
@@ -1007,7 +1023,7 @@ window.saveDispatchInfo = async (id) => {
 window.openRequestVehicle = (id, dispatchNo) => {
   openAppModal('Request Vehicle - ' + dispatchNo, `
     <div class="form-grid"><div><label>Date of Pick-up to be Arranged</label><input id="rv-date" type="date"></div></div>
-    <div class="hig-savebar"><button class="btn" onclick="submitRequestVehicle(${id})">Generate Request</button></div>`);
+    <div class="hig-savebar"><button type="button" class="btn" onclick="submitRequestVehicle(${id})">Generate Request</button></div>`);
 };
 window.submitRequestVehicle = async (id) => {
   const pickupDate = val('rv-date');
@@ -1088,7 +1104,7 @@ PAGES['sale-rejection-mrns'] = async (el) => {
       </div>
       <div><label>Description / Notes</label><textarea id="mrn-desc" rows="2"></textarea></div>
       <div id="mrn-lines"><p class="muted">Pick a Dispatched shipment with rejectable lines.</p></div>
-      <div class="hig-savebar"><button class="btn" onclick="submitMrn()">Raise MRN</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" onclick="submitMrn()">Raise MRN</button></div>
     </div>
     ${collapsiblePanel('mrns-list', `Sale Rejection MRNs (${mrns.length})`, `
       ${tableHTML(['MRN No', 'Dispatch', 'Order', 'Client', 'Disposition', 'Status', 'Resolution', ''], mrns, m => `
@@ -1181,7 +1197,7 @@ PAGES['sales-returns'] = async (el) => {
       <h4>Returned Line Items</h4>
       <div id="sr-return-lines"></div>
       <div class="hig-actions"><button class="btn small outline" type="button" onclick="addSalesReturnLine()">+ Add Line Item</button></div>
-      <div class="hig-savebar"><button class="btn" onclick="createSalesReturn()">Save Return</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" onclick="createSalesReturn()">Save Return</button></div>
       <div class="muted">Saved as Draft - freely editable until you submit for the Store HOD's approval, which is what actually credits stock for a Good-condition line.</div>
     </div>
     ${collapsiblePanel('sales-returns-list', `Sales Returns (${returns.length})`, `
@@ -1337,7 +1353,7 @@ window.openEditSalesOrder = async (id) => {
     <div><label>Trigger Conditions</label><textarea id="eso-ld-notes" rows="2" style="width:100%;">${esc(o.ld_trigger_notes || '')}</textarea></div>
     ${bgTermsFormFields('eso', o)}
     <div><label>Payment Terms</label><textarea id="eso-payment-terms" rows="2" style="width:100%;">${esc(o.payment_terms || '')}</textarea></div>
-    <div class="hig-savebar"><button class="btn" id="eso-save-btn-${id}" onclick="saveEditSalesOrder(${id})">Save Changes</button></div>
+    <div class="hig-savebar"><button type="button" class="btn" id="eso-save-btn-${id}" onclick="saveEditSalesOrder(${id})">Save Changes</button></div>
   `);
   if (soItems.length) document.querySelector('.app-modal-box').style.width = 'min(1000px,100%)'; // 8-column line grid needs more than the default 560px
   esoRecalc();
@@ -1428,7 +1444,7 @@ PAGES.orders = async (el) => {
         <div><label>Trigger Conditions</label><textarea id="so-ld-notes" rows="2" placeholder="e.g. 0.5% per week of delay, capped at 5% of order value"></textarea></div>
       </div>
       ${bgTermsFormFields('so')}
-      <div class="hig-savebar"><button class="btn" onclick="addOrder()">Create Order</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" onclick="addOrder()">Create Order</button></div>
     </div>
     <div class="hig-filters">
       <div><label>Order Type</label><select id="so-type-filter" onchange="applySOFilters()">${['All', 'Standard', 'Spares'].map(t => `<option ${t === SO_VIEW.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
@@ -1658,9 +1674,9 @@ async function renderOrderConfirmationModal(orderId) {
     <label>Special Instructions</label>
     <textarea id="oc-notes-${orderId}" rows="2" style="width:100%;" ${oc.locked ? 'disabled' : ''}>${esc(oc.special_instructions)}</textarea>
     <div class="hig-actions" style="margin-top:6px;">
-      ${!oc.locked ? `<button class="btn small" onclick="saveOrderConfirmation(${orderId})">Save</button>
-      ${['Draft', 'Rejected'].includes(oc.status) ? `<button class="btn small outline" onclick="submitOrderConfirmation(${orderId})">Submit for Approval</button>` : ''}`
-        : (oc.status === 'Approved' && ME.role === 'Admin' ? `<button class="btn small outline red" onclick="unlockOrderConfirmation(${orderId})">Unlock for Revision</button>` : '')}
+      ${!oc.locked ? `<button type="button" class="btn small" onclick="saveOrderConfirmation(${orderId})">Save</button>
+      ${['Draft', 'Rejected'].includes(oc.status) ? `<button type="button" class="btn small outline" onclick="submitOrderConfirmation(${orderId})">Submit for Approval</button>` : ''}`
+        : (oc.status === 'Approved' && ME.role === 'Admin' ? `<button type="button" class="btn small outline red" onclick="unlockOrderConfirmation(${orderId})">Unlock for Revision</button>` : '')}
       <a href="#" onclick="downloadOrderConfirmationPdf(${orderId});return false;">Download PDF</a>
     </div>
 
@@ -1672,12 +1688,12 @@ async function renderOrderConfirmationModal(orderId) {
     <label style="margin-top:8px;display:block;">Annexure Notes <span class="muted">(printed on the Annexure document itself)</span></label>
     <textarea id="ar-docnotes-${orderId}" rows="2" style="width:100%;" ${ar.locked ? 'disabled' : ''}>${esc(ar.notes)}</textarea>
     <div class="hig-actions" style="margin-top:6px;">
-      ${!ar.locked ? `<button class="btn small" onclick="saveAnnexureNotes(${orderId})">Save Notes</button>
-      <button class="btn small outline" onclick="regenerateAnnexureInModal(${orderId}, ${!!ar.annexure_is_manual})">Regenerate Annexure</button>
+      ${!ar.locked ? `<button type="button" class="btn small" onclick="saveAnnexureNotes(${orderId})">Save Notes</button>
+      <button type="button" class="btn small outline" onclick="regenerateAnnexureInModal(${orderId}, ${!!ar.annexure_is_manual})">Regenerate Annexure</button>
       <input type="file" id="ar-file-${orderId}" style="display:inline-block;width:auto;">
-      <button class="btn small outline" onclick="uploadAnnexureFile(${orderId})">Upload Revised File</button>
-      ${['Draft', 'Rejected'].includes(ar.status) ? `<button class="btn small outline" onclick="submitAnnexure(${orderId})">Submit for Approval</button>` : ''}`
-        : (ar.status === 'Approved' && ME.role === 'Admin' ? `<button class="btn small outline red" onclick="unlockAnnexure(${orderId})">Unlock for Revision</button>` : '')}
+      <button type="button" class="btn small outline" onclick="uploadAnnexureFile(${orderId})">Upload Revised File</button>
+      ${['Draft', 'Rejected'].includes(ar.status) ? `<button type="button" class="btn small outline" onclick="submitAnnexure(${orderId})">Submit for Approval</button>` : ''}`
+        : (ar.status === 'Approved' && ME.role === 'Admin' ? `<button type="button" class="btn small outline red" onclick="unlockAnnexure(${orderId})">Unlock for Revision</button>` : '')}
       <a href="#" onclick="downloadAnnexure(event, ${orderId});return false;">Download Annexure</a>
       <a href="#" onclick="downloadAnnexure(event, ${orderId}, 'pdf');return false;">Download Annexure (PDF)</a>
     </div>
@@ -2076,9 +2092,9 @@ PAGES.offers = async (el) => {
         <div><label>Subject / Machine</label><input id="nf-subject" placeholder="e.g. Electronic Weighing and Bagging System"></div>
       </div>
       ${clients.length === 0 ? '<div class="msg err">Add a client first (Sales &amp; Marketing &rarr; Clients).</div>' : ''}
-      <div class="hig-savebar"><button class="btn" onclick="createOffer()">Create Offer (opens builder with prefilled sheets)</button></div>
+      <div class="hig-savebar"><button type="button" class="btn" onclick="createOffer()">Create Offer (opens builder with prefilled sheets)</button></div>
     </div>
-    <button class="btn small outline" onclick="reportOffers()">Generate Report (CSV)</button>
+    <button type="button" class="btn small outline" onclick="reportOffers()">Generate Report (CSV)</button>
     ${collapsiblePanel('offers-list', `<span id="of-count">All Offers (${offers.length})</span>`, `
       ${renderListSearch('offers', offers, ['offer_no', 'client_name', 'group_name', 'subject', 'status', 'lead_enquiry_details'], (rows) => {
         document.getElementById('of-table-wrap').innerHTML = customerGroupedHTML(rows, 'of', OFFER_LIST_COLUMNS, offerRowHTML, OFFER_SORT_OPTS);
@@ -2100,7 +2116,7 @@ PAGES.offers = async (el) => {
         <div><label>Contact Email</label><input id="ocp-email"></div>
       </div>
       <div class="hig-savebar">
-      <button class="btn" onclick="submitCopyOffer()">Create Copy</button>
+      <button type="button" class="btn" onclick="submitCopyOffer()">Create Copy</button>
       <button class="btn outline" type="button" onclick="document.getElementById('offer-copy-panel').style.display='none'">Cancel</button>
       </div>
       <div id="ocp-err" class="msg err" style="display:none;"></div>
@@ -2139,9 +2155,9 @@ const OFFER_SORT_OPTS = { containerId: 'of-table-wrap', sortKey: 'of-sort', fiel
 function offerRowHTML(o) {
   return `<tr><td>${esc(o.offer_no)}</td><td>${esc(o.client_name)}</td><td>${esc(o.lead_enquiry_details) || '-'}</td><td>${esc(o.subject)}</td><td>${fmtDMY(o.offer_date)}</td><td>${badge(o.status)}</td>
     <td>${actionButtonsCell(`
-      <button class="btn small outline" onclick="openOfferBuilder(${o.id})">Open</button>
-      <button class="btn small outline" onclick="openCopyOfferPanel(${o.id})">Copy to...</button>
-      ${ME.role === 'Admin' && !o.locked ? `<button class="btn small red" onclick="deleteOfferRow(${o.id})">Delete</button>` : ''}
+      <button type="button" class="btn small outline" onclick="openOfferBuilder(${o.id})">Open</button>
+      <button type="button" class="btn small outline" onclick="openCopyOfferPanel(${o.id})">Copy to...</button>
+      ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small red" onclick="deleteOfferRow(${o.id})">Delete</button>` : ''}
     `)}</td></tr>`;
 }
 // `labelOverride`, when given, skips the __OFFERS_CACHE lookup entirely -
@@ -2300,14 +2316,14 @@ async function renderOfferBuilder(panel) {
     ${o.is_template ? `<p class="muted" style="margin-top:-6px;">A Standard Template - not tied to any customer and never sent/confirmed. Build out its scope, specs, terms and pictures here; Sales uses "Create Offer from Template" on the Offer Field Options page to start a real customer offer from it.</p>` : ''}
     ${o.locked ? `<div class="msg err" style="margin-bottom:10px;">
       This offer was converted to a Sales Order and is locked against further edits.${o.locked_reason ? ' ' + esc(o.locked_reason) + '.' : ''}
-      ${ME.role === 'Admin' ? '<button class="btn small outline" style="margin-left:10px;" onclick="unlockOffer()">Unlock (Admin)</button>' : ' Ask an Admin to unlock it if this offer genuinely needs a further revision.'}
+      ${ME.role === 'Admin' ? '<button type="button" class="btn small outline" style="margin-left:10px;" onclick="unlockOffer()">Unlock (Admin)</button>' : ' Ask an Admin to unlock it if this offer genuinely needs a further revision.'}
     </div>` : ''}
     ${versions.length > 1 ? `<div class="panel" style="background:#f6f7f9;">
       <b>Version History</b>
       ${tableHTML(['Version', 'Status', 'Date', 'Revision Reason', ''], versions, v => `
         <tr${v.id === o.id ? ' style="font-weight:600;"' : ''}><td>v${v.version}</td><td>${badge(v.status)}</td><td>${fmtDMY(v.offer_date)}</td>
         <td class="muted">${esc(v.revision_reason) || '-'}</td>
-        <td>${actionButtonsCell(`${v.id !== o.id ? `<button class="btn small outline" onclick="openOfferBuilder(${v.id})">View</button>` : '<span class="muted">Current</span>'}
+        <td>${actionButtonsCell(`${v.id !== o.id ? `<button type="button" class="btn small outline" onclick="openOfferBuilder(${v.id})">View</button>` : '<span class="muted">Current</span>'}
           <a class="btn small outline" href="#" onclick="downloadOfferVersionPdf(${v.id});return false;">PDF</a>`)}</td></tr>`)}
     </div>` : ''}
     <div class="form-grid">
@@ -2329,12 +2345,12 @@ async function renderOfferBuilder(panel) {
     <div class="tabs">${tabs.map(([id, label]) => `<div class="tab ${CURRENT_OFFER_TAB === id ? 'active' : ''}" data-tab-id="${id}" onclick="switchOfferTab('${id}')">${label}</div>`).join('')}</div>
     <div id="offer-tab-content"></div>
     <div class="hig-actions" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
-      <button class="btn" onclick="saveOfferHeader()">Save Header</button>
-      ${!o.is_template && o.status === 'Draft' ? `<button class="btn outline" onclick="markOfferSent()">Mark as Sent</button>` : ''}
-      <button class="btn outline" onclick="downloadOfferPdf()">Download PDF</button>
-      ${!o.is_template && o.status !== 'Won' ? `<button class="btn outline" onclick="downloadOfferAnnexurePreview()">Preview Annexure (PDF)</button>` : ''}
-      ${o.is_template ? '' : (o.status !== 'Won' ? `<button class="btn green" onclick="confirmOffer()">Confirm Order &rarr; Create Sales Order &amp; Queue for Execution</button>` : `<span class="muted">Confirmed as Sales Order #${o.sales_order_id}</span>`)}
-      ${!o.is_template && ME.role === 'Admin' ? `<button class="btn outline" onclick="saveOfferAsTemplate()">Save as Template</button>` : ''}
+      <button type="button" class="btn" onclick="saveOfferHeader()">Save Header</button>
+      ${!o.is_template && o.status === 'Draft' ? `<button type="button" class="btn outline" onclick="markOfferSent()">Mark as Sent</button>` : ''}
+      <button type="button" class="btn outline" onclick="downloadOfferPdf()">Download PDF</button>
+      ${!o.is_template && o.status !== 'Won' ? `<button type="button" class="btn outline" onclick="downloadOfferAnnexurePreview()">Preview Annexure (PDF)</button>` : ''}
+      ${o.is_template ? '' : (o.status !== 'Won' ? `<button type="button" class="btn green" onclick="confirmOffer()">Confirm Order &rarr; Create Sales Order &amp; Queue for Execution</button>` : `<span class="muted">Confirmed as Sales Order #${o.sales_order_id}</span>`)}
+      ${!o.is_template && ME.role === 'Admin' ? `<button type="button" class="btn outline" onclick="saveOfferAsTemplate()">Save as Template</button>` : ''}
     </div>
   `;
   renderOfferTab(data);
@@ -2691,10 +2707,10 @@ async function renderScopeTab(el, data) {
         ${hasRemarks ? `<td style="white-space:pre-wrap;max-width:160px;">${esc(it.remarks)}</td>` : ''}
         ${hasPicture ? `<td>${it.image_path ? `<img src="${it.image_path}" style="max-width:60px;max-height:60px;">` : ''}</td>` : ''}
         <td>${actionButtonsCell(`
-          <button class="btn small outline" onclick="moveOfferItem(${it.id},'up')" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button class="btn small outline" onclick="moveOfferItem(${it.id},'down')" ${i === items.length - 1 ? 'disabled' : ''}>↓</button>
-          <button class="btn small" onclick="editOfferItem(${it.id})">Edit</button>
-          <button class="btn small red" onclick="deleteOfferItem(${it.id})">Delete</button>
+          <button type="button" class="btn small outline" onclick="moveOfferItem(${it.id},'up')" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn small outline" onclick="moveOfferItem(${it.id},'down')" ${i === items.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn small" onclick="editOfferItem(${it.id})">Edit</button>
+          <button type="button" class="btn small red" onclick="deleteOfferItem(${it.id})">Delete</button>
         `)}</td>
       </tr>`).join('') || `<tr><td colspan="${totalCols}" class="empty">No items yet.</td></tr>`}
     <tr><td colspan="${colsBeforeTaxable}" class="right"><b>Grand Total</b></td><td colspan="${totalCols - colsBeforeTaxable}"><b>₹${fmt(grandTotal)}</b></td></tr>
@@ -2708,10 +2724,10 @@ async function renderScopeTab(el, data) {
         <td>${it.image_path ? `<img src="${it.image_path}" style="max-width:60px;max-height:60px;">` : '-'}</td>
         <td>${it.qty}</td><td>₹${fmt(it.unit_price)}</td><td>₹${fmt(it.total_price)}</td>
         <td>${actionButtonsCell(`
-          <button class="btn small outline" onclick="moveOfferItem(${it.id},'up')" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button class="btn small outline" onclick="moveOfferItem(${it.id},'down')" ${i === items.length - 1 ? 'disabled' : ''}>↓</button>
-          <button class="btn small" onclick="editOfferItem(${it.id})">Edit</button>
-          <button class="btn small red" onclick="deleteOfferItem(${it.id})">Delete</button>
+          <button type="button" class="btn small outline" onclick="moveOfferItem(${it.id},'up')" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn small outline" onclick="moveOfferItem(${it.id},'down')" ${i === items.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn small" onclick="editOfferItem(${it.id})">Edit</button>
+          <button type="button" class="btn small red" onclick="deleteOfferItem(${it.id})">Delete</button>
         `)}</td>
       </tr>`).join('') || '<tr><td colspan="8" class="empty">No items yet.</td></tr>'}
     <tr><td colspan="6" class="right"><b>Grand Total</b></td><td colspan="2"><b>₹${fmt(grandTotal)}</b></td></tr>
@@ -2737,8 +2753,8 @@ async function renderScopeTab(el, data) {
     <label>Equipment Description Summary <span class="muted">(shown next to the picture on the PDF's Equipment Description page - optional)</span></label>
     <textarea id="it-summary" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></textarea>
     <div class="hig-savebar">
-      <button class="btn" id="it-submit-btn" onclick="addOfferItem()">Add Line</button>
-      <button class="btn outline" id="it-cancel-btn" onclick="cancelEditOfferItem()" style="display:none;">Cancel</button>
+      <button type="button" class="btn" id="it-submit-btn" onclick="addOfferItem()">Add Line</button>
+      <button type="button" class="btn outline" id="it-cancel-btn" onclick="cancelEditOfferItem()" style="display:none;">Cancel</button>
     </div>
   `;
 }
@@ -2755,9 +2771,9 @@ async function renderEquipmentReferenceTab(el, data) {
         <td>${esc(r.title)}</td>
         <td style="white-space:pre-wrap;max-width:260px;">${esc(r.summary)||'-'}</td>
         <td>${actionButtonsCell(`
-          <button class="btn small outline" onclick="moveEquipmentReference(${r.id},'up')" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button class="btn small outline" onclick="moveEquipmentReference(${r.id},'down')" ${i === equipmentRefs.length - 1 ? 'disabled' : ''}>↓</button>
-          <button class="btn small red" onclick="deleteEquipmentReference(${r.id})">Remove</button>
+          <button type="button" class="btn small outline" onclick="moveEquipmentReference(${r.id},'up')" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn small outline" onclick="moveEquipmentReference(${r.id},'down')" ${i === equipmentRefs.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn small red" onclick="deleteEquipmentReference(${r.id})">Remove</button>
         `)}</td>
       </tr>`).join('') || '<tr><td colspan="4" class="empty">No reference equipment added.</td></tr>'}
     </tbody></table>
@@ -2938,18 +2954,18 @@ function renderKvTab(el, rows, keyField, valField, endpoint, keyLabel, valLabel,
       <tr data-i="${i}">
         <td><input class="kv-key" value="${esc(r[keyField])}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;"></td>
         <td><textarea class="kv-val" rows="2" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;white-space:pre-wrap;resize:vertical;">${esc(r[valField])}</textarea></td>
-        <td><button class="btn small red" onclick="this.closest('tr').remove()">Remove</button></td>
+        <td><button type="button" class="btn small red" onclick="this.closest('tr').remove()">Remove</button></td>
       </tr>`).join('')}</tbody></table>
     ${hasLibrary ? `<div style="margin:8px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
       <select id="kv-lib-pick" style="border:1px solid var(--border);border-radius:4px;padding:5px;">
         <option value="">${library.length ? 'Pick a clause from the library...' : 'No library clauses defined yet'}</option>
         ${library.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('')}
       </select>
-      <button class="btn small outline" onclick="addKvRowFromLibrary()">+ Add From Library</button>
+      <button type="button" class="btn small outline" onclick="addKvRowFromLibrary()">+ Add From Library</button>
     </div>` : '' }
     <div class="hig-savebar">
-    ${!strict ? `<button class="btn small outline" onclick="addKvRow()">+ Add Row</button>` : ''}
-    <button class="btn" onclick="saveKvTab('${endpoint}', '${keyField}', '${valField}'${flag ? `, '${flag.field}', '${flag.id}'` : ''})">Save</button>
+    ${!strict ? `<button type="button" class="btn small outline" onclick="addKvRow()">+ Add Row</button>` : ''}
+    <button type="button" class="btn" onclick="saveKvTab('${endpoint}', '${keyField}', '${valField}'${flag ? `, '${flag.field}', '${flag.id}'` : ''})">Save</button>
     </div>
   `;
   if (hasLibrary) el.dataset.library = JSON.stringify(library);
@@ -2959,7 +2975,7 @@ window.addKvRow = () => {
   const tr = document.createElement('tr');
   tr.innerHTML = `<td><input class="kv-key" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;"></td>
     <td><textarea class="kv-val" rows="2" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;white-space:pre-wrap;resize:vertical;"></textarea></td>
-    <td><button class="btn small red" onclick="this.closest('tr').remove()">Remove</button></td>`;
+    <td><button type="button" class="btn small red" onclick="this.closest('tr').remove()">Remove</button></td>`;
   tbody.appendChild(tr);
 };
 window.addKvRowFromLibrary = () => {
@@ -2973,7 +2989,7 @@ window.addKvRowFromLibrary = () => {
   const tr = document.createElement('tr');
   tr.innerHTML = `<td><input class="kv-key" value="${esc(picked.label)}" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;"></td>
     <td><textarea class="kv-val" rows="2" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;white-space:pre-wrap;resize:vertical;">${esc(picked.body)}</textarea></td>
-    <td><button class="btn small red" onclick="this.closest('tr').remove()">Remove</button></td>`;
+    <td><button type="button" class="btn small red" onclick="this.closest('tr').remove()">Remove</button></td>`;
   tbody.appendChild(tr);
   select.value = '';
 };
@@ -3013,7 +3029,7 @@ function textLibraryPicker(textareaId, category) {
       <option value="">Insert a library clause...</option>
       ${clauses.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('')}
     </select>
-    <button class="btn small outline" onclick="insertTextLibraryClause('${textareaId}', '${category}')">Insert</button>
+    <button type="button" class="btn small outline" onclick="insertTextLibraryClause('${textareaId}', '${category}')">Insert</button>
   </div>`;
 }
 window.insertTextLibraryClause = (textareaId, category) => {
@@ -3040,7 +3056,7 @@ function renderTextTab(el, offer, disabled) {
     <label style="margin-top:10px;display:block;">${label}</label>
     <textarea id="${textareaId}" rows="${rowsAttr[textareaId]}" ${disabled ? 'disabled' : ''} style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(offer[fieldMap[textareaId]])}</textarea>
     ${disabled ? '' : textLibraryPicker(textareaId, category)}
-  `).join('') + `<div class="hig-savebar"><button class="btn" onclick="saveTextTab()">Save</button></div>`;
+  `).join('') + `<div class="hig-savebar"><button type="button" class="btn" onclick="saveTextTab()">Save</button></div>`;
 }
 window.saveTextTab = async () => {
   try {
@@ -3215,8 +3231,8 @@ PAGES['spares-comparison'] = async (el) => {
     <div class="panel">
       ${collapsiblePanel('spc-trend', 'QoQ / YoY Trend (all customers)', `
         <p class="muted">Average quoted rate vs. average ordered rate per spare, across every customer, bucketed by period.</p>
-        <button class="btn small" id="spc-trend-quarter-btn" onclick="switchSparesTrendPeriod('quarter')">By Quarter</button>
-        <button class="btn small outline" id="spc-trend-year-btn" onclick="switchSparesTrendPeriod('year')">By Year</button>
+        <button type="button" class="btn small" id="spc-trend-quarter-btn" onclick="switchSparesTrendPeriod('quarter')">By Quarter</button>
+        <button type="button" class="btn small outline" id="spc-trend-year-btn" onclick="switchSparesTrendPeriod('year')">By Year</button>
         <div id="spc-trend-wrap" style="margin-top:10px;"></div>
       `)}
     </div>
@@ -3238,12 +3254,12 @@ PAGES['sales-targets'] = async (el) => {
         </div>
         <div><label>Target Value (₹)</label><input id="st-value" type="number"></div>
       </div>
-      <button class="btn" onclick="addSalesTarget()">Save Target</button>
+      <button type="button" class="btn" onclick="addSalesTarget()">Save Target</button>
     </div>
     ${collapsiblePanel('sales-targets-list', `All Targets (${targets.length})`, `
       ${tableHTML(['Period', 'Owner', 'Target Value', ''], targets, t => `
         <tr><td>${esc(t.period)}</td><td>${esc(t.owner_name) || 'Company-wide'}</td><td>₹${fmt(t.target_value)}</td>
-        <td><button class="btn small red" onclick="deleteSalesTarget(${t.id})">Delete</button></td></tr>`)}
+        <td><button type="button" class="btn small red" onclick="deleteSalesTarget(${t.id})">Delete</button></td></tr>`)}
     `)}`;
 };
 window.addSalesTarget = async () => {
