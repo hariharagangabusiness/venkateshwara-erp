@@ -750,6 +750,14 @@ NAV.forEach(g => g.items.forEach(it => PAGE_TITLES[it.id] = it.label));
 
 let CURRENT_PAGE = null;
 async function navigate(id) {
+  // Re-navigating to the page already on screen is an in-place refresh (after a save / status change): keep the old content, the
+  // .content scroll position and any page-registered open state, instead of collapsing to "Loading..." (which reset scrollTop to 0).
+  const content = document.getElementById('content');
+  const inPlace = id === CURRENT_PAGE && content.children.length > 0 && !content.querySelector(':scope > .empty, :scope > .msg.err');
+  const keepTop = inPlace ? content.scrollTop : 0;
+  const hook = PAGE_STATE_HOOKS[id];
+  let keepState = null;
+  if (inPlace && hook) { try { keepState = hook.capture(content); } catch (e) { /* state is best-effort */ } }
   CURRENT_PAGE = id;
   closeSidebarDrawer();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
@@ -774,10 +782,15 @@ async function navigate(id) {
   }
   if (navEl) navEl.classList.add('active');
   document.getElementById('page-title').textContent = PAGE_TITLES[id] || id;
-  const content = document.getElementById('content');
-  content.innerHTML = '<div class="empty">Loading...</div>';
+  if (!inPlace) content.innerHTML = '<div class="empty">Loading...</div>';
   try {
     await PAGES[id](content);
+    if (inPlace) {
+      content.scrollTop = keepTop;
+      if (hook && keepState) { try { await hook.restore(content, keepState); } catch (e) { /* best-effort */ } }
+      content.scrollTop = keepTop;
+      requestAnimationFrame(() => { content.scrollTop = keepTop; });
+    }
   } catch (e) {
     content.innerHTML = `<div class="msg err">${e.message}</div>`;
   }
@@ -787,3 +800,5 @@ async function navigate(id) {
 
 // ===================== PAGES =====================
 const PAGES = {};
+// Optional per-page { capture(content), restore(content, state) } so an in-place refresh (navigate to the current page) reopens what was open.
+const PAGE_STATE_HOOKS = {};
