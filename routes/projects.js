@@ -177,7 +177,7 @@ router.get('/pipeline-stages', (req, res) => res.json(PIPELINE_STAGES));
 router.get('/', (req, res) => {
   res.json(db.prepare(`
     SELECT p.*, so.order_no, so.annexure_path, c.name as client_name, u.full_name as pm_name,
-      (SELECT 1 FROM offers o WHERE o.sales_order_id = p.sales_order_id AND o.offer_format = 'Spares' LIMIT 1) IS NOT NULL AS is_spares,
+      COALESCE(so.order_type, 'Standard') = 'Spares' AS is_spares,
       (SELECT 1 FROM fg_dispatches fd WHERE fd.sales_order_id = p.sales_order_id AND fd.status = 'Dispatched' LIMIT 1) IS NOT NULL AS is_dispatched,
       COALESCE(so.status, '') = 'Cancelled' AS order_cancelled,
       COALESCE(so.status, '') IN (${SO_CLOSED_SQL}) AS order_closed
@@ -264,10 +264,9 @@ function cascadePlanDates(startDate, stages) {
 // linked Offer (e.g. created directly), is never Spares.
 function isSparesProject(projectId) {
   const row = db.prepare(`
-    SELECT o.id FROM projects p
+    SELECT so.id FROM projects p
     JOIN sales_orders so ON so.id = p.sales_order_id
-    JOIN offers o ON o.sales_order_id = so.id
-    WHERE p.id = ? AND o.offer_format = 'Spares'
+    WHERE p.id = ? AND so.order_type = 'Spares'
   `).get(projectId);
   return !!row;
 }
