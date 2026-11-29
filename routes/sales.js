@@ -332,7 +332,7 @@ router.delete('/targets/:id', requirePermission('sales_order.manage', 'report.vi
 router.get('/orders', (req, res) => {
   const rows = db.prepare(`
     SELECT so.*, c.name as client_name,
-      CASE WHEN EXISTS (SELECT 1 FROM offers o WHERE o.sales_order_id = so.id AND o.offer_format = 'Spares') THEN 'Spares' ELSE 'Standard' END as order_type, c.group_id as group_id, cg.name as group_name,
+      so.order_type as order_type, c.group_id as group_id, cg.name as group_name,
       c.gstin as client_gstin, c.phone as client_phone, c.contact_person as client_contact_person, c.address as client_address,
       (SELECT state FROM client_addresses WHERE client_id = c.id AND address_type = 'Billing' ORDER BY is_default DESC, id LIMIT 1) as client_billing_state,
       (SELECT state_code FROM client_addresses WHERE client_id = c.id AND address_type = 'Billing' ORDER BY is_default DESC, id LIMIT 1) as client_billing_state_code
@@ -371,12 +371,14 @@ router.post('/orders', requirePermission('sales_order.manage'), async (req, res)
   // order (see routes/finance.js's proforma-invoices/from-sales-order
   // route), rather than retyped per document.
   const paymentTerms = req.body.payment_terms && String(req.body.payment_terms).trim();
+  const orderType = req.body.order_type === undefined || req.body.order_type === '' ? 'Standard' : req.body.order_type;
+  if (!SALES_ORDER_TYPES.includes(orderType)) return res.status(400).json({ error: 'Order type must be Standard or Spares.' });
   const info = db.prepare(`
     INSERT INTO sales_orders (order_no, lead_id, client_id, description, order_value, created_by,
-      po_status, po_number, po_date, advance_percent, predispatch_percent, payment_terms)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+      po_status, po_number, po_date, advance_percent, predispatch_percent, payment_terms, order_type)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(orderNo, lead_id || null, client_id, description, computedValue, req.user.id,
-    poNumber ? 'Received' : 'Pending', poNumber || null, poNumber ? (po_date || null) : null, advancePercent, predispatchPercent, paymentTerms || null);
+    poNumber ? 'Received' : 'Pending', poNumber || null, poNumber ? (po_date || null) : null, advancePercent, predispatchPercent, paymentTerms || null, orderType);
   if (lines.length) {
     const insertItem = db.prepare(`
       INSERT INTO sales_order_items (sales_order_id, item_id, description, hsn_code, quantity, unit, rate, value, gst_rate, sort_order)
@@ -414,6 +416,7 @@ router.post('/orders', requirePermission('sales_order.manage'), async (req, res)
   res.json(result);
 });
 
+const SALES_ORDER_TYPES = ['Standard', 'Spares'];
 const SALES_ORDER_STATUSES = ['Confirmed', 'InProduction', 'PartiallyDispatched', 'Dispatched', 'Invoiced', 'Completed', 'Cancelled'];
 
 // Admin one-time cleanup (2026-11-28): close legacy open orders as Completed or Dispatched, one reason for the batch. Status only -
@@ -464,7 +467,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
     client_id, lead_id, description, order_date, order_value, status,
     promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
     abg_required, abg_percentage, abg_amount, abg_validity_days,
-    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms, items,
+    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms, items, order_type,
   } = req.body;
   // Optional line edits (Edit Sales Order popup): validated in full BEFORE anything is written, so a
   // qty below what's already dispatched rejects the whole save instead of half-applying.
@@ -493,6 +496,9 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
   if (status !== undefined && !SALES_ORDER_STATUSES.includes(status)) {
     return res.status(400).json({ error: 'Invalid status.' });
   }
+  if (order_type !== undefined && !SALES_ORDER_TYPES.includes(order_type)) {
+    return res.status(400).json({ error: 'Order type must be Standard or Spares.' });
+  }
   // Admin can override Order Value directly here even when line items exist -
   // it stays as typed until the next item add/edit/delete, at which point
   // recomputeOrderValue() recalculates it from the items again as usual.
@@ -502,7 +508,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
       client_id = ?, lead_id = ?, description = ?, order_date = ?, order_value = ?, status = ?,
       promised_delivery_date = ?, ld_percentage = ?, ld_cap_percentage = ?, ld_trigger_notes = ?,
       abg_required = ?, abg_percentage = ?, abg_amount = ?, abg_validity_days = ?,
-      pbg_required = ?, pbg_percentage = ?, pbg_amount = ?, pbg_validity_days = ?, bg_terms_notes = ?, payment_terms = ?
+      pbg_required = ?, pbg_percentage = ?, pbg_amount = ?, pbg_validity_days = ?, bg_terms_notes = ?, payment_terms = ?, order_type = ?
     WHERE id = ?
   `).run(
     client_id !== undefined ? client_id : order.client_id,
@@ -525,6 +531,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
     pbg_validity_days !== undefined ? (pbg_validity_days || null) : order.pbg_validity_days,
     bg_terms_notes !== undefined ? (bg_terms_notes || null) : order.bg_terms_notes,
     payment_terms !== undefined ? (payment_terms ? String(payment_terms).trim() : null) : order.payment_terms,
+    order_type !== undefined ? order_type : order.order_type,
     order.id
   );
   if (lineUpdates.length) {
@@ -882,6 +889,20 @@ router.delete('/orders/:id/test-cleanup', requireRole('Admin'), (req, res) => {
         `Deleted test order ${order.order_no} (status ${order.status}${project ? `, project ${project.project_code} with ${jobCardIds.length} job card(s)` : ''}). Reason: ${reason}`);
   })();
   res.json({ ok: true, order_no: order.order_no });
+});
+
+// Order type (2026-11-29): a small PATCH so Sales users with sales_order.manage can correct Standard/Spares without Admin's full edit.
+// Registered before any /orders/:id literal siblings that could shadow it (none share this suffix).
+router.patch('/orders/:id/order-type', requirePermission('sales_order.manage'), (req, res) => {
+  const order = db.prepare('SELECT id, order_type FROM sales_orders WHERE id = ?').get(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Not found' });
+  const t = req.body && req.body.order_type;
+  if (!SALES_ORDER_TYPES.includes(t)) return res.status(400).json({ error: 'Order type must be Standard or Spares.' });
+  if (t !== order.order_type) {
+    db.prepare('UPDATE sales_orders SET order_type = ? WHERE id = ?').run(t, order.id);
+    logSalesOrderEvent(req.user.id, 'order_edited', req.params.id, `Order type changed from ${order.order_type} to ${t}.`);
+  }
+  res.json({ ok: true, order_type: t });
 });
 
 // Commercial terms (Round 16): promised delivery date + LD clause, plus

@@ -721,6 +721,7 @@ const MIGRATIONS = [
   // bank_guarantees WHERE order_type='SO' AND order_id=<so>, same
   // polymorphic link every other BG consumer already uses (no new FK).
   `ALTER TABLE sales_orders ADD COLUMN abg_required INTEGER DEFAULT 0`,
+  `ALTER TABLE sales_orders ADD COLUMN order_type TEXT NOT NULL DEFAULT 'Standard'`,
   `ALTER TABLE sales_orders ADD COLUMN abg_percentage REAL`,
   `ALTER TABLE sales_orders ADD COLUMN abg_amount REAL`,
   `ALTER TABLE sales_orders ADD COLUMN abg_validity_days INTEGER`,
@@ -2349,6 +2350,16 @@ try {
     if (entries.length) console.log(`[db] Migrated ${entries.length} Monthly Expense Tracker entries into Operating Expenses.`);
   }
 } catch (e) { console.error('[db] Expense Tracker -> Operating Expenses migration failed:', e.message); }
+
+// Sales order Standard/Spares type (2026-11-29): now a stored, editable column. One-time backfill from the old derived rule (a linked
+// Spares offer) so no existing order changes label; settings-flag guarded so it never overwrites a later manual edit.
+try {
+  const FLAG = 'sales_order_type_backfilled';
+  if (!raw.prepare(`SELECT value FROM settings WHERE key = ?`).get(FLAG)) {
+    raw.prepare(`UPDATE sales_orders SET order_type = 'Spares' WHERE EXISTS (SELECT 1 FROM offers o WHERE o.sales_order_id = sales_orders.id AND o.offer_format = 'Spares')`).run();
+    raw.prepare(`INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run(FLAG);
+  }
+} catch (e) { console.error('[db] Sales order type backfill failed:', e.message); }
 
 // Expense Voucher approval chain: one-time change from Accounts (any amount)
 // -> Admin (>=Rs 25,000) to Management -> Accounts, both unconditional

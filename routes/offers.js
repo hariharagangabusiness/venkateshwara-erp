@@ -1331,12 +1331,13 @@ router.post('/:id/confirm', requirePermission('sales_order.manage'), async (req,
       INSERT INTO sales_orders (order_no, client_id, description, order_value, created_by,
         promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
         abg_required, abg_percentage, abg_amount, abg_validity_days,
-        pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes)
-      VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?,?,?)
+        pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, order_type)
+      VALUES (?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?)
     `).run(orderNo, full.offer.client_id, full.offer.subject, orderValue, req.user.id,
       full.offer.promised_delivery_date, full.offer.ld_percentage, full.offer.ld_cap_percentage, full.offer.ld_trigger_notes,
       full.offer.abg_required, full.offer.abg_percentage, full.offer.abg_amount, full.offer.abg_validity_days,
-      full.offer.pbg_required, full.offer.pbg_percentage, full.offer.pbg_amount, full.offer.pbg_validity_days, full.offer.bg_terms_notes);
+      full.offer.pbg_required, full.offer.pbg_percentage, full.offer.pbg_amount, full.offer.pbg_validity_days, full.offer.bg_terms_notes,
+      full.offer.offer_format === 'Spares' ? 'Spares' : 'Standard');
     const salesOrderId = soInfo.lastInsertRowid;
 
     // Copy the offer's line items across so the order has real dispatchable
