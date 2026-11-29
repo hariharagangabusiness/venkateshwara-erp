@@ -19,15 +19,15 @@ function approvalActionCell(r) {
     return `<button class="btn small" type="button" onclick="openFocApprovalModal(${r.id})">Review &amp; Decide</button>`;
   }
   if (r.source === 'BGReminder') {
-    return `<button class="btn small green" onclick="actOnBgReminder(${r.id})">Verify</button>`;
+    return `<button type="button" class="btn small green" onclick="actOnBgReminder(${r.id})">Verify</button>`;
   }
   if (r.source === 'BGClaimTask') {
-    return `<button class="btn small green" onclick="actOnApprovalTodo(${r.id}, 'InProgress')">In Progress</button>
-      <button class="btn small blue" onclick="actOnApprovalTodo(${r.id}, 'Completed')">Complete</button>`;
+    return `<button type="button" class="btn small green" onclick="actOnApprovalTodo(${r.id}, 'InProgress')">In Progress</button>
+      <button type="button" class="btn small blue" onclick="actOnApprovalTodo(${r.id}, 'Completed')">Complete</button>`;
   }
-  return `<button class="btn small green" onclick="actOnApproval(${r.id}, 'Approved')">Approve</button>
-    <button class="btn small red" onclick="actOnApproval(${r.id}, 'Rejected', '${r.entity_type}')">Reject</button>
-    <button class="btn small outline" onclick="actOnApproval(${r.id}, 'InfoRequested')">Ask for More Info</button>`;
+  return `<button type="button" class="btn small green" onclick="actOnApproval(${r.id}, 'Approved')">Approve</button>
+    <button type="button" class="btn small red" onclick="actOnApproval(${r.id}, 'Rejected', '${r.entity_type}')">Reject</button>
+    <button type="button" class="btn small outline" onclick="actOnApproval(${r.id}, 'InfoRequested')">Ask for More Info</button>`;
 }
 // One row's own <tr>s (the main row, its optional "previously rejected" note,
 // and its hidden drilldown row) - pulled out of what used to be tableHTML()'s
@@ -94,8 +94,8 @@ function grnBatchCardHTML(batchId, lines) {
     <td><strong>${lines.length} lines</strong> from ${esc(f.grn_vendor_name) || 'vendor'}<br><span class="muted">Invoice ${esc(f.grn_invoice_no) || '(no. not entered)'}${f.grn_invoice_date ? ' dated ' + esc(fmtDMY(f.grn_invoice_date)) : ''}</span></td>
     <td>${esc(f.raised_by_name) || '-'}</td><td>₹${fmt(total)}</td><td>${f.current_step ?? '-'}</td>
     <td>${fmtDMY(f.created_at, true)}</td>
-    <td>${actionButtonsCell(`<button class="btn small green" onclick="actOnGrnBatch([${ids}], 'Approved')">Approve All</button>
-      <button class="btn small red" onclick="actOnGrnBatch([${ids}], 'Rejected')">Reject All</button>
+    <td>${actionButtonsCell(`<button type="button" class="btn small green" onclick="actOnGrnBatch([${ids}], 'Approved')">Approve All</button>
+      <button type="button" class="btn small red" onclick="actOnGrnBatch([${ids}], 'Rejected')">Reject All</button>
       <button class="btn small outline" type="button" onclick="var r=document.getElementById('grn-batch-${esc(batchId)}');r.style.display=r.style.display==='none'?'':'none'">Lines</button>`, 'approval-actions')}</td></tr>
     <tr id="grn-batch-${esc(batchId)}" style="display:none;"><td colspan="7">
       <div class="grid-line-table" style="overflow-x:auto;">
@@ -133,6 +133,21 @@ window.actOnGrnBatch = async (ids, action) => {
 // header row and its rows live in separate <tbody> elements so one can be
 // hidden/shown independently without touching the shared <table>'s single
 // <thead> (and therefore its column widths).
+// In-place refresh (navigate('approvals') after Approve / Reject / ...): reopen what was open, keyed by chain+department, GRN batch id
+// and source-entity id (never by position), silently skipping anything that just left the queue. This page has no filters or search.
+PAGE_STATE_HOOKS.approvals = {
+  capture: (el) => ({
+    buckets: [...el.querySelectorAll('tbody[data-bkey]')].filter(b => b.style.display !== 'none').map(b => b.dataset.bkey),
+    batches: [...el.querySelectorAll('tr[id^="grn-batch-"]')].filter(r => r.style.display !== 'none').map(r => r.id),
+    drills: [...el.querySelectorAll('[id^="appr-drill-row-"]')].filter(r => r.style.display !== 'none').map(r => r.id.slice('appr-drill-row-'.length)),
+  }),
+  restore: async (el, st) => {
+    const bodies = [...el.querySelectorAll('tbody[data-bkey]')];
+    st.buckets.forEach(k => { const b = bodies.find(x => x.dataset.bkey === k); if (b) toggleApprovalBucket(b.id.slice(0, -5)); });
+    st.batches.forEach(id => { const r = document.getElementById(id); if (r) r.style.display = ''; });
+    for (const key of st.drills) { if (document.getElementById('appr-drill-row-' + key)) await toggleApprovalDrilldown(key); }
+  },
+};
 PAGES.approvals = async (el) => {
   const pending = await api('/approvals/pending');
   window.__APPROVALS_CACHE = pending;
@@ -155,7 +170,7 @@ PAGES.approvals = async (el) => {
           <span id="${bid}-chev">&#9654;</span> ${esc(dept)} <span class="muted" style="text-transform:none;letter-spacing:normal;font-weight:normal;">(${byDept[dept].length})</span>
         </td>
       </tr></tbody>
-      <tbody id="${bid}-body" style="display:none;">${approvalRowsWithGrnBatches(byDept[dept])}</tbody>`;
+      <tbody id="${bid}-body" data-bkey="${esc(chainName)}||${esc(dept)}" style="display:none;">${approvalRowsWithGrnBatches(byDept[dept])}</tbody>`;
     }).join('');
     return chainHeader + deptSections;
   }).join('');
