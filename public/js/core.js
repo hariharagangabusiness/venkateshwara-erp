@@ -604,6 +604,7 @@ const NAV = [
   { group: 'Store & Inventory', items: [
     { id: 'store', label: 'Item Master' },
     { id: 'stock-in-out', label: 'Stock In/Out' },
+    { id: 'stock-report', label: 'Stock Report' },
     { id: 'challans', label: 'Challans' },
     { id: 'sales-returns', label: 'Sales Return' },
     { id: 'service-centers', label: 'Service Centers Master' },

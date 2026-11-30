@@ -1415,6 +1415,151 @@ window.togglePOAttachments = (id) => {
   row.style.display = showing ? 'none' : '';
   if (!showing) renderAttachmentsWidget('purchase_order', id, document.getElementById(`po-attachments-${id}`));
 };
+// ===================== Stock History (per item) + Consolidated Stock Issue & In report (2026-11-30) =====================
+// Quantities for everyone; Unit Rate / Value only when the server says canSeeValuation (it never sends them otherwise).
+const SH_PILLS = [['ALL', 'All'], ['IN', 'Stock In'], ['OUT', 'Stock Out (Issue & Challans)'], ['ADJUST', 'Adjustments']];
+let SH = null;
+const shTypeBadge = (t) => `<span class="badge ${t === 'IN' ? 'Approved' : t === 'OUT' ? 'Pending' : 'Info'}">${esc(t)}</span>`;
+async function ledgerDownload(url, btn, fallbackName) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing...';
+  try {
+    const res = await fetch(url, { headers: { Authorization: 'Bearer ' + TOKEN } });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'Download failed'); }
+    const m = (res.headers.get('Content-Disposition') || '').match(/filename="?([^"]+)"?/);
+    openOrDownloadBlob(await res.blob(), m ? m[1] : fallbackName);
+  } catch (e) { alert(e.message); } finally { btn.disabled = false; btn.textContent = label; }
+}
+window.showItemStockHistory = async (itemId) => {
+  if (!itemId) return alert('Pick an item first.');
+  openAppModal('Stock History', '<p class="muted">Loading stock history...</p>');
+  const box = document.querySelector('.app-modal-box');
+  if (box) box.style.width = 'min(1150px,100%)';
+  try {
+    const data = await api(`/purchase/items/${itemId}/stock-history`);
+    SH = { itemId, data, pill: 'ALL' };
+    shRender();
+  } catch (e) {
+    const b = document.getElementById('app-modal-body');
+    if (b) b.innerHTML = `<div class="msg err" style="display:block;">${esc(e.message)}</div>`;
+  }
+};
+window.shSetPill = (p) => { SH.pill = p; shRender(); };
+window.shExport = (fmt, btn) => ledgerDownload(`/api/purchase/items/${SH.itemId}/stock-history/export?format=${fmt}&type=${SH.pill === 'ALL' ? '' : SH.pill}`, btn, 'stock-history.' + fmt);
+function shRender() {
+  const { data } = SH, sm = data.summary, v = data.canSeeValuation;
+  const rows = data.rows.filter(r => SH.pill === 'ALL' || r.movement_type === SH.pill);
+  const kpi = (label, val) => `<div class="stat-card" style="min-width:120px;"><div class="muted" style="font-size:12px;">${esc(label)}</div><div style="font-size:20px;font-weight:700;">${val}</div></div>`;
+  const h3 = document.querySelector('.app-modal-box h3');
+  if (h3) h3.textContent = `Stock History - ${data.item.name}${data.item.item_code ? ' (' + data.item.item_code + ')' : ''}`;
+  const html = `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+      ${kpi('Total In', fmt(sm.total_in))}${kpi('Total Out', fmt(sm.total_out))}${kpi('Adjustments', (sm.net_adjust > 0 ? '+' : '') + fmt(sm.net_adjust))}${kpi('Current Stock', fmt(sm.current_stock) + ' ' + esc(data.item.unit || ''))}
+      ${v ? kpi('Stock Value', sm.current_stock_value === null ? '—' : '₹' + fmt(sm.current_stock_value)) : ''}
+    </div>
+    ${Math.abs(sm.legacy_opening) > 1e-6 ? `<p class="muted" style="margin:0 0 8px;">Includes ${fmt(sm.legacy_opening)} ${esc(data.item.unit || '')} of opening stock that was never recorded as a movement.</p>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+      ${SH_PILLS.map(([k, l]) => `<button class="btn small ${SH.pill === k ? '' : 'outline'}" type="button" onclick="shSetPill('${k}')">${esc(l)}</button>`).join('')}
+      <span style="flex:1;"></span>
+      <button class="btn small outline" type="button" onclick="shExport('xlsx', this)">Export Excel (.xlsx)</button>
+      <button class="btn small outline" type="button" onclick="shExport('csv', this)">Export CSV</button>
+    </div>
+    ${rows.length ? `<div style="overflow-x:auto;">${tableHTML(['Date', 'Source', 'Reference', 'Party / Dept / Project', 'In', 'Out', 'Balance', 'User', ...(v ? ['Unit Rate', 'Value'] : [])], rows, r => `
+      <tr><td>${fmtDMY(r.date)}</td><td>${shTypeBadge(r.movement_type)} <span class="muted">${esc(r.source_label.replace(/^[A-Z]+ · /, ''))}</span></td><td>${esc(r.reference) || '-'}</td><td>${esc(r.party) || '-'}</td>
+        <td>${r.qty_in ? fmt(r.qty_in) : ''}</td><td>${r.qty_out ? fmt(r.qty_out) : ''}</td><td><b>${fmt(r.running_balance)}</b></td><td>${esc(r.user) || '-'}</td>
+        ${v ? `<td>${r.unit_rate === null || r.unit_rate === undefined ? '—' : '₹' + fmt(r.unit_rate)}</td><td>${r.line_value === null || r.line_value === undefined ? '—' : '₹' + fmt(r.line_value)}</td>` : ''}</tr>`)}</div>`
+      : '<div class="empty">No stock movements recorded for this item' + (SH.pill === 'ALL' ? ' yet.' : ' in this view.') + '</div>'}`;
+  const body = document.getElementById('app-modal-body');
+  if (body) body.innerHTML = html;
+}
+
+// ---- Consolidated Stock Issue & In report (a panel on the Stock In/Out page) ----
+let CR = { view: 'transactions', data: null };
+PAGES['stock-report'] = async (el) => {
+  const [departments, projects, itemsRaw] = await Promise.all([api('/masters/departments').catch(() => []), api('/projects').catch(() => []), api('/masters/items').catch(() => [])]);
+  window.__STOCK_DEPARTMENTS = departments; window.__STOCK_PROJECTS = projects; window.__STOCK_ITEMS = itemsRaw;
+  CR = { view: CR.view, data: null };
+  el.innerHTML = `<div class="panel"><h3>Consolidated Stock Issue &amp; In Report</h3><div id="cr-panel-body">${consolidatedPanelHTML()}</div></div>`;
+  crRestoreInputs();
+  await crRun();
+};
+function crParams() {
+  const q = new URLSearchParams();
+  const t = val('cr-type');
+  if (val('cr-from')) q.set('from', val('cr-from'));
+  if (val('cr-to')) q.set('to', val('cr-to'));
+  if (t === 'RETURNABLE') q.set('returnable', '1'); else if (t !== 'ALL') q.set('type', t);
+  if (val('cr-dept')) q.set('departmentId', val('cr-dept'));
+  if (val('cr-project')) q.set('projectId', val('cr-project'));
+  if (val('cr-category')) q.set('category', val('cr-category'));
+  if (val('cr-search').trim()) q.set('search', val('cr-search').trim());
+  return q;
+}
+function consolidatedPanelHTML() {
+  const cats = [...new Set((window.__STOCK_ITEMS || []).map(i => i.category).filter(Boolean))].sort();
+  return `
+    <p class="muted">Every stock movement across all items: receipts, issues, challans (Returnable and Non-Returnable) and adjustments, with an item-wise Opening to Closing roll-up.</p>
+    <div class="form-grid">
+      <div><label>From Date</label><input type="date" id="cr-from" value="${thisMonth()}-01"></div>
+      <div><label>To Date</label><input type="date" id="cr-to" value="${today()}"></div>
+      <div><label>Movement Type</label><select id="cr-type"><option value="ALL">All</option><option value="IN">Stock In</option><option value="OUT">Stock Out (Issues &amp; Challans)</option><option value="RETURNABLE">Returnable Challans Only</option><option value="ADJUST">Adjustments</option></select></div>
+      <div><label>Department</label><select id="cr-dept"><option value="">All</option>${(window.__STOCK_DEPARTMENTS || []).map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div>
+      <div><label>Project</label><select id="cr-project"><option value="">All</option>${(window.__STOCK_PROJECTS || []).map(p => `<option value="${p.id}">${esc(p.project_code || '')} ${esc(p.title || '')}</option>`).join('')}</select></div>
+      <div><label>Category</label><select id="cr-category"><option value="">All</option>${cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
+      <div><label>Search (item / reference / party)</label><input id="cr-search" placeholder="e.g. bearing, CH-, PO-"></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0;">
+      <button class="btn" type="button" id="cr-run" onclick="crRun(this)">Run Report</button>
+      <button class="btn small ${CR.view === 'transactions' ? '' : 'outline'}" type="button" onclick="crView('transactions')">All Transactions</button>
+      <button class="btn small ${CR.view === 'summary' ? '' : 'outline'}" type="button" onclick="crView('summary')">Item-Wise Summary</button>
+      <span style="flex:1;"></span>
+      <button class="btn small outline" type="button" onclick="crExport('xlsx', this)">Export Excel (.xlsx)</button>
+      <button class="btn small outline" type="button" onclick="crExport('csv', this)">Export CSV</button>
+    </div>
+    <div id="cr-result"><p class="muted">Loading...</p></div>`;
+}
+window.crView = (v) => { CR.view = v; const el = document.getElementById('cr-panel-body'); if (el) { el.innerHTML = consolidatedPanelHTML(); crRestoreInputs(); crRender(); } };
+let CR_INPUTS = null;
+function crRestoreInputs() { if (!CR_INPUTS) return; Object.entries(CR_INPUTS).forEach(([k, v]) => { const e = document.getElementById(k); if (e) e.value = v; }); }
+function crSaveInputs() { CR_INPUTS = {}; ['cr-from', 'cr-to', 'cr-type', 'cr-dept', 'cr-project', 'cr-category', 'cr-search'].forEach(k => { const e = document.getElementById(k); if (e) CR_INPUTS[k] = e.value; }); }
+window.crRun = async (btn) => {
+  crSaveInputs();
+  const label = btn ? btn.textContent : ''; if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+  try { CR.data = await api('/purchase/store/consolidated-report?' + crParams().toString()); crRender(); }
+  catch (e) { document.getElementById('cr-result').innerHTML = `<div class="msg err" style="display:block;">${esc(e.message)}</div>`; }
+  finally { const b = document.getElementById('cr-run'); if (b) { b.disabled = false; b.textContent = label || 'Run Report'; } }
+};
+window.crExport = (fmtName, btn) => { crSaveInputs(); return ledgerDownload('/api/purchase/store/consolidated-report/export?format=' + fmtName + '&' + crParams().toString(), btn, 'consolidated-stock-report.' + fmtName); };
+function crRender() {
+  const d = CR.data, box = document.getElementById('cr-result');
+  if (!box) return;
+  if (!d) { box.innerHTML = ''; return; }
+  const sm = d.summary, v = d.canSeeValuation;
+  const card = (label, val) => `<div class="stat-card" style="min-width:130px;"><div class="muted" style="font-size:12px;">${esc(label)}</div><div style="font-size:20px;font-weight:700;">${val}</div></div>`;
+  const money = (n) => (n === null || n === undefined ? '—' : '₹' + fmt(n));
+  const kpis = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+    ${card('Items', fmt(sm.items))}${card('Total In', fmt(sm.total_in))}${card('Total Out', fmt(sm.total_out))}${card('Adjustments', (sm.net_adjust > 0 ? '+' : '') + fmt(sm.net_adjust))}
+    ${sm.reconcilable ? card('Opening', fmt(sm.opening_stock)) + card('Closing', fmt(sm.closing_stock)) : ''}
+    ${v ? card('Total In Value', money(sm.total_in_value)) + card('Total Out Value', money(sm.total_out_value)) + (sm.reconcilable ? card('Closing Stock Value', money(sm.closing_value)) : '') : ''}
+  </div>
+  ${sm.reconcilable ? '' : '<p class="muted">Opening / Closing are hidden while a movement-type, department or project filter is on (they only reconcile across all movements).</p>'}
+  ${sm.legacy_opening_items ? `<p class="muted">${sm.legacy_opening_items} item(s) carry stock that was never recorded as a movement (legacy opening balance); it is included in Opening.</p>` : ''}`;
+  let table;
+  if (CR.view === 'summary') {
+    table = d.itemSummary.length ? `<div style="overflow-x:auto;">${tableHTML(['Item Code', 'Item', 'Unit', 'Opening', 'In', 'Out', 'Adjust', 'Closing', ...(v ? ['Avg Cost', 'In Value', 'Out Value', 'Closing Value'] : [])], d.itemSummary, r => `
+      <tr><td>${esc(r.item_code) || '-'}</td><td>${esc(r.item_name)}</td><td>${esc(r.unit) || ''}</td><td>${r.opening_stock === null ? '—' : fmt(r.opening_stock)}</td><td>${fmt(r.total_in)}</td><td>${fmt(r.total_out)}</td>
+        <td>${r.net_adjust > 0 ? '+' : ''}${fmt(r.net_adjust)}</td><td><b>${r.closing_stock === null ? '—' : fmt(r.closing_stock)}</b></td>
+        ${v ? `<td>${money(r.avg_cost)}</td><td>${money(r.in_value)}</td><td>${money(r.out_value)}</td><td>${money(r.closing_value)}</td>` : ''}</tr>`)}</div>` : '<div class="empty">No movements match these filters.</div>';
+  } else {
+    const shown = d.rows.slice(0, 500);
+    table = shown.length ? `<div style="overflow-x:auto;">${tableHTML(['Date', 'Item', 'Source', 'Reference', 'Party / Dept / Project', 'In', 'Out', 'User', ...(v ? ['Unit Rate', 'Value'] : [])], shown, r => `
+      <tr><td>${fmtDMY(r.date)}</td><td>${esc(r.item_code) || ''} ${esc(r.item_name)}</td><td>${shTypeBadge(r.movement_type)} <span class="muted">${esc(r.source_label.replace(/^[A-Z]+ · /, ''))}</span></td>
+        <td>${esc(r.reference) || '-'}</td><td>${esc(r.party) || '-'}</td><td>${r.qty_in ? fmt(r.qty_in) : ''}</td><td>${r.qty_out ? fmt(r.qty_out) : ''}</td><td>${esc(r.user) || '-'}</td>
+        ${v ? `<td>${money(r.unit_rate)}</td><td>${money(r.line_value)}</td>` : ''}</tr>`)}</div>
+      ${d.rows.length > shown.length || d.truncated ? `<p class="muted">Showing the newest ${shown.length} of ${sm.transactions} transactions - export for the full list.</p>` : ''}` : '<div class="empty">No movements match these filters.</div>';
+  }
+  box.innerHTML = kpis + table;
+}
+
 // ---- Item Price History ----
 // Pure read against purchase_orders (already carries item_id/vendor_id/
 // rate/created_at per line, one row per PO line) - no new table. `opts.
@@ -1975,7 +2120,8 @@ function itemMasterRowsHTML(rows) {
             ? (ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="reactivateItem(${i.id})">Reactivate</button>` : '')
             : `<button class="btn small outline" type="button" onclick="openEditItem(${i.id})">Edit</button>
                <button class="btn small outline" type="button" onclick="deleteItem(${i.id})">Delete</button>`)
-               + `<button class="btn small outline" type="button" onclick="showItemPriceHistory(${i.id})">Price History</button>`)}</td></tr>`);
+               + `<button class="btn small outline" type="button" onclick="showItemPriceHistory(${i.id})">Price History</button>`
+               + `<button class="btn small outline" type="button" onclick="showItemStockHistory(${i.id})">Stock History</button>`)}</td></tr>`);
 }
 window.approveItemChange = async (id) => {
   try { await api('/masters/items/pending-changes/' + id + '/approve', { method: 'POST' }); navigate('store'); }
@@ -2566,6 +2712,7 @@ async function renderChallanSheet(el) {
   el.innerHTML = reorderablePanelsHTML('challans', challanPanels, challanOrder, challanLabels);
   const company = await api('/settings/company').catch(() => ({}));
   CHALLAN_DEFAULT_GST = Number(company.default_gst_rate) || 18;
+  window.__CH_ITEMS = (await api('/masters/items').catch(() => [])).filter(i => !['Pending', 'Discontinued'].includes(i.status));
   renderChallanForm();
   renderChallanList();
   renderChallanReport();
@@ -2603,32 +2750,43 @@ function challanItemsTableHTML(items, arrName, rerenderFn, supplyTypeFieldId) {
   const totals = items.reduce((s, it) => { const { taxable, gstAmt } = lineFigures(it); return { taxable: s.taxable + taxable, gst: s.gst + gstAmt }; }, { taxable: 0, gst: 0 });
   const supplyType = supplyTypeFieldId ? val(supplyTypeFieldId) : '';
   const gstFooterRows = supplyType === 'Intra'
-    ? `<tr><td colspan="8" style="text-align:right;">CGST</td><td colspan="2">₹${fmt(totals.gst / 2)}</td></tr><tr><td colspan="8" style="text-align:right;">SGST</td><td colspan="2">₹${fmt(totals.gst / 2)}</td></tr>`
+    ? `<tr><td colspan="9" style="text-align:right;">CGST</td><td colspan="2">₹${fmt(totals.gst / 2)}</td></tr><tr><td colspan="9" style="text-align:right;">SGST</td><td colspan="2">₹${fmt(totals.gst / 2)}</td></tr>`
     : supplyType === 'Inter'
-      ? `<tr><td colspan="8" style="text-align:right;">IGST</td><td colspan="2">₹${fmt(totals.gst)}</td></tr>`
-      : `<tr><td colspan="8" style="text-align:right;">GST</td><td colspan="2">₹${fmt(totals.gst)}</td></tr>`;
-  return tableHTML(['Description', 'HSN Code', 'Qty', 'Unit', 'Rate (₹)', 'GST %', 'Taxable (₹)', 'GST (₹)', 'Line Total (₹)', ''], items, (it, i) => {
+      ? `<tr><td colspan="9" style="text-align:right;">IGST</td><td colspan="2">₹${fmt(totals.gst)}</td></tr>`
+      : `<tr><td colspan="9" style="text-align:right;">GST</td><td colspan="2">₹${fmt(totals.gst)}</td></tr>`;
+  return tableHTML(['Item (moves stock)', 'Description', 'HSN Code', 'Qty', 'Unit', 'Rate (₹)', 'GST %', 'Taxable (₹)', 'GST (₹)', 'Line Total (₹)', ''], items, (it, i) => {
     const { taxable, gstAmt } = lineFigures(it);
+    const lock = it.locked ? ' disabled title="This challan already moved stock - item and quantity are locked"' : '';
     return `
     <tr>
+      <td><select onchange="chPickItem('${arrName}', ${i}, this.value, '${rerenderFn}')" style="max-width:190px;"${lock}><option value="">— none —</option>${(window.__CH_ITEMS || []).map(x => `<option value="${x.id}" ${String(it.item_id) === String(x.id) ? 'selected' : ''}>${esc(x.item_code || '')} ${esc(x.name)} (stock ${fmt(Number(x.current_stock) || 0)})</option>`).join('')}</select></td>
       <td><input value="${esc(it.description)}" onchange="${arrName}[${i}].description=this.value"></td>
       <td><input value="${esc(it.hsn_code)}" onchange="${arrName}[${i}].hsn_code=this.value" style="width:80px;"></td>
-      <td><input type="number" value="${it.quantity}" onchange="${arrName}[${i}].quantity=Number(this.value);${rerenderFn}()" style="width:70px;"></td>
+      <td><input type="number" value="${it.quantity}" onchange="${arrName}[${i}].quantity=Number(this.value);${rerenderFn}()" style="width:70px;"${lock}></td>
       <td><input value="${esc(it.unit)}" onchange="${arrName}[${i}].unit=this.value" style="width:60px;"></td>
       <td><input type="number" value="${it.rate}" onchange="${arrName}[${i}].rate=Number(this.value);${rerenderFn}()" style="width:80px;"></td>
       <td><input type="number" value="${it.gst_rate}" onchange="${arrName}[${i}].gst_rate=Number(this.value);${rerenderFn}()" style="width:70px;"></td>
       <td>₹${fmt(taxable)}</td>
       <td>₹${fmt(gstAmt)}</td>
       <td>₹${fmt(taxable + gstAmt)}</td>
-      <td><button class="btn small outline" type="button" onclick="${arrName}.splice(${i},1);${rerenderFn}()">✕</button></td>
+      <td>${it.locked ? '' : `<button class="btn small outline" type="button" onclick="${arrName}.splice(${i},1);${rerenderFn}()">✕</button>`}</td>
     </tr>`;
   }).replace('</tbody></table>', `</tbody><tfoot>
-    <tr><td colspan="8" style="text-align:right;">Taxable Value</td><td colspan="2">₹${fmt(totals.taxable)}</td></tr>
+    <tr><td colspan="9" style="text-align:right;">Taxable Value</td><td colspan="2">₹${fmt(totals.taxable)}</td></tr>
     ${gstFooterRows}
-    <tr><td colspan="8" style="text-align:right;"><b>Grand Total</b></td><td colspan="2"><b>₹${fmt(totals.taxable + totals.gst)}</b></td></tr>
+    <tr><td colspan="9" style="text-align:right;"><b>Grand Total</b></td><td colspan="2"><b>₹${fmt(totals.taxable + totals.gst)}</b></td></tr>
   </tfoot></table>`);
 }
-let CHALLAN_ITEMS = [{ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: 18 }];
+let CHALLAN_ITEMS = [{ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: 18, item_id: null }];
+window.__CH_ITEMS = [];
+// Picking an Item Master item on a challan line is what makes it move stock (Job Work / Delivery Challan / Purchase Return take it OUT when the challan is created; a returnable receipt brings it back IN).
+window.chPickItem = (arrName, i, itemId, rerenderFn) => {
+  const arr = { CHALLAN_ITEMS, EDIT_CHALLAN_ITEMS }[arrName]; // top-level lets, not on window
+  const it = (window.__CH_ITEMS || []).find(x => String(x.id) === String(itemId));
+  arr[i].item_id = it ? it.id : null;
+  if (it) { arr[i].description = it.name; arr[i].unit = it.unit || arr[i].unit; if (it.hsn_code && !arr[i].hsn_code) arr[i].hsn_code = it.hsn_code; }
+  window[rerenderFn]();
+};
 function renderChallanForm() {
   const formEl = document.getElementById('challan-form');
   if (!formEl) return;
@@ -2652,6 +2810,7 @@ function renderChallanForm() {
       <div><label>Reason for Transport</label><input id="ch-reason" value="Stock Transfer (Own Use - Not For Sale)"></div>
     </div>
     <h4 style="margin:14px 0 8px;">Material Being Transported</h4>
+    <p class="muted" style="margin:0 0 6px;">Pick an Item Master item on a line to move stock: a Job Work, Delivery Challan or Purchase Return takes it out of stock when saved, and a returnable receipt brings it back in. Stock Transfer and Sales Return challans, and lines with no item, do not change stock.</p>
     <div id="ch-items" class="hig-entry"></div>
     <button class="btn small outline" type="button" onclick="addChallanItemRow()">+ Add Line Item</button>
     <div class="hig-savebar"><button class="btn" onclick="saveChallan()">Save Challan</button></div>
@@ -2663,7 +2822,7 @@ function renderChallanItemRows() {
   if (!el) return;
   el.innerHTML = challanItemsTableHTML(CHALLAN_ITEMS, 'CHALLAN_ITEMS', 'renderChallanItemRows', 'ch-supply');
 }
-window.addChallanItemRow = () => { CHALLAN_ITEMS.push({ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST }); renderChallanItemRows(); };
+window.addChallanItemRow = () => { CHALLAN_ITEMS.push({ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST, item_id: null }); renderChallanItemRows(); };
 window.saveChallan = async () => {
   if (!val('ch-type')) return alert('Pick a Challan Type before saving.');
   if (!val('ch-supply')) return alert('Pick a GST Type (Within State / Outside State) before saving.');
@@ -2675,7 +2834,7 @@ window.saveChallan = async () => {
       consignee_name: val('ch-consignee'), consignee_gstin: val('ch-econgstin'), reason: val('ch-reason'),
       eway_bill_no: val('ch-eway'), po_no: val('ch-po'), items: CHALLAN_ITEMS.filter(it => it.description),
     })});
-    CHALLAN_ITEMS = [{ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST }];
+    CHALLAN_ITEMS = [{ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST, item_id: null }];
     navigate('challans');
   } catch (e) { alert(e.message); }
 };
@@ -2819,12 +2978,14 @@ window.printChallan = async (id) => {
 let EDIT_CHALLAN_ITEMS = [];
 window.editChallan = async (id) => {
   const { challan: c, items } = await api('/purchase/store/challans/' + id);
-  EDIT_CHALLAN_ITEMS = items.map(it => ({ description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0 }));
+  if (!(window.__CH_ITEMS || []).length) window.__CH_ITEMS = (await api('/masters/items').catch(() => [])).filter(i => !['Pending', 'Discontinued'].includes(i.status));
+  const posted = !!c.stock_posted;
+  EDIT_CHALLAN_ITEMS = items.map(it => ({ description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0, item_id: it.item_id || null, locked: posted }));
   openAppModal('Edit Challan — ' + c.challan_no, `
     <div class="form-grid">
-      <div><label>Challan Type</label><select id="ech-type">${challanTypeOptions(c.challan_type)}</select></div>
+      <div><label>Challan Type</label><select id="ech-type" ${posted ? 'disabled' : ''}>${challanTypeOptions(c.challan_type)}</select></div>
       <div><label>GST Type (Place of Supply)</label><select id="ech-supply" onchange="renderEditChallanItemRows()">${challanSupplyTypeOptions(c.supply_type)}</select></div>
-      <div><label>Returnable (expected back)?</label><select id="ech-returnable">${challanReturnableOptions(c.is_returnable)}</select></div>
+      <div><label>Returnable (expected back)?</label><select id="ech-returnable" ${posted ? 'disabled' : ''}>${challanReturnableOptions(c.is_returnable)}</select></div>
       <div><label>From Location</label><input id="ech-from" value="${esc(c.from_location)}"></div>
       <div><label>To Location</label><input id="ech-to" value="${esc(c.to_location)}"></div>
       <div><label>Vehicle Number</label><input id="ech-vehicle" value="${esc(c.vehicle_no)||''}"></div>
@@ -2839,8 +3000,10 @@ window.editChallan = async (id) => {
       <div><label>Reason for Transport</label><input id="ech-reason" value="${esc(c.reason)||''}"></div>
     </div>
     <h4 style="margin:14px 0 8px;">Material Being Transported</h4>
+    ${posted ? '<p class="muted" style="margin:0 0 6px;">This challan already moved stock, so its type, returnable setting, items and quantities are locked. Descriptions, rates and header details can still be edited.</p>'
+      : '<p class="muted" style="margin:0 0 6px;">Editing never moves stock - only creating a challan does.</p>'}
     <div id="ech-items" class="hig-entry"></div>
-    <button class="btn small outline" type="button" onclick="addEditChallanItemRow()">+ Add Line Item</button>
+    ${posted ? '' : '<button class="btn small outline" type="button" onclick="addEditChallanItemRow()">+ Add Line Item</button>'}
     <div class="hig-savebar"><button class="btn" id="ech-save-btn-${id}" onclick="saveEditChallan(${id})">Save Changes</button></div>
   `);
   renderEditChallanItemRows();
@@ -2850,7 +3013,7 @@ function renderEditChallanItemRows() {
   if (!el) return;
   el.innerHTML = challanItemsTableHTML(EDIT_CHALLAN_ITEMS, 'EDIT_CHALLAN_ITEMS', 'renderEditChallanItemRows', 'ech-supply');
 }
-window.addEditChallanItemRow = () => { EDIT_CHALLAN_ITEMS.push({ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST }); renderEditChallanItemRows(); };
+window.addEditChallanItemRow = () => { EDIT_CHALLAN_ITEMS.push({ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST, item_id: null }); renderEditChallanItemRows(); };
 window.saveEditChallan = async (id) => {
   if (!val('ech-type')) return alert('Pick a Challan Type before saving.');
   if (!val('ech-supply')) return alert('Pick a GST Type (Within State / Outside State) before saving.');
