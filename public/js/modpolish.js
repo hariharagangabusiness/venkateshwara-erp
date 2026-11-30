@@ -11,7 +11,7 @@
 // tokens. Dense in-table inputs stay 36px on desktop and row buttons (.btn.small) stay 32px; both go to 44px on mobile.
 const HIG_PAGES = {
   purchase: ['purchase-requests', 'purchase-orders', 'rfq-dashboard', 'purchase-velocity', 'vendors'],
-  store: ['store', 'stock-in-out', 'challans', 'service-centers', 'sc-transfers', 'sc-stock'],
+  store: ['store', 'stock-in-out', 'stock-report', 'challans', 'service-centers', 'sc-transfers', 'sc-stock'],
   finance: ['expenses', 'expenses-mine', 'expense-report', 'foc', 'finance-ledger', 'sales-invoices', 'purchase-invoices', 'soa',
     'operating-expenses', 'gst-summary', 'bg-dashboard', 'foreign-payments'],
   // daily-work-log is left out on purpose: it already ships its own self-contained dwl-* design system.

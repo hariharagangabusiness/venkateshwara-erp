@@ -3,7 +3,8 @@ const fs = require('fs');
 const multer = require('multer');
 const XLSX = require('xlsx');
 const { db, issueRfqToken } = require('../db');
-const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
+const stockLedger = require('../lib/stockLedger');
 const approvals = require('../lib/approvals');
 const { generateChallanPdf } = require('../lib/challanPdf');
 const { generatePoPdf } = require('../lib/poPdf');
@@ -253,6 +254,58 @@ router.get('/items/:itemId/price-history', requirePermission('purchase_order.man
     ORDER BY po.created_at DESC
   `).all(item.id, from, to);
   res.json({ item: { id: item.id, name: item.name, item_code: item.item_code, unit: item.unit }, from, to, rows });
+});
+
+// ---- Stock ledger (2026-11-30): per-item Stock History + Consolidated Stock Issue & In report, with CSV / Excel export. ----
+// Quantities are open to any signed-in user (same as the Stock In/Out screens); unit rate / value exist ONLY for users with stock.view_valuation.
+function ledgerFilters(q) {
+  const day = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(s || '') ? s : null);
+  return {
+    from: day(q.from), to: day(q.to), type: ['IN', 'OUT', 'ADJUST'].includes(q.type) ? q.type : 'ALL',
+    subType: q.subType ? String(q.subType).replace(/[^A-Z_,]/g, '') || null : null, returnable: q.returnable === '1',
+    departmentId: Number(q.departmentId) || null, projectId: Number(q.projectId) || null,
+    category: q.category ? String(q.category) : null, search: String(q.search || '').trim() || null,
+  };
+}
+function ledgerFilterText(f) {
+  const parts = [];
+  if (f.from || f.to) parts.push(`Dates ${f.from ? formatDate(f.from) : 'start'} to ${f.to ? formatDate(f.to) : 'today'}`);
+  if (f.type !== 'ALL') parts.push(`Type ${f.type}`);
+  if (f.returnable) parts.push('Returnable challans only');
+  if (f.subType) parts.push(`Source ${f.subType}`);
+  if (f.departmentId) parts.push('Department filter');
+  if (f.projectId) parts.push('Project filter');
+  if (f.category) parts.push(`Category ${f.category}`);
+  if (f.search) parts.push(`Search "${f.search}"`);
+  return parts.join('; ') || 'None (all movements)';
+}
+function sendLedgerFile(res, file, docType, reference) {
+  res.setHeader('Content-Disposition', `attachment; filename="${buildDownloadFilename({ docType, reference, date: localDateStr(), version: buildVersionStamp(), ext: file.ext })}"`);
+  res.setHeader('Content-Type', file.contentType);
+  res.send(file.buffer);
+}
+router.get('/items/:itemId/stock-history', (req, res) => {
+  const canSeeValuation = hasPermission(req.user, 'stock.view_valuation');
+  const data = stockLedger.itemLedger(db, req.params.itemId, ledgerFilters(req.query), canSeeValuation);
+  if (!data) return res.status(404).json({ error: 'Item not found' });
+  res.json({ canSeeValuation, ...data });
+});
+router.get('/items/:itemId/stock-history/export', (req, res) => {
+  const canSeeValuation = hasPermission(req.user, 'stock.view_valuation');
+  const f = ledgerFilters(req.query);
+  const data = stockLedger.itemLedger(db, req.params.itemId, f, canSeeValuation);
+  if (!data) return res.status(404).json({ error: 'Item not found' });
+  sendLedgerFile(res, stockLedger.itemLedgerExport(data, canSeeValuation, req.query.format === 'csv' ? 'csv' : 'xlsx', ledgerFilterText(f), getCompanySettings(), localDateStr()), 'Stock_History', data.item.item_code);
+});
+router.get('/store/consolidated-report', (req, res) => {
+  const canSeeValuation = hasPermission(req.user, 'stock.view_valuation');
+  res.json({ canSeeValuation, ...stockLedger.consolidated(db, ledgerFilters(req.query), canSeeValuation) });
+});
+router.get('/store/consolidated-report/export', (req, res) => {
+  const canSeeValuation = hasPermission(req.user, 'stock.view_valuation');
+  const f = ledgerFilters(req.query);
+  const data = stockLedger.consolidated(db, f, canSeeValuation);
+  sendLedgerFile(res, stockLedger.consolidatedExport(data, canSeeValuation, req.query.format === 'csv' ? 'csv' : 'xlsx', ledgerFilterText(f), getCompanySettings(), localDateStr()), 'Consolidated_Stock_Report');
 });
 
 const { VELOCITY_SQL, VELOCITY_INFLIGHT, VELOCITY_KEYS, VELOCITY_WAIT, PR_WAITING_SQL, velocityMetrics, openPoRows, openPrRows } = require('../lib/purchaseVelocity');
@@ -2504,6 +2557,9 @@ router.get('/store/low-stock', (req, res) => {
 // predating this column has challan_type=NULL, left as-is rather than
 // backfilled; the "must pick one" rule only applies to a new save.
 const CHALLAN_TYPES = ['Job Work', 'Stock Transfer', 'Delivery Challan', 'Purchase Return', 'Sales Return'];
+// Types that take stock out of the store when created (item-linked lines only). Stock Transfer is between our own locations (no stock effect);
+// Sales Return already posted its IN through the Sales Return approval flow, so its challan must not post again.
+const STOCK_OUT_CHALLAN_TYPES = ['Job Work', 'Delivery Challan', 'Purchase Return'];
 // Place of Supply (2026-11-18) - a required-going-forward GST treatment
 // choice, manually picked per challan since challans have no structured
 // state field anywhere to auto-compare against Company Settings' own state
@@ -2596,9 +2652,13 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
   if (!CHALLAN_TYPES.includes(challan_type)) return res.status(400).json({ error: 'Pick a Challan Type before saving.' });
   if (!CHALLAN_SUPPLY_TYPES.includes(supply_type)) return res.status(400).json({ error: 'Pick a GST Type (Within State / Outside State) before saving.' });
   const lineItems = Array.isArray(items) ? items : [];
+  for (const l of lineItems) {
+    if (l.item_id && !db.prepare('SELECT id FROM items WHERE id = ?').get(l.item_id)) return res.status(400).json({ error: 'A selected item no longer exists in the Item Master.' });
+  }
   const challanNo = 'CH-' + Date.now();
   const total = computeChallanTotal(lineItems);
   const { cgst, sgst, igst } = challanGstSplit(lineItems, supply_type);
+  const postLines = STOCK_OUT_CHALLAN_TYPES.includes(challan_type) ? lineItems.filter(l => l.item_id && Number(l.quantity) > 0) : [];
   const tx = db.transaction(() => {
     const info = db.prepare(`
       INSERT INTO challans (challan_no, challan_type, from_location, to_location, vehicle_no, transport_mode, transporter_name,
@@ -2610,17 +2670,33 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
       consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
       project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, req.user.id);
     const insertItem = db.prepare(`
-      INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order, item_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
     `);
     lineItems.forEach((it, i) => {
       const { taxable, gstRate, gstAmount } = challanLineFigures(it);
-      insertItem.run(info.lastInsertRowid, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, i);
+      insertItem.run(info.lastInsertRowid, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, i, it.item_id || null);
     });
+    if (postLines.length) {
+      // Same discipline as Issue: refuse to take out more than is in stock (summed per item across the lines), then post one OUT per line.
+      const want = new Map();
+      postLines.forEach(l => want.set(Number(l.item_id), (want.get(Number(l.item_id)) || 0) + Number(l.quantity)));
+      for (const [itemId, qty] of want) {
+        const it = db.prepare('SELECT name, current_stock, unit FROM items WHERE id = ?').get(itemId);
+        if (Number(it.current_stock) < qty) throw Object.assign(new Error(`Insufficient stock for ${it.name} - only ${it.current_stock} ${it.unit || ''} available, ${qty} on this challan.`), { userMessage: true });
+      }
+      const mv = db.prepare(`INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, moved_by, sub_type, challan_id) VALUES (?, 'OUT', ?, ?, ?, ?, 'CHALLAN_OUT', ?)`);
+      postLines.forEach(l => {
+        mv.run(l.item_id, Number(l.quantity), 'CHALLAN#' + challanNo, project_id || null, req.user.id, info.lastInsertRowid);
+        db.prepare('UPDATE items SET current_stock = current_stock - ? WHERE id = ?').run(Number(l.quantity), l.item_id);
+      });
+      db.prepare('UPDATE challans SET stock_posted = 1 WHERE id = ?').run(info.lastInsertRowid);
+    }
     return info.lastInsertRowid;
   });
-  const id = tx();
-  res.json({ id, challan_no: challanNo });
+  let id;
+  try { id = tx(); } catch (e) { if (e.userMessage) return res.status(400).json({ error: e.message }); throw e; }
+  res.json({ id, challan_no: challanNo, stock_posted: postLines.length > 0 });
 });
 
 router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) => {
@@ -2636,6 +2712,19 @@ router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) 
   const lineItems = Array.isArray(items) ? items : [];
   const total = computeChallanTotal(lineItems);
   const { cgst, sgst, igst } = challanGstSplit(lineItems, supply_type);
+  // A challan that already moved stock keeps its type / returnable flag and its item + quantity lines (the movements were posted from them);
+  // only descriptive and rate fields can change, updated in place so each line keeps its id and returned_qty.
+  const posted = !!existing.stock_posted;
+  let currentLines = [];
+  if (posted) {
+    currentLines = db.prepare('SELECT * FROM challan_items WHERE challan_id = ? ORDER BY sort_order, id').all(existing.id);
+    if (challan_type !== existing.challan_type || !!is_returnable !== !!existing.is_returnable) {
+      return res.status(400).json({ error: 'This challan already moved stock, so its Challan Type and Returnable setting can no longer be changed.' });
+    }
+    if (lineItems.length !== currentLines.length || lineItems.some((l, i) => Number(l.quantity) !== Number(currentLines[i].quantity) || Number(l.item_id || 0) !== Number(currentLines[i].item_id || 0))) {
+      return res.status(400).json({ error: 'This challan already moved stock, so its items and quantities can no longer be changed. Descriptions, rates and header details can.' });
+    }
+  }
   const tx = db.transaction(() => {
     db.prepare(`
       UPDATE challans SET challan_type=?, from_location=?, to_location=?, vehicle_no=?, transport_mode=?, transporter_name=?,
@@ -2645,14 +2734,23 @@ router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) 
       distance_km || null, consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
       consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
       project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, existing.id);
+    if (posted) {
+      const upd = db.prepare('UPDATE challan_items SET description=?, hsn_code=?, unit=?, rate=?, gst_rate=?, gst_amount=?, value=? WHERE id=?');
+      lineItems.forEach((it, i) => {
+        const { taxable, gstRate, gstAmount } = challanLineFigures(it);
+        upd.run(it.description, it.hsn_code || null, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, currentLines[i].id);
+      });
+      return;
+    }
     db.prepare('DELETE FROM challan_items WHERE challan_id = ?').run(existing.id);
     const insertItem = db.prepare(`
-      INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order, item_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
     `);
+    // Editing never posts stock (only creating a challan does); an item picked here is kept as information on the line.
     lineItems.forEach((it, i) => {
       const { taxable, gstRate, gstAmount } = challanLineFigures(it);
-      insertItem.run(existing.id, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, i);
+      insertItem.run(existing.id, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, i, it.item_id || null);
     });
   });
   tx();
@@ -2696,6 +2794,12 @@ router.post('/store/challans/:id/receive-back', requirePermission('store.manage'
     toApply.forEach(({ item, qty }) => {
       bumpItem.run(qty, item.id);
       insertEventItem.run(eventInfo.lastInsertRowid, item.id, qty);
+      // Goods back from job work: a challan that posted OUT posts the matching IN for each item-linked line received.
+      if (existing.stock_posted && item.item_id) {
+        db.prepare(`INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, moved_by, sub_type, challan_id) VALUES (?, 'IN', ?, ?, ?, ?, 'CHALLAN_RETURN', ?)`)
+          .run(item.item_id, qty, 'CHALLAN-RET#' + existing.challan_no, existing.project_id || null, req.user.id, existing.id);
+        db.prepare('UPDATE items SET current_stock = current_stock + ? WHERE id = ?').run(qty, item.item_id);
+      }
     });
     const freshItems = db.prepare('SELECT quantity, returned_qty FROM challan_items WHERE challan_id = ?').all(existing.id);
     const fullyReceived = freshItems.every(it => Number(it.returned_qty) >= Number(it.quantity) - 1e-9);

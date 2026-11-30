@@ -1874,6 +1874,12 @@ const MIGRATIONS = [
   `ALTER TABLE challans ADD COLUMN cgst_amount REAL DEFAULT 0`,
   `ALTER TABLE challans ADD COLUMN sgst_amount REAL DEFAULT 0`,
   `ALTER TABLE challans ADD COLUMN igst_amount REAL DEFAULT 0`,
+  // Stock ledger (2026-11-30): challan lines may name an Item Master item; a new Job Work / Delivery / Purchase Return challan posts OUT on
+  // item-linked lines (challans.stock_posted = 1) and a returnable receipt posts IN. sub_type / challan_id tag the movement rows.
+  `ALTER TABLE challan_items ADD COLUMN item_id INTEGER REFERENCES items(id)`,
+  `ALTER TABLE challans ADD COLUMN stock_posted INTEGER DEFAULT 0`,
+  `ALTER TABLE stock_movements ADD COLUMN sub_type TEXT`,
+  `ALTER TABLE stock_movements ADD COLUMN challan_id INTEGER`,
   // Returnable Challan: incremental partial receipts (2026-11-18) - the
   // 2026-11-11 "Receive Back" was deliberately a single whole-challan
   // boolean; this revisits that on the owner's explicit ask for a real
@@ -2771,6 +2777,20 @@ function bootstrapForeignPayments() {
 // requirement as bootstrapForeignPayments() above: must run AFTER
 // db/seed.js on a brand-new database, so server.js calls it right after
 // its own isNew-gated seed step.
+// stock.view_valuation (2026-11-30): who may see stock Unit Rate / Value. The code row is backfilled and granted to Accounts + Management
+// exactly ONCE (settings flag) - unlike the re-grants above - so an Admin who revokes it on the Role Permissions screen is not overridden on the next boot.
+function bootstrapStockValuationGrant() {
+  try {
+    raw.exec(`INSERT OR IGNORE INTO permissions (code) VALUES ('stock.view_valuation')`);
+    if (raw.prepare(`SELECT value FROM settings WHERE key = 'stock_view_valuation_granted'`).get()) return;
+    raw.exec(`
+      INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+      SELECT r.id, (SELECT id FROM permissions WHERE code = 'stock.view_valuation') FROM roles r WHERE r.name IN ('Accounts', 'Management')
+    `);
+    raw.prepare(`INSERT INTO settings (key, value) VALUES ('stock_view_valuation_granted', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
+  } catch (e) { console.error('[db] stock.view_valuation grant failed:', e.message); }
+}
+
 function bootstrapBgManageGrant() {
   try {
     // 2026-10-08: on a database whose `permissions` table predates 'bg.manage'
@@ -3150,7 +3170,7 @@ function bootstrapSalesReturnApproval() {
   } catch (e) { console.error('[db] Sales Return approval bootstrap failed:', e.message); }
 }
 
-module.exports = {
+module.exports = { bootstrapStockValuationGrant,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,
   bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals,
   bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields,
