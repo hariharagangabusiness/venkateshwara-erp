@@ -722,6 +722,34 @@ const MIGRATIONS = [
   // polymorphic link every other BG consumer already uses (no new FK).
   `ALTER TABLE sales_orders ADD COLUMN abg_required INTEGER DEFAULT 0`,
   `ALTER TABLE sales_orders ADD COLUMN order_type TEXT NOT NULL DEFAULT 'Standard'`,
+  // Inventory upload batches + per-row before-images (2026-11-30) - see lib/inventoryImport.js
+  `CREATE TABLE IF NOT EXISTS inventory_import_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    status TEXT NOT NULL DEFAULT 'Previewed',
+    filename TEXT,
+    create_missing INTEGER DEFAULT 0,
+    plan_json TEXT,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT,
+    applied_by INTEGER REFERENCES users(id),
+    applied_at TEXT,
+    snapshot_path TEXT,
+    start_movement_id INTEGER,
+    updated_count INTEGER DEFAULT 0,
+    created_count INTEGER DEFAULT 0,
+    rolled_back_by INTEGER REFERENCES users(id),
+    rolled_back_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS inventory_import_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER NOT NULL REFERENCES inventory_import_batches(id),
+    item_id INTEGER NOT NULL,
+    item_code TEXT,
+    created INTEGER DEFAULT 0,
+    before_json TEXT,
+    new_stock REAL,
+    movement_id INTEGER
+  )`,
   // Sales Order's own editable copy of Offer content (2026-11-30) - see lib/soContent.js
   `ALTER TABLE sales_orders ADD COLUMN contact_person TEXT`,
   `ALTER TABLE sales_orders ADD COLUMN contact_phone TEXT`,
@@ -740,13 +768,6 @@ const MIGRATIONS = [
   `ALTER TABLE sales_orders ADD COLUMN show_bought_out INTEGER DEFAULT 1`,
   `ALTER TABLE sales_orders ADD COLUMN show_inclusions_exclusions INTEGER DEFAULT 1`,
   `ALTER TABLE sales_orders ADD COLUMN content_copied INTEGER DEFAULT 0`,
-  `ALTER TABLE sales_order_items ADD COLUMN item_code TEXT`,
-  `ALTER TABLE sales_order_items ADD COLUMN section_title TEXT`,
-  `ALTER TABLE sales_order_items ADD COLUMN summary TEXT`,
-  `ALTER TABLE sales_order_items ADD COLUMN image_path TEXT`,
-  `ALTER TABLE sales_order_items ADD COLUMN unit_price REAL`,
-  `ALTER TABLE sales_order_items ADD COLUMN discount_amount REAL DEFAULT 0`,
-  `ALTER TABLE sales_order_items ADD COLUMN remarks TEXT`,
   `CREATE TABLE IF NOT EXISTS sales_order_tech_specs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sales_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
@@ -1898,6 +1919,14 @@ const MIGRATIONS = [
   // a Spares offer's per-item picture. Nullable - a line added directly via
   // the Items panel (no offer counterpart) simply has none.
   `ALTER TABLE sales_order_items ADD COLUMN source_offer_item_id INTEGER REFERENCES offer_items(id)`,
+  // Offer-style line extras (2026-11-30) - must come after sales_order_items is created above (a fresh install has no such table earlier in this list)
+  `ALTER TABLE sales_order_items ADD COLUMN item_code TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN section_title TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN summary TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN image_path TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN unit_price REAL`,
+  `ALTER TABLE sales_order_items ADD COLUMN discount_amount REAL DEFAULT 0`,
+  `ALTER TABLE sales_order_items ADD COLUMN remarks TEXT`,
   // Order Confirmation letter had no Unlock-for-Revision escape hatch at
   // all - annexure_reviews got one on 2026-10-09 (lib/reviewWorkflow.js's
   // unlock(), gated on the table actually having these two columns), but

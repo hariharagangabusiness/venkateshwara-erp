@@ -599,6 +599,7 @@ const NAV = [
     { id: 'full-data-export', label: 'Full Data Export' },
     { id: 'org-hierarchy', label: 'Organizational Hierarchy' },
     { id: 'backups', label: 'Backups' },
+    { id: 'inventory-upload', label: 'Inventory Upload' },
   ]},
   { group: 'Store & Inventory', items: [
     { id: 'store', label: 'Item Master' },
