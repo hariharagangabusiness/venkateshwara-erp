@@ -104,6 +104,7 @@ app.use('/api/org-hierarchy', require('./routes/orgHierarchy'));
 app.use('/api/soa', require('./routes/soa'));
 app.use('/api/order-confirmation', require('./routes/orderConfirmation'));
 app.use('/api/backups', require('./routes/backups'));
+app.use('/api/inventory-upload', require('./routes/inventoryImport'));
 app.use('/api/foreign-payments', require('./routes/foreignPayments'));
 app.use('/api/tour-expenses', require('./routes/tourExpenses'));
 

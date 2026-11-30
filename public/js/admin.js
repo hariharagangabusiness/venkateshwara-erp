@@ -2617,12 +2617,115 @@ window.uploadDataImportFile = async () => {
 };
 
 // ===================== Settings UI polish (Apple-HIG pass, 2026-11-26) =====================
+// ===================== Inventory Upload (Admin, batch-wise; 2026-11-30) =====================
+// Validate & Preview -> Confirm Import (DB snapshot + one transaction) -> per-batch Rollback. Only items listed in the file are touched.
+let INV_PREVIEW = null;
+let INV_BUSY = false;
+PAGES['inventory-upload'] = async (el) => {
+  INV_PREVIEW = null;
+  el.innerHTML = `
+    <div class="panel"><h3>Inventory Upload</h3>
+      <p class="muted">Load opening / current stock from the legacy tool, a batch at a time. Only the items listed in your file are changed; nothing else is touched. Every item's balance is <b>set</b> to the file's <code>stock_qty</code>, and the difference is recorded as an ADJUST movement.</p>
+      <div class="form-grid">
+        <div><label>Excel file (.xlsx)</label><input type="file" id="inv-file" accept=".xlsx,.xls"></div>
+        <div style="display:flex;align-items:flex-end;"><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="inv-create"> Create new items for unknown item codes</label></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <button class="btn" type="button" id="inv-preview-btn" onclick="invPreview(this)">Validate &amp; Preview</button>
+        <button class="btn outline" type="button" onclick="invTemplate(this)">Download Template</button>
+      </div>
+      <div id="inv-err" class="msg err" style="display:none;"></div>
+    </div>
+    <div id="inv-preview"></div>
+    ${collapsiblePanel('inventory-upload-history', 'Import History', '<div id="inv-history"></div>')}`;
+  invHistory();
+};
+window.invTemplate = async (btn) => {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing...';
+  try {
+    const res = await fetch('/api/inventory-upload/template', { headers: { Authorization: 'Bearer ' + TOKEN } });
+    if (!res.ok) throw new Error('Download failed');
+    const m = (res.headers.get('Content-Disposition') || '').match(/filename="?([^"]+)"?/);
+    openOrDownloadBlob(await res.blob(), m ? m[1] : 'inventory_upload_template.xlsx');
+  } catch (e) { alert(e.message); } finally { btn.disabled = false; btn.textContent = label; }
+};
+function invShowErr(msg) { const e = document.getElementById('inv-err'); e.textContent = msg || ''; e.style.display = msg ? 'block' : 'none'; }
+window.invPreview = async (btn) => {
+  if (INV_BUSY) return;
+  const f = document.getElementById('inv-file').files[0];
+  invShowErr('');
+  if (!f) return invShowErr('Choose the Excel file first.');
+  INV_BUSY = true; const label = btn.textContent; btn.disabled = true; btn.textContent = 'Validating...';
+  try {
+    const fd = new FormData(); fd.append('file', f); fd.append('create_missing', document.getElementById('inv-create').checked ? '1' : '0');
+    const res = await fetch('/api/inventory-upload/preview', { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN }, body: fd });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Could not read that file.');
+    INV_PREVIEW = d; invRenderPreview();
+  } catch (e) { INV_PREVIEW = null; document.getElementById('inv-preview').innerHTML = ''; invShowErr(e.message); }
+  finally { INV_BUSY = false; btn.disabled = false; btn.textContent = label; }
+};
+function invRenderPreview() {
+  const d = INV_PREVIEW, box = document.getElementById('inv-preview');
+  if (!d) { box.innerHTML = ''; return; }
+  const sm = d.summary, rows = d.rows;
+  const group = (title, list, cols, rowFn) => list.length ? `<details style="margin-top:8px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)} (${list.length})</summary>
+    <div style="overflow-x:auto;">${tableHTML(cols, list, rowFn)}</div></details>` : '';
+  const ok = rows.filter(r => !r.errors.length);
+  box.innerHTML = `<div class="panel"><h3>Preview - ${esc(sm.total)} row(s)</h3>
+    <p>
+      <span class="badge Approved">${sm.update} to update</span> <span class="badge Approved">${sm.create} to create</span>
+      <span class="badge ${sm.errors ? 'Rejected' : 'Approved'}">${sm.errors} error(s)</span> <span class="badge ${sm.warnings ? 'Pending' : 'Approved'}">${sm.warnings} warning(s)</span>
+    </p>
+    ${sm.unknownHeaders && sm.unknownHeaders.length ? `<p class="msg err" style="display:block;">Ignored unknown column(s): ${esc(sm.unknownHeaders.join(', '))}</p>` : ''}
+    ${sm.errors ? `<p class="msg err" style="display:block;">Fix the ${sm.errors} error(s) in your file and upload again. Nothing can be imported until the file is clean.</p>` : ''}
+    ${group('Errors', rows.filter(r => r.errors.length), ['Row', 'Item Code', 'Problem'], r => `<tr><td>${r.row}</td><td>${esc(r.item_code)}</td><td>${r.errors.map(esc).join('; ')}</td></tr>`)}
+    ${group('Items to update', ok.filter(r => r.action === 'update'), ['Row', 'Item Code', 'Name', 'Current', 'New', 'Change', 'Master field updates'], r => `<tr><td>${r.row}</td><td>${esc(r.item_code)}</td><td>${esc(r.name)}</td><td>${fmt(r.current)}</td><td>${fmt(r.new_stock)}</td>
+      <td>${r.delta > 0 ? '+' : ''}${fmt(r.delta)}</td><td>${r.changes.length ? r.changes.map(c => `${esc(c.label)}: ${esc(c.from ?? '-')} &rarr; ${esc(c.to)}`).join('<br>') : '-'}</td></tr>`)}
+    ${group('Items to create', ok.filter(r => r.action === 'create'), ['Row', 'Item Code', 'Name', 'Unit', 'Opening stock'], r => `<tr><td>${r.row}</td><td>${esc(r.item_code)}</td><td>${esc(r.create.name)}</td><td>${esc(r.create.unit)}</td><td>${fmt(r.new_stock)}</td></tr>`)}
+    ${group('Warnings', rows.filter(r => r.warnings.length), ['Row', 'Item Code', 'Warning'], r => `<tr><td>${r.row}</td><td>${esc(r.item_code)}</td><td>${r.warnings.map(esc).join('; ')}</td></tr>`)}
+    <div class="hig-savebar" style="margin-top:12px;"><button class="btn" type="button" id="inv-confirm-btn" ${sm.errors ? 'disabled' : ''} onclick="invConfirm(this)">Confirm Import</button>
+      <button class="btn outline" type="button" onclick="INV_PREVIEW=null;invRenderPreview()">Cancel</button></div>
+    <p class="muted">Confirming first takes a database snapshot, then applies everything in a single transaction.</p></div>`;
+}
+window.invConfirm = async (btn) => {
+  if (INV_BUSY || !INV_PREVIEW) return;
+  if (!confirm(`Import ${INV_PREVIEW.summary.update} update(s) and ${INV_PREVIEW.summary.create} new item(s)? A database snapshot is taken first.`)) return;
+  INV_BUSY = true; const label = btn.textContent; btn.disabled = true; btn.textContent = 'Importing...';
+  try {
+    const r = await api('/inventory-upload/import', { method: 'POST', body: JSON.stringify({ batch_id: INV_PREVIEW.batch_id }) });
+    INV_PREVIEW = null;
+    document.getElementById('inv-preview').innerHTML = `<div class="panel"><h3>Import complete</h3><p>${esc(r.updated)} item(s) updated, ${esc(r.created)} created. Snapshot: <code>${esc(r.snapshot_path)}</code></p></div>`;
+    invHistory();
+  } catch (e) { invShowErr(e.message); btn.disabled = false; btn.textContent = label; }
+  finally { INV_BUSY = false; }
+};
+async function invHistory() {
+  const box = document.getElementById('inv-history');
+  if (!box) return;
+  const rows = await api('/inventory-upload/batches');
+  box.innerHTML = rows.length ? tableHTML(['Batch', 'File', 'Uploaded', 'By', 'Status', 'Updated', 'Created', ''], rows, b => `
+    <tr><td>#${b.id}</td><td>${esc(b.filename || '-')}</td><td>${fmtDMY(b.applied_at || b.created_at, true)}</td><td>${esc(b.created_by_name || '-')}</td>
+    <td>${badge(b.status)}${b.status === 'Applied' && b.is_last_applied ? ' <span class="muted">(latest)</span>' : ''}</td><td>${b.updated_count}</td><td>${b.created_count}</td>
+    <td>${b.status === 'Applied' ? actionButtonsCell(`<button class="btn small red" type="button" ${b.rollback_blocker ? 'disabled' : ''} title="${esc(b.rollback_blocker || 'Restore the items in this batch to their pre-import state')}" onclick="invRollback(${b.id}, this)">Rollback</button>`)
+      + (b.rollback_blocker ? `<div class="muted" style="font-size:11px;max-width:260px;">${esc(b.rollback_blocker)}</div>` : '') : ''}</td></tr>`)
+    : '<p class="muted">No imports yet.</p>';
+}
+window.invRollback = async (id, btn) => {
+  if (INV_BUSY) return;
+  if (!confirm(`Roll back batch #${id}? Every item in it goes back to its stock and details from before the import, and items it created are removed.`)) return;
+  INV_BUSY = true; btn.disabled = true;
+  try { const r = await api('/inventory-upload/rollback', { method: 'POST', body: JSON.stringify({ batch_id: id }) }); alert(`Rolled back: ${r.restored} item(s) restored.`); }
+  catch (e) { alert(e.message); }
+  finally { INV_BUSY = false; invHistory(); }
+};
+
 // Every Settings page is rendered into <div class="settings-page stg-<page-id>"> by the wrapper below, and every
 // rule in STG_CSS is prefixed .settings-page / .stg-*, so no other screen is touched. The two Settings popups
 // (Edit User, Add Email Template) wrap their body in .stg-modal and share the control rules via @S.
 // Sizing follows the HIG ask (12px cards, 8px controls, 40px / 44px-on-mobile hit areas); colours stay on the
 // DESIGN.md tokens. Small row buttons stay 32px on desktop (dense Users/Backups rows), 44px on mobile.
-const SETTINGS_PAGE_IDS = ['users', 'access', 'approval-matrix', 'company-settings', 'data-import', 'full-data-export', 'org-hierarchy', 'backups', 'offer-options', 'offer-pdf-designer'];
+const SETTINGS_PAGE_IDS = ['users', 'access', 'approval-matrix', 'company-settings', 'data-import', 'full-data-export', 'org-hierarchy', 'backups', 'inventory-upload', 'offer-options', 'offer-pdf-designer'];
 const STG_CSS = `
 .settings-page{font-variant-numeric:tabular-nums;}
 /* ---- grouped inset cards ---- */
