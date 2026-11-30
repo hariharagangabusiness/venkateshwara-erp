@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
-const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
 const approvals = require('../lib/approvals');
 const { generateInvoicePdf } = require('../lib/invoicePdf');
 const { localDateStr, localMonthStr, localDateTimeStr, localDateFromValue } = require('../lib/dateUtil');
@@ -11,9 +11,10 @@ const { generateProformaInvoicePdf } = require('../lib/proformaInvoicePdf');
 const { generateFocAnnexurePdf } = require('../lib/focAnnexurePdf');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { getCompanySettings, getPaidVia } = require('../lib/settings');
+const { loadOpexSummary, buildOpexXlsx, buildOpexPptx } = require('../lib/opexSummary');
+const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { sendMail } = require('../lib/mailer');
 const { getDepartmentEmailIdentity } = require('../lib/departmentEmail');
-const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { poReceivedQty } = require('../lib/purchaseOrders');
 const { oversightDepartmentIds } = require('../lib/roleOversight');
 const { computeVendorLedger } = require('../lib/vendorLedger');
@@ -1510,12 +1511,33 @@ router.put('/operating-expense-categories/:id', requireRole('Admin'), (req, res)
 // the rare case of actually needing to browse everything at once; the new
 // Monthly Category Summary below already covers "totals across months"
 // without needing the raw list to load unscoped.
+// Who may edit a direct Operating Expense (2026-11-30): Admin, or a Supervisor / HOD (users.is_supervisor) with expense_voucher.create or
+// view_all editing a row created by a user of THEIR OWN department. A row born from a paid Expense Voucher (expense_vouchers.operating_expense_id)
+// is read-only for everyone, Admin included - edit the voucher instead - so operating_expenses, finance_ledger and the voucher never drift apart.
+// Returns 'ok' | 'voucher' (would be allowed but the row is voucher-derived) | 'none'.
+function opexEditState(user, row, ctx) {
+  const inScope = user.role_name === 'Admin' || (!!user.is_supervisor && !!user.department_id
+    && hasPermission(user, 'expense_voucher.create', 'expense_voucher.view_all') && ctx.creatorDept.get(row.created_by) === user.department_id);
+  if (!inScope) return { state: 'none' };
+  const voucherNo = ctx.voucherByOe.get(row.id);
+  return voucherNo ? { state: 'voucher', voucher_no: voucherNo } : { state: 'ok' };
+}
+function opexEditContext() {
+  return {
+    voucherByOe: new Map(db.prepare('SELECT operating_expense_id as id, voucher_no FROM expense_vouchers WHERE operating_expense_id IS NOT NULL').all().map(r => [r.id, r.voucher_no])),
+    creatorDept: new Map(db.prepare('SELECT id, department_id FROM users').all().map(r => [r.id, r.department_id])),
+  };
+}
 router.get('/operating-expenses', requirePermission('report.view_all', 'expense_voucher.view_all'), (req, res) => {
+  let rows;
   if (req.query.month === 'all') {
-    return res.json(db.prepare('SELECT * FROM operating_expenses ORDER BY id DESC').all());
+    rows = db.prepare('SELECT * FROM operating_expenses ORDER BY id DESC').all();
+  } else {
+    const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : localMonthStr();
+    rows = db.prepare(`SELECT * FROM operating_expenses WHERE expense_date LIKE ? ORDER BY id DESC`).all(month + '%');
   }
-  const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : localMonthStr();
-  res.json(db.prepare(`SELECT * FROM operating_expenses WHERE expense_date LIKE ? ORDER BY id DESC`).all(month + '%'));
+  const ctx = opexEditContext();
+  res.json(rows.map(r => { const e = opexEditState(req.user, r, ctx); return { ...r, edit_state: e.state, edit_voucher_no: e.voucher_no || null }; }));
 });
 router.post('/operating-expenses', requirePermission('expense_voucher.create'), (req, res) => {
   const { expense_date, category, description, amount, paid_via } = req.body;
@@ -1537,6 +1559,42 @@ router.post('/operating-expenses', requirePermission('expense_voucher.create'), 
   res.json({ id: info.lastInsertRowid });
 });
 
+router.put('/operating-expenses/:id', requirePermission('expense_voucher.create', 'expense_voucher.view_all'), (req, res) => {
+  const row = db.prepare('SELECT * FROM operating_expenses WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  const e = opexEditState(req.user, row, opexEditContext());
+  if (e.state === 'voucher') return res.status(400).json({ error: `This entry came from Expense Voucher ${e.voucher_no} - edit the voucher instead, so the two never disagree.` });
+  if (e.state !== 'ok') return res.status(403).json({ error: 'You can only edit entries created by users in your own department.' });
+  const b = req.body || {};
+  const amount = b.amount !== undefined ? Number(b.amount) : row.amount;
+  if (!(amount > 0)) return res.status(400).json({ error: 'Enter an amount greater than 0.' });
+  const category = b.category !== undefined ? (String(b.category).trim() || null) : row.category;
+  if (category && category !== row.category && !db.prepare('SELECT id FROM operating_expense_categories WHERE name = ? AND active = 1').get(category)) {
+    return res.status(400).json({ error: 'That category is not on the active list. Pick one from the dropdown.' });
+  }
+  const paidVia = b.paid_via !== undefined ? String(b.paid_via).trim() : row.paid_via;
+  if (!paidVia) return res.status(400).json({ error: 'Pick how it was paid.' });
+  if (paidVia !== row.paid_via && !getPaidVia().includes(paidVia)) return res.status(400).json({ error: 'That Paid Via option is not on the list.' });
+  let date = row.expense_date;
+  if (b.expense_date !== undefined && b.expense_date !== '') {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(String(b.expense_date))) return res.status(400).json({ error: 'Enter a valid date.' });
+    if (String(b.expense_date).slice(0, 10) !== String(row.expense_date || '').slice(0, 10)) date = String(b.expense_date).slice(0, 10);
+  }
+  const description = b.description !== undefined ? (String(b.description).trim() || null) : row.description;
+  const changes = [];
+  [['date', row.expense_date, date], ['category', row.category, category], ['description', row.description, description], ['amount', row.amount, amount], ['paid via', row.paid_via, paidVia]]
+    .forEach(([k, o, n]) => { if (String(o ?? '') !== String(n ?? '')) changes.push(`${k}: ${o ?? '-'} -> ${n ?? '-'}`); });
+  if (!changes.length) return res.json({ ok: true, unchanged: true });
+  db.transaction(() => {
+    db.prepare('UPDATE operating_expenses SET expense_date = ?, category = ?, description = ?, amount = ?, paid_via = ? WHERE id = ?').run(date, category, description, amount, paidVia, row.id);
+    db.prepare(`UPDATE finance_ledger SET amount = ?, description = ? WHERE type = 'OperatingExpense' AND reference_table = 'operating_expenses' AND reference_id = ?`)
+      .run(amount, description || category || 'Operating expense', row.id);
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'operating_expense_edited', 'operating_expense', row.id, 'Edited: ' + changes.join('; '));
+  })();
+  res.json({ ok: true });
+});
+
 // Month x Category review report (replaces the bulk pivot-entry grid,
 // which turned out not to be useful in practice - a read-only summary for
 // scanning spend patterns is what was actually wanted). Mirrors the old
@@ -1550,36 +1608,27 @@ router.post('/operating-expenses', requirePermission('expense_voucher.create'), 
 //  - A transaction with no category (allowed - see POST above) is bucketed
 //    under "(Uncategorized)" rather than silently dropped, so the grand
 //    total always reconciles with real total spend.
-router.get('/operating-expenses/summary', requirePermission('report.view_all', 'expense_voucher.view_all', 'expense_voucher.create'), (req, res) => {
-  const year = /^\d{4}$/.test(req.query.year || '') ? req.query.year : String(new Date().getFullYear());
-  const allCategories = db.prepare(`SELECT * FROM operating_expense_categories ORDER BY sort_order, name`).all();
-  const rows = db.prepare(`
-    SELECT COALESCE(category, '(Uncategorized)') as category, substr(expense_date, 1, 7) as month, SUM(amount) as total
-    FROM operating_expenses
-    WHERE substr(expense_date, 1, 4) = ?
-    GROUP BY COALESCE(category, '(Uncategorized)'), substr(expense_date, 1, 7)
-  `).all(year);
-  const byCategory = {};
-  const namesWithData = new Set();
-  rows.forEach(r => {
-    byCategory[r.category] = byCategory[r.category] || {};
-    byCategory[r.category][r.month] = r.total;
-    namesWithData.add(r.category);
-  });
-  const namesToShow = [];
-  allCategories.forEach(c => {
-    if (c.active || namesWithData.has(c.name)) namesToShow.push(c.name);
-    namesWithData.delete(c.name);
-  });
-  Array.from(namesWithData).sort().forEach(name => namesToShow.push(name));
-
-  const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
-  const grid = namesToShow.map(name => ({
-    category: name,
-    months: months.map(m => (byCategory[name] && byCategory[name][m]) || 0),
-  }));
-  const monthTotals = months.map((m, i) => grid.reduce((s, r) => s + r.months[i], 0));
-  res.json({ year, months, categories: grid, monthTotals, grandTotal: monthTotals.reduce((a, b) => a + b, 0) });
+const OPEX_SUMMARY_PERMS = ['report.view_all', 'expense_voucher.view_all', 'expense_voucher.create'];
+const opexYear = (q) => (/^\d{4}$/.test(q || '') ? q : String(new Date().getFullYear()));
+router.get('/operating-expenses/summary', requirePermission(...OPEX_SUMMARY_PERMS), (req, res) => {
+  res.json(loadOpexSummary(db, opexYear(req.query.year)));
+});
+// Literal export routes (no :id route exists under this prefix for GET, but keep literals first anyway).
+router.get('/operating-expenses/summary/export-xlsx', requirePermission(...OPEX_SUMMARY_PERMS), (req, res) => {
+  const year = opexYear(req.query.year);
+  const buf = buildOpexXlsx(loadOpexSummary(db, year), getCompanySettings(), localDateStr());
+  res.setHeader('Content-Disposition', `attachment; filename="${buildDownloadFilename({ docType: 'Operating_Expenses_Summary', reference: year, date: localDateStr(), version: buildVersionStamp(), ext: 'xlsx' })}"`);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.send(buf);
+});
+router.get('/operating-expenses/summary/export-pptx', requirePermission(...OPEX_SUMMARY_PERMS), async (req, res) => {
+  const year = opexYear(req.query.year);
+  try {
+    const buf = await buildOpexPptx(loadOpexSummary(db, year), loadOpexSummary(db, String(Number(year) - 1)), getCompanySettings(), localDateStr());
+    res.setHeader('Content-Disposition', `attachment; filename="${buildDownloadFilename({ docType: 'Operating_Expenses_Summary', reference: year, date: localDateStr(), version: buildVersionStamp(), ext: 'pptx' })}"`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+    res.send(buf);
+  } catch (e) { res.status(500).json({ error: 'Could not build the PowerPoint: ' + e.message }); }
 });
 
 // ===================== GST Summary (reporting aid only) =====================

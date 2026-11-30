@@ -1924,6 +1924,7 @@ PAGES['operating-expenses'] = async (el) => {
     api('/settings/paid-via').catch(() => ({ options: ['Bank', 'Cash'] })),
   ]);
   const activeCats = categories.filter(c => c.active);
+  window.__OE_ROWS = rows;
   const isAdmin = ME && ME.role === 'Admin';
   const monthLabels = summary.months.map(m => m.slice(5));
   el.innerHTML = `
@@ -1938,7 +1939,7 @@ PAGES['operating-expenses'] = async (el) => {
         <div><label>Paid Via</label><select id="oe-paid-via">${paidVia.options.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('')}</select></div>
       </div>
       <div><label>Description</label><input id="oe-desc"></div>
-      <div class="hig-savebar"><button class="btn" onclick="addOperatingExpense()">Add Expense</button></div>
+      <div class="hig-savebar"><button class="btn" type="button" id="oe-add-btn" onclick="addOperatingExpense(this)">Add Expense</button></div>
       ${isAdmin ? `<button class="btn small outline" type="button" onclick="openOeCategoryManager()">Manage Categories</button> <button class="btn small outline" type="button" onclick="openPaidViaManager()">Manage Paid Via</button>` : ''}
       <div id="oe-err" class="msg err" style="display:none;"></div>
     </div>
@@ -1947,12 +1948,18 @@ PAGES['operating-expenses'] = async (el) => {
         <div><label>Month</label><input type="month" id="oe-list-month" value="${listMonth === 'all' ? '' : listMonth}" onchange="OE_LIST_MONTH=this.value;navigate('operating-expenses')"></div>
         <div><button class="btn small outline" type="button" onclick="OE_LIST_MONTH='all';navigate('operating-expenses')">Show All</button></div>
       </div>
-      ${tableHTML(['Date', 'Category', 'Description', 'Amount', 'Paid Via'], rows, r => `
-        <tr><td>${new Date(r.expense_date).toLocaleDateString()}</td><td>${esc(r.category)}</td><td>${esc(r.description)}</td><td>₹${fmt(r.amount)}</td><td>${esc(r.paid_via)}</td></tr>`)}
+      ${tableHTML(['Date', 'Category', 'Description', 'Amount', 'Paid Via', ''], rows, r => `
+        <tr><td>${fmtDMY(r.expense_date)}</td><td>${esc(r.category)}</td><td>${esc(r.description)}</td><td>₹${fmt(r.amount)}</td><td>${esc(r.paid_via)}</td>
+        <td>${r.edit_state === 'ok' ? actionButtonsCell(`<button class="btn small outline" type="button" onclick="openEditOpex(${r.id})">Edit</button>`)
+          : r.edit_state === 'voucher' ? actionButtonsCell(`<button class="btn small outline" type="button" disabled title="${esc('Created from Expense Voucher ' + r.edit_voucher_no + ' - edit the voucher instead')}">Edit</button>`) + `<div class="muted" style="font-size:11px;">Via voucher ${esc(r.edit_voucher_no)}</div>` : ''}</td></tr>`)}
     `)}
     ${collapsiblePanel('operating-expenses-summary', `Monthly Category Summary - ${summaryYear}`, `
-      <div class="form-grid">
+  <div class="form-grid">
         <div><label>Year</label><input type="number" id="oe-summary-year" value="${summaryYear}" onchange="OE_SUMMARY_YEAR=this.value;navigate('operating-expenses')"></div>
+        <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+          <button class="btn small outline" type="button" onclick="downloadOeSummary('xlsx', this)">Export Excel</button>
+          <button class="btn small outline" type="button" onclick="downloadOeSummary('pptx', this)">Export PowerPoint</button>
+        </div>
       </div>
       <div style="overflow-x:auto;">
         <table><thead><tr><th>Category</th>${monthLabels.map(m => `<th>${m}</th>`).join('')}<th>Total</th></tr></thead>
@@ -1962,14 +1969,71 @@ PAGES['operating-expenses'] = async (el) => {
       </div>
     `)}`;
 };
-window.addOperatingExpense = async () => {
+// One save in flight at a time (Add and Edit share the lock): the button is disabled and relabelled the instant it is clicked, and the lock is
+// held until the page has re-rendered, so a double click or server lag can never post twice. Always released in `finally`.
+let OE_SAVING = false;
+async function oeGuardedSave(btn, work) {
+  if (OE_SAVING) return;
+  OE_SAVING = true;
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try { await work(); } finally {
+    OE_SAVING = false;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+window.addOperatingExpense = (btn) => oeGuardedSave(btn, async () => {
   const errEl = document.getElementById('oe-err'); errEl.style.display = 'none';
   try {
     await api('/finance/operating-expenses', { method: 'POST', body: JSON.stringify({
       expense_date: val('oe-date') || undefined, category: val('oe-category') || undefined, description: val('oe-desc'), amount: val('oe-amount'), paid_via: val('oe-paid-via'),
     })});
-    navigate('operating-expenses');
+    await navigate('operating-expenses');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+});
+
+// ---- Edit an Operating Expense (Admin, or the Supervisor / HOD of the creator's department; the server decides - see opexEditState) ----
+window.openEditOpex = async (id) => {
+  const r = (window.__OE_ROWS || []).find(x => x.id === id);
+  if (!r) return alert('Could not find this entry - try refreshing the page.');
+  const [cats, pv] = await Promise.all([api('/finance/operating-expense-categories'), api('/settings/paid-via')]);
+  const catNames = cats.filter(c => c.active).map(c => c.name);
+  if (r.category && !catNames.includes(r.category)) catNames.unshift(r.category); // keep an old, since-deactivated category selectable as it was
+  const pvNames = [...pv.options];
+  if (r.paid_via && !pvNames.includes(r.paid_via)) pvNames.unshift(r.paid_via);
+  openAppModal('Edit Operating Expense', `
+    <div class="form-grid">
+      <div><label>Date</label><input id="oee-date" type="date" value="${esc(String(r.expense_date || '').slice(0, 10))}"></div>
+      <div><label>Category</label><select id="oee-category"><option value="">-- None --</option>${catNames.map(n => `<option value="${esc(n)}" ${n === r.category ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+      <div><label>Amount (₹)</label><input id="oee-amount" type="number" step="any" value="${esc(r.amount)}"></div>
+      <div><label>Paid Via</label><select id="oee-paid-via">${pvNames.map(n => `<option value="${esc(n)}" ${n === r.paid_via ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+    </div>
+    <div><label>Description</label><input id="oee-desc" value="${esc(r.description || '')}"></div>
+    <div id="oee-err" class="msg err" style="display:none;"></div>
+    <div class="hig-savebar"><button type="button" class="btn" id="oee-save-btn" onclick="saveEditOpex(${id}, this)">Save Changes</button></div>
+  `);
+};
+window.saveEditOpex = (id, btn) => oeGuardedSave(btn, async () => {
+  const errEl = document.getElementById('oee-err'); errEl.style.display = 'none';
+  try {
+    await api('/finance/operating-expenses/' + id, { method: 'PUT', body: JSON.stringify({
+      expense_date: val('oee-date'), category: val('oee-category'), amount: val('oee-amount'), paid_via: val('oee-paid-via'), description: val('oee-desc'),
+    })});
+    closeAppModal();
+    await navigate('operating-expenses');
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+});
+
+// ---- Monthly Category Summary exports (.xlsx / .pptx, with MoM + YoY in the deck) ----
+window.downloadOeSummary = async (kind, btn) => {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Preparing...';
+  try {
+    const res = await fetch(`/api/finance/operating-expenses/summary/export-${kind}?year=${encodeURIComponent(OE_SUMMARY_YEAR || '')}`, { headers: { Authorization: 'Bearer ' + TOKEN } });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'Download failed'); }
+    const match = (res.headers.get('Content-Disposition') || '').match(/filename="?([^"]+)"?/);
+    openOrDownloadBlob(await res.blob(), match ? match[1] : 'operating-expenses-summary.' + kind);
+  } catch (e) { alert(e.message); } finally { btn.disabled = false; btn.textContent = label; }
 };
 
 // ---- Admin: order / add / remove the Operating Expense "Paid via" options (2026-11-29) ----
