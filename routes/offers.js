@@ -12,6 +12,7 @@ const { createJobCardsForProject } = require('../lib/pipeline');
 const { localDateStr, localDateTimeStr, localDateFromValue } = require('../lib/dateUtil');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { ensureEditableVersion } = require('../lib/offerVersioning');
+const { copyOfferContentToOrder } = require('../lib/soContent');
 const { offerVisibilityWhere, canSeeOffer } = require('../lib/offerVisibility');
 const { getOfferPdfTemplate, setOfferPdfTemplate, DEFAULT_OFFER_PDF_TEMPLATE, getOfferGovernanceSettings, setOfferGovernanceSettings, getOfferPdfLayout, setOfferPdfLayoutPiece, getCompanySettings } = require('../lib/settings');
 const { compressImage, compressUploadedImageFile } = require('../lib/imageCompress');
@@ -1383,6 +1384,9 @@ router.post('/:id/confirm', requirePermission('sales_order.manage'), async (req,
         );
       });
     }
+
+    // The order gets its own editable copy of the offer's content (header, tech specs, bought-out, annexure grid, line extras).
+    copyOfferContentToOrder(db, full.offer.id, salesOrderId);
 
     const projCode = 'PRJ-' + Date.now();
     const projInfo = db.prepare(`

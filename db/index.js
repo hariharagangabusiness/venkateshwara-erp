@@ -722,6 +722,54 @@ const MIGRATIONS = [
   // polymorphic link every other BG consumer already uses (no new FK).
   `ALTER TABLE sales_orders ADD COLUMN abg_required INTEGER DEFAULT 0`,
   `ALTER TABLE sales_orders ADD COLUMN order_type TEXT NOT NULL DEFAULT 'Standard'`,
+  // Sales Order's own editable copy of Offer content (2026-11-30) - see lib/soContent.js
+  `ALTER TABLE sales_orders ADD COLUMN contact_person TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN contact_phone TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN contact_email TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN subject TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN customer_reference TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN drawing_no TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN application TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN type_of_system TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN material_of_construction TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN inclusions TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN exclusions TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN utilities_requirement TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN instrument_air_supply TEXT`,
+  `ALTER TABLE sales_orders ADD COLUMN show_tech_specs INTEGER DEFAULT 1`,
+  `ALTER TABLE sales_orders ADD COLUMN show_bought_out INTEGER DEFAULT 1`,
+  `ALTER TABLE sales_orders ADD COLUMN show_inclusions_exclusions INTEGER DEFAULT 1`,
+  `ALTER TABLE sales_orders ADD COLUMN content_copied INTEGER DEFAULT 0`,
+  `ALTER TABLE sales_order_items ADD COLUMN item_code TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN section_title TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN summary TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN image_path TEXT`,
+  `ALTER TABLE sales_order_items ADD COLUMN unit_price REAL`,
+  `ALTER TABLE sales_order_items ADD COLUMN discount_amount REAL DEFAULT 0`,
+  `ALTER TABLE sales_order_items ADD COLUMN remarks TEXT`,
+  `CREATE TABLE IF NOT EXISTS sales_order_tech_specs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sales_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+    spec_key TEXT NOT NULL,
+    spec_value TEXT,
+    sort_order INTEGER DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS sales_order_bought_out_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sales_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+    component TEXT NOT NULL,
+    make TEXT,
+    sort_order INTEGER DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS sales_order_annexure_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sales_order_id INTEGER NOT NULL REFERENCES sales_orders(id),
+    description TEXT,
+    qty TEXT,
+    unit TEXT,
+    remarks TEXT,
+    sort_order INTEGER DEFAULT 0
+  )`,
   `ALTER TABLE sales_orders ADD COLUMN abg_percentage REAL`,
   `ALTER TABLE sales_orders ADD COLUMN abg_amount REAL`,
   `ALTER TABLE sales_orders ADD COLUMN abg_validity_days INTEGER`,
@@ -2360,6 +2408,23 @@ try {
     raw.prepare(`INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run(FLAG);
   }
 } catch (e) { console.error('[db] Sales order type backfill failed:', e.message); }
+
+// Sales order own-content backfill (2026-11-30): copy each confirmed offer's content onto its order once, so outputs can read the order's
+// editable copy. Flag-guarded so it never overwrites a later in-place edit; one transaction.
+try {
+  const FLAG = 'sales_order_content_backfilled';
+  if (!raw.prepare(`SELECT value FROM settings WHERE key = ?`).get(FLAG)) {
+    const { copyOfferContentToOrder } = require('../lib/soContent');
+    raw.exec('BEGIN');
+    try {
+      for (const r of raw.prepare('SELECT o.id AS offer_id, o.sales_order_id FROM offers o JOIN sales_orders so ON so.id = o.sales_order_id WHERE o.sales_order_id IS NOT NULL').all()) {
+        copyOfferContentToOrder(raw, r.offer_id, r.sales_order_id);
+      }
+      raw.prepare(`INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run(FLAG);
+      raw.exec('COMMIT');
+    } catch (e) { raw.exec('ROLLBACK'); throw e; }
+  }
+} catch (e) { console.error('[db] Sales order content backfill failed:', e.message); }
 
 // Expense Voucher approval chain: one-time change from Accounts (any amount)
 // -> Admin (>=Rs 25,000) to Management -> Accounts, both unconditional
