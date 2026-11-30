@@ -17,6 +17,7 @@ const { buildDownloadFilename } = require('../lib/downloadFilename');
 const { sendMail } = require('../lib/mailer');
 const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
 const { formatDate } = require('../lib/dateFormat');
+const { HEADER_FIELDS, orderContent, saveOrderContent } = require('../lib/soContent');
 const router = express.Router();
 router.use(authRequired);
 
@@ -70,22 +71,34 @@ function loadAnnexureData(salesOrder) {
     FROM sales_order_items soi LEFT JOIN items i ON i.id = soi.item_id
     WHERE soi.sales_order_id = ? ORDER BY soi.sort_order, soi.id
   `).all(salesOrder.id);
+  // 2026-11-30: an order with its own editable copy (content_copied) reads tech specs / bought-out / annexure grid and the header fields
+  // from it first; the offer link is the fallback for an order without one. `offerView` is what the generators receive as `offer`.
+  const own = salesOrder.content_copied ? orderContent(db, salesOrder) : null;
+  let offerView = offer;
+  if (own) {
+    const flagFields = ['show_tech_specs', 'show_bought_out', 'show_inclusions_exclusions'];
+    const headerHasData = HEADER_FIELDS.some(f => !flagFields.includes(f) && own.header[f]);
+    offerView = (offer || headerHasData) ? { ...(offer || {}), ...own.header, subject: own.header.subject || salesOrder.description, offer_format: salesOrder.order_type } : null;
+    techSpecs = own.techSpecs; boughtOut = own.boughtOut; annexures = own.annexures;
+  }
   if (offer) {
+    if (!own) {
     techSpecs = db.prepare('SELECT * FROM offer_tech_specs WHERE offer_id = ? ORDER BY id').all(offer.id);
     boughtOut = db.prepare('SELECT * FROM offer_bought_out_items WHERE offer_id = ? ORDER BY id').all(offer.id);
     // The offer's pasted/uploaded Annexure grid (offer_annexures) is read through the live offer link rather than
     // copied onto the order: the confirmed offer's child rows are locked, so it can't drift, and orders confirmed
     // before this was added pick it up with no backfill. Printed without Rate/Amount (see the annexure generators).
     annexures = db.prepare('SELECT * FROM offer_annexures WHERE offer_id = ? ORDER BY sort_order, id').all(offer.id);
+    }
     const offerItems = db.prepare('SELECT * FROM offer_items WHERE offer_id = ? ORDER BY id').all(offer.id);
     if (soItems.length) {
       const offerItemsById = new Map(offerItems.map(it => [it.id, it]));
       items = soItems.map(soi => {
         const linked = soi.source_offer_item_id ? offerItemsById.get(soi.source_offer_item_id) : null;
         return {
-          item_code: linked ? linked.item_code : (soi.master_item_code || null),
-          section_title: linked ? linked.section_title : null,
-          image_path: linked ? linked.image_path : null,
+          item_code: own ? (soi.item_code || soi.master_item_code || null) : (linked ? linked.item_code : (soi.master_item_code || null)),
+          section_title: own ? soi.section_title : (linked ? linked.section_title : null),
+          image_path: own ? soi.image_path : (linked ? linked.image_path : null),
           description: soi.description,
           qty: soi.quantity,
           unit: soi.unit,
@@ -98,7 +111,8 @@ function loadAnnexureData(salesOrder) {
       items = offerItems;
     }
   } else if (soItems.length) {
-    items = soItems.map(soi => ({ description: soi.description, qty: soi.quantity, unit: soi.unit, item_code: soi.master_item_code || null }));
+    items = soItems.map(soi => ({ description: soi.description, qty: soi.quantity, unit: soi.unit, item_code: (own && soi.item_code) || soi.master_item_code || null,
+      ...(own ? { section_title: soi.section_title, image_path: soi.image_path } : {}) }));
   }
   // GA Drawing (2026-11-21) - reuses the Offer's own existing "GADrawing"
   // attachment slot (Offer Builder's Attachments tab) rather than a new
@@ -117,7 +131,7 @@ function loadAnnexureData(salesOrder) {
   // Free-text notes printed on the document itself - see annexure_reviews.notes.
   const reviewRow = db.prepare('SELECT notes FROM annexure_reviews WHERE sales_order_id = ?').get(salesOrder.id);
   const notes = reviewRow ? reviewRow.notes : null;
-  return { salesOrder, client, offer, items, techSpecs, boughtOut, annexures, gaDrawing, notes, company: getCompanySettings() };
+  return { salesOrder, client, offer: offerView, items, techSpecs, boughtOut, annexures, gaDrawing, notes, company: getCompanySettings() };
 }
 
 // Order-history trail (GET /orders/:id/history): best-effort, never blocks the action it records.
@@ -467,7 +481,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
     client_id, lead_id, description, order_date, order_value, status,
     promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
     abg_required, abg_percentage, abg_amount, abg_validity_days,
-    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms, items, order_type,
+    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms, items, order_type, content,
   } = req.body;
   // Optional line edits (Edit Sales Order popup): validated in full BEFORE anything is written, so a
   // qty below what's already dispatched rejects the whole save instead of half-applying.
@@ -480,13 +494,29 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
       const desc = String(l.description ?? item.description).trim();
       if (!desc) return res.status(400).json({ error: 'Every line needs a description.' });
       if (!(qty > 0)) return res.status(400).json({ error: `"${desc}": enter a quantity greater than 0.` });
-      if (!(rate >= 0)) return res.status(400).json({ error: `"${desc}": enter a valid rate.` });
+      if (!(rate >= 0) && !(l.unit_price !== undefined && l.unit_price !== null && l.unit_price !== '')) return res.status(400).json({ error: `"${desc}": enter a valid rate.` });
       const alreadyDispatched = item.quantity - soLineDispatchableQty(item);
       if (qty < alreadyDispatched) {
         return res.status(400).json({ error: `"${desc}": cannot reduce quantity below ${alreadyDispatched} - that much has already been dispatched against this line.` });
       }
       const gst = l.gst_rate !== undefined && l.gst_rate !== '' ? Number(l.gst_rate) : item.gst_rate;
-      lineUpdates.push({ item, desc, qty, rate, gst, unit: String(l.unit || item.unit || 'Nos').trim() || 'Nos', hsn: l.hsn_code !== undefined ? (String(l.hsn_code).trim() || null) : item.hsn_code });
+      // Offer-style pricing (2026-11-30): unit price less a flat line discount gives the taxable value; rate stays the net per-unit price
+      // so qty x rate = value everywhere downstream (proforma / invoice / dispatch). Without unit_price the old `rate` input is used as is.
+      const hasUp = l.unit_price !== undefined && l.unit_price !== null && l.unit_price !== '';
+      const up = hasUp ? Number(l.unit_price) : rate;
+      const disc = hasUp ? Math.max(0, Number(l.discount_amount || 0)) : 0;
+      if (!(up >= 0)) return res.status(400).json({ error: `"${desc}": enter a valid unit price.` });
+      const taxable = hasUp ? Math.max(0, qty * up - disc) : qty * rate;
+      const netRate = hasUp ? taxable / qty : rate;
+      const oldUp = item.unit_price == null ? item.rate : item.unit_price;
+      const priceChanged = Math.abs(qty - item.quantity) > 1e-9 || Math.abs(netRate - item.rate) > 1e-6 || Math.abs(up - oldUp) > 1e-6 || Math.abs(disc - Number(item.discount_amount || 0)) > 1e-6;
+      if (priceChanged) {
+        const lock = soLinePriceLockReason(order.id, item.id);
+        if (lock) return res.status(400).json({ error: `"${desc}": quantity, price and discount can't be changed because this line ${lock}. Cancel that document first.` });
+      }
+      const txt = (v, old) => (v !== undefined ? (String(v === null ? '' : v).trim() || null) : old);
+      lineUpdates.push({ item, desc, qty, rate: netRate, up, disc, taxable, gst, unit: String(l.unit || item.unit || 'Nos').trim() || 'Nos', hsn: l.hsn_code !== undefined ? (String(l.hsn_code).trim() || null) : item.hsn_code,
+        item_code: txt(l.item_code, item.item_code), section_title: txt(l.section_title, item.section_title), summary: txt(l.summary, item.summary), remarks: txt(l.remarks, item.remarks) });
     }
   }
   if (client_id !== undefined) {
@@ -499,10 +529,13 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
   if (order_type !== undefined && !SALES_ORDER_TYPES.includes(order_type)) {
     return res.status(400).json({ error: 'Order type must be Standard or Spares.' });
   }
+  if (content !== undefined && (content === null || typeof content !== 'object')) return res.status(400).json({ error: 'Invalid content block.' });
   // Admin can override Order Value directly here even when line items exist -
   // it stays as typed until the next item add/edit/delete, at which point
   // recomputeOrderValue() recalculates it from the items again as usual.
   const newOrderValue = order_value !== undefined ? (Number(order_value) || 0) : order.order_value;
+  // One transaction for the header, the line edits and the offer-content copy: a failure part-way leaves the order exactly as it was.
+  db.transaction(() => {
   db.prepare(`
     UPDATE sales_orders SET
       client_id = ?, lead_id = ?, description = ?, order_date = ?, order_value = ?, status = ?,
@@ -535,10 +568,12 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
     order.id
   );
   if (lineUpdates.length) {
-    const upd = db.prepare('UPDATE sales_order_items SET description=?, hsn_code=?, quantity=?, unit=?, rate=?, value=?, gst_rate=? WHERE id=?');
-    lineUpdates.forEach(u => upd.run(u.desc, u.hsn, u.qty, u.unit, u.rate, u.qty * u.rate, u.gst, u.item.id));
+    const upd = db.prepare('UPDATE sales_order_items SET description=?, hsn_code=?, quantity=?, unit=?, rate=?, value=?, gst_rate=?, unit_price=?, discount_amount=?, item_code=?, section_title=?, summary=?, remarks=? WHERE id=?');
+    lineUpdates.forEach(u => upd.run(u.desc, u.hsn, u.qty, u.unit, u.rate, u.taxable, u.gst, u.up, u.disc, u.item_code, u.section_title, u.summary, u.remarks, u.item.id));
     recomputeOrderValue(order.id, req.user.id, status === undefined || status === order.status);
   }
+  if (content) saveOrderContent(db, order, content);
+  })();
   recomputePoTermsStatus(db, order.id);
   // Client/Description changes affect what the annexure's own header prints
   // (customer name, subject) - same "don't leave it silently stale" guard
@@ -553,9 +588,23 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
 // scope is rarely fully known on day one) - the only real restriction is
 // that a line already claimed by a dispatch (see lib/soItems.js) can't be
 // deleted or shrunk below what's already been dispatched against it.
+// A line whose price/quantity is already on a live (not Cancelled) Proforma Invoice, or any line of an order with a live Sales Invoice
+// (sales_invoice_items carry no line link, so that one is order-wide), must not be repriced from the order. Returns a reason or null.
+function soLinePriceLockReason(orderId, itemId) {
+  if (db.prepare(`SELECT 1 FROM proforma_invoice_items pii JOIN proforma_invoices pi ON pi.id = pii.proforma_id WHERE pii.sales_order_item_id = ? AND pi.status != 'Cancelled' LIMIT 1`).get(itemId)) return 'is on a live Proforma Invoice';
+  if (db.prepare(`SELECT 1 FROM sales_invoices WHERE sales_order_id = ? AND status != 'Cancelled' LIMIT 1`).get(orderId)) return 'belongs to an order with a live Sales Invoice';
+  return null;
+}
 router.get('/orders/:id/items', (req, res) => {
   const items = db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ? ORDER BY sort_order, id').all(req.params.id);
-  res.json(items.map(it => ({ ...it, dispatchable_qty: soLineDispatchableQty(it) })));
+  res.json(items.map(it => ({ ...it, dispatchable_qty: soLineDispatchableQty(it), price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) })));
+});
+// The editable Offer-content block for the Edit modal (the order's own copy, else the linked offer's rows).
+router.get('/orders/:id/content', (req, res) => {
+  const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.id);
+  if (!so) return res.status(404).json({ error: 'Not found' });
+  const c = orderContent(db, so);
+  res.json({ source: c.source, header: c.header, tech_specs: c.techSpecs, bought_out: c.boughtOut, annexure_rows: c.annexures });
 });
 // Every line add/edit/delete funnels through here, so it also re-derives the
 // dispatch status - raising a qty on a fully dispatched order must flip it back
@@ -576,10 +625,10 @@ router.post('/orders/:id/items', requirePermission('sales_order.manage'), async 
   const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM sales_order_items WHERE sales_order_id = ?').get(order.id).m;
   const value = Number(quantity) * Number(rate);
   const info = db.prepare(`
-    INSERT INTO sales_order_items (sales_order_id, item_id, description, hsn_code, quantity, unit, rate, value, gst_rate, sort_order)
-    VALUES (?,?,?,?,?,?,?,?,?,?)
+    INSERT INTO sales_order_items (sales_order_id, item_id, description, hsn_code, quantity, unit, rate, value, gst_rate, sort_order, unit_price, discount_amount)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,0)
   `).run(order.id, item_id || null, String(description).trim(), hsn_code || null, Number(quantity), unit || 'Nos', Number(rate), value,
-    gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : 18, maxSort + 1);
+    gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : 18, maxSort + 1, Number(rate));
   recomputeOrderValue(order.id, req.user.id);
   // Scope Of Supply (for an offer-less order) is sourced live from these
   // rows - previously only the stored annexure .docx generated at order-
@@ -600,12 +649,14 @@ router.put('/orders/:id/items/:itemId', requirePermission('sales_order.manage'),
     return res.status(400).json({ error: `Cannot reduce quantity below ${alreadyDispatched} - that much has already been dispatched against this line.` });
   }
   const newRate = rate !== undefined ? Number(rate) : item.rate;
+  // The Items panel edits the net rate directly, so the offer-style unit price / flat discount pair is reset to match whenever qty or rate moves.
+  const repriced = newQty !== item.quantity || newRate !== item.rate;
   db.prepare(`
-    UPDATE sales_order_items SET description=?, hsn_code=?, quantity=?, unit=?, rate=?, value=?, gst_rate=? WHERE id=?
+    UPDATE sales_order_items SET description=?, hsn_code=?, quantity=?, unit=?, rate=?, value=?, gst_rate=?${repriced ? ', unit_price=?, discount_amount=0' : ''} WHERE id=?
   `).run(
     description !== undefined ? String(description).trim() : item.description, hsn_code !== undefined ? (hsn_code || null) : item.hsn_code,
     newQty, unit !== undefined ? unit : item.unit, newRate, newQty * newRate,
-    gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : item.gst_rate, item.id
+    gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : item.gst_rate, ...(repriced ? [newRate] : []), item.id
   );
   recomputeOrderValue(item.sales_order_id, req.user.id);
   await regenerateAnnexureIfUnlocked(item.sales_order_id);
@@ -641,7 +692,7 @@ router.delete('/orders/:id/items/:itemId', requirePermission('sales_order.manage
 // (surfaced to the user as a bare "Something went wrong"/"Request failed")
 // the instant any of those FKs had a matching row - exactly the same bug
 // class already hit once this same day for sales_order_items specifically.
-const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments', 'job_card_dependencies', 'job_cards', 'order_confirmations', 'annexure_reviews', 'sales_order_items', 'proforma_invoices', 'sales_invoices', 'foc_requests'];
+const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments', 'job_card_dependencies', 'job_cards', 'order_confirmations', 'annexure_reviews', 'sales_order_items', 'proforma_invoices', 'sales_invoices', 'foc_requests', 'sales_order_tech_specs', 'sales_order_bought_out_items', 'sales_order_annexure_rows'];
 
 // Every child document type below has its own "this never actually
 // happened" terminal status (set via its own cancel/reject route) that must
@@ -813,6 +864,7 @@ function runOrderDelete(order, project) {
   // (the only other table with a hard FK into these rows, via
   // fg_dispatch_items) exists, so these lines are genuinely orphaned once
   // the order itself goes and can be removed outright.
+  for (const t of ['sales_order_tech_specs', 'sales_order_bought_out_items', 'sales_order_annexure_rows']) db.prepare(`DELETE FROM ${t} WHERE sales_order_id = ?`).run(order.id);
   db.prepare('DELETE FROM sales_order_items WHERE sales_order_id = ?').run(order.id);
   // If this order came from a confirmed offer, undo that conversion so the
   // offer becomes a normal, editable Sent offer again rather than being

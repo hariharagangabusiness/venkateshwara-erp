@@ -1312,12 +1312,41 @@ window.setOrderType = async (id, type) => {
     navigate('orders');
   } catch (e) { alert(e.message); }
 };
+// ---- Edit Sales Order (Admin): every Offer field on the order itself, saved in place - no offer version (2026-11-30). ----
+// Header / line extras / tech specs / bought-out items / annexure grid live on the order (lib/soContent.js). Sections are <details>,
+// collapsed by default. A line already on a live Proforma / Sales Invoice has its qty, price and discount locked server-side too.
+const ESO_HEADER_TEXT = [['contact_person', 'Contact Person'], ['contact_phone', 'Contact Phone'], ['contact_email', 'Contact Email'], ['subject', 'Subject / Machine'],
+  ['customer_reference', 'Customer Reference'], ['drawing_no', 'GA Drawing No'], ['application', 'Application'], ['type_of_system', 'Type Of System'],
+  ['material_of_construction', 'Material Of Construction'], ['utilities_requirement', 'Utilities Requirement'], ['instrument_air_supply', 'Instrument Air Supply']];
+const ESO_HEADER_FLAGS = [['show_tech_specs', 'Show Technical Specifications'], ['show_bought_out', 'Show Bought-out Items'], ['show_inclusions_exclusions', 'Show Inclusions / Exclusions']];
+const ESO_ED_COLS = {
+  tech: [{ k: 'spec_key', label: 'Specification', min: 140 }, { k: 'spec_value', label: 'Value', flex: 2, min: 160 }],
+  bo: [{ k: 'component', label: 'Component', min: 140 }, { k: 'make', label: 'Make', min: 140 }],
+  an: [{ k: 'description', label: 'Description', flex: 3, min: 160 }, { k: 'qty', label: 'Qty', min: 70 }, { k: 'unit', label: 'Unit', min: 70 }, { k: 'remarks', label: 'Remarks', flex: 2, min: 120 }],
+};
+function esoEdRowHTML(kind, r) {
+  return `<div class="eso-row" style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;align-items:center;">${ESO_ED_COLS[kind].map(c =>
+    `<input data-col="${c.k}" placeholder="${esc(c.label)}" value="${esc(r[c.k] ?? '')}" style="flex:${c.flex || 1} 1 ${c.min || 120}px;min-width:0;">`).join('')}
+    <button class="btn small red" type="button" onclick="this.closest('.eso-row').remove()">Remove</button></div>`;
+}
+function esoEditorHTML(kind, title, rows) {
+  return `<details style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)} (${rows.length})</summary>
+    <div id="eso-ed-${kind}" style="margin-top:8px;">${rows.map(r => esoEdRowHTML(kind, r)).join('')}</div>
+    <button class="btn small outline" type="button" onclick="esoAddRow('${kind}')">+ Add row</button></details>`;
+}
+window.esoAddRow = (kind) => document.getElementById('eso-ed-' + kind).insertAdjacentHTML('beforeend', esoEdRowHTML(kind, {}));
+function esoReadRows(kind) {
+  return [...document.querySelectorAll(`#eso-ed-${kind} .eso-row`)].map(row => Object.fromEntries(ESO_ED_COLS[kind].map(c => [c.k, row.querySelector(`[data-col="${c.k}"]`).value])));
+}
+const esoUnitPrice = (it) => (it.unit_price === null || it.unit_price === undefined ? it.rate : it.unit_price);
 window.openEditSalesOrder = async (id) => {
   const o = (window.__SO_ORDERS_CACHE || []).find(x => x.id === id);
   if (!o) return alert('Could not find this order - try refreshing the page.');
-  const [clients, soItems] = await Promise.all([api('/masters/clients'), api(`/sales/orders/${id}/items`).catch(() => [])]);
+  const [clients, soItems, content] = await Promise.all([api('/masters/clients'), api(`/sales/orders/${id}/items`).catch(() => []),
+    api(`/sales/orders/${id}/content`).catch(() => ({ header: {}, tech_specs: [], bought_out: [], annexure_rows: [] }))]);
   window.__ESO_ITEMS = soItems;
   const wonLeads = window.__SO_WON_LEADS_CACHE || [];
+  const h = content.header || {};
   openAppModal('Edit Sales Order — ' + o.order_no, `
     <div class="form-grid">
       <div><label>Client</label>${clientPickerHTML('eso-client', clients, o.client_id)}</div>
@@ -1331,19 +1360,37 @@ window.openEditSalesOrder = async (id) => {
       <div><label>Order Value (₹) <span class="muted">(if this order has line items, this value is recomputed from them the next time any item is added, edited, or removed)</span></label>
         <input id="eso-value" type="number" value="${o.order_value ?? ''}" ${soItems.length ? 'readonly title="Computed from the line items below"' : ''}></div>
     </div>
+    <details style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">Offer Details (contact, drawing, application, scope)</summary>
+      <p class="muted" style="margin:6px 0;">Edited here in place on the order. The confirmed offer is not changed and no new version is created.</p>
+      <div class="form-grid">${ESO_HEADER_TEXT.map(([k, label]) => `<div><label>${esc(label)}</label><input id="eso-h-${k}" value="${esc(h[k] ?? '')}"></div>`).join('')}</div>
+      <div><label>Inclusions</label><textarea id="eso-h-inclusions" rows="3" style="width:100%;">${esc(h.inclusions || '')}</textarea></div>
+      <div><label>Exclusions</label><textarea id="eso-h-exclusions" rows="3" style="width:100%;">${esc(h.exclusions || '')}</textarea></div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:6px;">${ESO_HEADER_FLAGS.map(([k, label]) =>
+        `<label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="eso-h-${k}" ${h[k] === 0 || h[k] === false ? '' : 'checked'}> ${esc(label)}</label>`).join('')}</div>
+    </details>
     ${soItems.length ? `<h4 style="margin-top:14px;">Line Items (${soItems.length})</h4>
-    ${gridLineTableHTML('minmax(180px,2fr) 90px 70px 100px 90px 70px 110px 100px', ['Description', 'Qty', 'Unit', 'Rate (₹)', 'HSN', 'GST %', 'Value (₹)', 'Dispatched'], soItems, (it, i) => {
+    ${gridLineTableHTML('minmax(180px,2fr) 80px 60px 100px 100px 90px 70px 110px 90px', ['Description', 'Qty', 'Unit', 'Unit Price (₹)', 'Discount (₹)', 'HSN', 'GST %', 'Value (₹)', 'Dispatched'], soItems, (it, i) => {
         const disp = it.quantity - it.dispatchable_qty;
+        const lock = it.price_lock_reason ? ` disabled title="Locked: this line ${esc(it.price_lock_reason)}"` : '';
         return `<div><input id="eso-it-desc-${i}" value="${esc(it.description)}"></div>
-          <div><input id="eso-it-qty-${i}" type="number" min="${disp || 0}" step="any" value="${it.quantity}" oninput="esoRecalc()"></div>
+          <div><input id="eso-it-qty-${i}" type="number" min="${disp || 0}" step="any" value="${it.quantity}" oninput="esoRecalc()"${lock}></div>
           <div><input id="eso-it-unit-${i}" value="${esc(it.unit || 'Nos')}"></div>
-          <div><input id="eso-it-rate-${i}" type="number" min="0" step="any" value="${it.rate}" oninput="esoRecalc()"></div>
+          <div><input id="eso-it-up-${i}" type="number" min="0" step="any" value="${esoUnitPrice(it)}" oninput="esoRecalc()"${lock}></div>
+          <div><input id="eso-it-disc-${i}" type="number" min="0" step="any" value="${it.discount_amount || 0}" oninput="esoRecalc()"${lock}></div>
           <div><input id="eso-it-hsn-${i}" value="${esc(it.hsn_code || '')}"></div>
           <div><input id="eso-it-gst-${i}" type="number" min="0" step="any" value="${it.gst_rate}" oninput="esoRecalc()"></div>
           <div id="eso-it-val-${i}">₹${fmt(it.value)}</div>
           <div>${disp}</div>`;
       })}
-    <p id="eso-totals" style="text-align:right;margin:6px 0;"></p>` : ''}
+    <p id="eso-totals" style="text-align:right;margin:6px 0;"></p>
+    <details style="margin-top:6px;"><summary style="cursor:pointer;font-weight:600;">Line Details (item code, section title, summary, remarks)</summary>
+    ${gridLineTableHTML('minmax(150px,1.5fr) 110px minmax(130px,1fr) minmax(150px,1.5fr) minmax(130px,1fr)', ['Line', 'Item Code', 'Section Title', 'Summary', 'Remarks'], soItems, (it, i) =>
+      `<div>${esc(it.description)}</div><div><input id="eso-it-code-${i}" value="${esc(it.item_code || '')}"></div><div><input id="eso-it-sec-${i}" value="${esc(it.section_title || '')}"></div>
+       <div><input id="eso-it-sum-${i}" value="${esc(it.summary || '')}"></div><div><input id="eso-it-rem-${i}" value="${esc(it.remarks || '')}"></div>`)}
+    </details>` : ''}
+    ${esoEditorHTML('tech', 'Technical Specifications', content.tech_specs || [])}
+    ${esoEditorHTML('bo', 'Bought-out Items', content.bought_out || [])}
+    ${esoEditorHTML('an', 'Annexure Grid', content.annexure_rows || [])}
     <h4 style="margin-top:14px;">Commercial Terms</h4>
     <div class="form-grid">
       <div><label>Promised Delivery Date</label><input id="eso-delivery" type="date" value="${o.promised_delivery_date || ''}"></div>
@@ -1355,14 +1402,14 @@ window.openEditSalesOrder = async (id) => {
     <div><label>Payment Terms</label><textarea id="eso-payment-terms" rows="2" style="width:100%;">${esc(o.payment_terms || '')}</textarea></div>
     <div class="hig-savebar"><button type="button" class="btn" id="eso-save-btn-${id}" onclick="saveEditSalesOrder(${id})">Save Changes</button></div>
   `);
-  if (soItems.length) document.querySelector('.app-modal-box').style.width = 'min(1000px,100%)'; // 8-column line grid needs more than the default 560px
+  document.querySelector('.app-modal-box').style.width = 'min(1100px,100%)'; // the 9-column line grid needs more than the default 560px
   esoRecalc();
 };
 window.esoRecalc = () => {
   const items = window.__ESO_ITEMS || [];
   let taxable = 0, gst = 0;
   items.forEach((it, i) => {
-    const v = (Number(val(`eso-it-qty-${i}`)) || 0) * (Number(val(`eso-it-rate-${i}`)) || 0);
+    const v = Math.max(0, (Number(val(`eso-it-qty-${i}`)) || 0) * (Number(val(`eso-it-up-${i}`)) || 0) - (Number(val(`eso-it-disc-${i}`)) || 0));
     taxable += v; gst += v * (Number(val(`eso-it-gst-${i}`)) || 0) / 100;
     document.getElementById(`eso-it-val-${i}`).textContent = '₹' + fmt(v);
   });
@@ -1374,13 +1421,19 @@ window.esoRecalc = () => {
 window.saveEditSalesOrder = async (id) => {
   try {
     const items = (window.__ESO_ITEMS || []).map((it, i) => ({ id: it.id, description: val(`eso-it-desc-${i}`), quantity: val(`eso-it-qty-${i}`),
-      unit: val(`eso-it-unit-${i}`), rate: val(`eso-it-rate-${i}`), hsn_code: val(`eso-it-hsn-${i}`), gst_rate: val(`eso-it-gst-${i}`) }));
+      unit: val(`eso-it-unit-${i}`), unit_price: val(`eso-it-up-${i}`), discount_amount: val(`eso-it-disc-${i}`), hsn_code: val(`eso-it-hsn-${i}`), gst_rate: val(`eso-it-gst-${i}`),
+      item_code: val(`eso-it-code-${i}`), section_title: val(`eso-it-sec-${i}`), summary: val(`eso-it-sum-${i}`), remarks: val(`eso-it-rem-${i}`) }));
+    const header = {};
+    ESO_HEADER_TEXT.forEach(([k]) => { header[k] = val(`eso-h-${k}`); });
+    header.inclusions = val('eso-h-inclusions'); header.exclusions = val('eso-h-exclusions');
+    ESO_HEADER_FLAGS.forEach(([k]) => { header[k] = document.getElementById(`eso-h-${k}`).checked ? 1 : 0; });
     await api('/sales/orders/' + id, { method: 'PUT', body: JSON.stringify({
       client_id: val('eso-client'), lead_id: val('eso-lead') || null, description: val('eso-desc'),
       order_date: val('eso-date') || null, order_value: val('eso-value'), status: val('eso-status'), order_type: val('eso-type'),
       promised_delivery_date: val('eso-delivery') || null, ld_percentage: val('eso-ld-pct') || null,
       ld_cap_percentage: val('eso-ld-cap') || null, ld_trigger_notes: val('eso-ld-notes') || null,
       payment_terms: val('eso-payment-terms') || null, items,
+      content: { header, tech_specs: esoReadRows('tech'), bought_out: esoReadRows('bo'), annexure_rows: esoReadRows('an') },
       ...readBgTermsFields('eso'),
     })});
     confirmSavedThenClose('eso-save-btn-' + id, 'orders');
