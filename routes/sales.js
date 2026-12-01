@@ -9,7 +9,8 @@ const { createJobCardsForProject } = require('../lib/pipeline');
 const { localDateTimeStr, localDateFromValue, localDateStr } = require('../lib/dateUtil');
 const { resolveUploadPath } = require('../lib/paths');
 const { recomputePoTermsStatus } = require('../lib/poTerms');
-const { getCompanySettings } = require('../lib/settings');
+const { getCompanySettings, getEmailChannel, getWorkflowChannel } = require('../lib/settings');
+const ANNEXURE_FIXED_CC = 'anand1917@venkateshwaraengineers.com';
 const { soLineDispatchableQty, dispatchItemRejectableQty, syncSalesOrderDispatchStatus, markFgDispatchApproved, reopenDispatchJobCards, soPendingExecution, SO_OPEN_STATUSES } = require('../lib/soItems');
 const { generateFgDispatchPdf, generateTransporterRequestPdf, generateCustomerCoveringLetterPdf, generateEnvelopePdf, assembleCustomerBundle } = require('../lib/fgDispatchPdf');
 const approvals = require('../lib/approvals');
@@ -1168,6 +1169,11 @@ router.post('/orders/:id/email-annexure', requirePermission('sales_order.manage'
   const seen = new Set();
   const recipients = hods.filter(h => { const k = h.email.trim().toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
   if (!recipients.length) return res.status(400).json({ error: 'No active HOD with an email address was found.' });
+  // Cc: Management (same rule as the Daily Purchase Digest) + the fixed Annexure Cc + the channel's extras, minus anyone already in To.
+  const ccAll = [...db.prepare(`SELECT u.email FROM users u JOIN roles r ON r.id = u.role_id WHERE u.is_active = 1 AND TRIM(COALESCE(u.email, '')) <> '' AND r.name = 'Management'`).all().map(u => u.email.trim()),
+    ANNEXURE_FIXED_CC, ...((getEmailChannel(getWorkflowChannel('so_annexure_hods')) || {}).extra_recipients || [])];
+  const ccSeen = new Set(recipients.map(r => r.email.trim().toLowerCase()));
+  const ccList = ccAll.filter(e => { const k = e.toLowerCase(); if (ccSeen.has(k)) return false; ccSeen.add(k); return true; });
   const data = loadAnnexureData(order);
   let tmpDir;
   try {
@@ -1181,14 +1187,16 @@ router.post('/orders/:id/email-annexure', requirePermission('sales_order.manage'
       sender_name: req.user.full_name,
     });
     const mail = await sendMail({
-      to: recipients[0].email.trim(), cc: recipients.slice(1).map(r => r.email.trim()),
+      to: recipients.map(r => r.email.trim()).join(', '), cc: ccList,
       subject: tpl.subject, text: tpl.body, skipDefaultCc: true,
       attachments: [{ filename, path: result.outPath }],
-      workflow: 'so_annexure_hods',
+      // channel (not workflow): the Cc above already carries the channel extras, and a channel with default recipients
+      // switched off must not replace the HODs in To.
+      channel: getWorkflowChannel('so_annexure_hods'),
     });
     if (!mail.sent) return res.status(502).json({ error: mail.reason || 'Email could not be sent.' });
     db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`)
-      .run(req.user.id, 'email_annexure_to_hods', 'sales_order', order.id, recipients.map(r => r.email).join(', '));
+      .run(req.user.id, 'email_annexure_to_hods', 'sales_order', order.id, 'To: ' + recipients.map(r => r.email).join(', ') + (ccList.length ? ' | Cc: ' + ccList.join(', ') : ''));
     res.json({ ok: true, count: recipients.length, recipients: recipients.map(r => `${r.full_name} <${r.email}>`) });
   } catch (e) {
     console.error('Email annexure failed:', e);
