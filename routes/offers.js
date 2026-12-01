@@ -745,8 +745,8 @@ function cloneOfferContent(source, opts) {
         promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
         abg_required, abg_percentage, abg_amount, abg_validity_days,
         pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes,
-        is_template, offer_format, customer_reference, created_by)
-      VALUES (?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?,?,?,?)
+        is_template, offer_format, customer_reference, scope_notes, created_by)
+      VALUES (?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?,?,?, ?,?,?,?,?)
     `).run(offerNo, opts.client_id || null, opts.lead_id || null, opts.contact_person || null, opts.contact_phone || null, opts.contact_email || null, opts.subject || source.subject,
       source.drawing_no, source.application, source.type_of_system, source.material_of_construction,
       source.inclusions, source.exclusions, source.utilities_requirement, source.instrument_air_supply,
@@ -754,7 +754,7 @@ function cloneOfferContent(source, opts) {
       source.promised_delivery_date, source.ld_percentage, source.ld_cap_percentage, source.ld_trigger_notes,
       source.abg_required, source.abg_percentage, source.abg_amount, source.abg_validity_days,
       source.pbg_required, source.pbg_percentage, source.pbg_amount, source.pbg_validity_days, source.bg_terms_notes,
-      opts.is_template ? 1 : 0, source.offer_format || 'Standard', opts.is_template ? null : source.customer_reference, opts.created_by);
+      opts.is_template ? 1 : 0, source.offer_format || 'Standard', opts.is_template ? null : source.customer_reference, source.scope_notes, opts.created_by);
     const newId = Number(info.lastInsertRowid);
 
     const itemStmt = db.prepare(`
@@ -870,6 +870,15 @@ router.put('/:id', offerPerm(), (req, res) => {
 
 // ===================== Scope of Supply items (machinery, qty, price, picture) =====================
 
+// Offer-level Notes printed right after the Scope of Supply table (offers.scope_notes). Same fork-on-edit rules as every other
+// content route (ensureEditableVersion). A blank value clears the notes.
+router.put('/:id/scope-notes', offerPerm(), (req, res) => {
+  const { scope_notes, revision_reason } = req.body;
+  const version = ensureEditableVersion(req.params.id, req.user.id, revision_reason, req.user.role_name === 'Admin');
+  db.prepare("UPDATE offers SET scope_notes = ?, updated_at = (datetime('now','localtime')) WHERE id = ?")
+    .run(String(scope_notes === undefined || scope_notes === null ? '' : scope_notes).trim() || null, version.id);
+  res.json({ ok: true, newVersion: version.forked, offerId: version.id });
+});
 router.post('/:id/items', offerPerm(), upload.single('image'), compressUploadedImage, (req, res) => {
   const { item_code, section_title, description, summary, qty, unit_price, unit, discount_amount, remarks, sort_order, revision_reason, section_title_id, spares_library_id, machine_type } = req.body;
   const version = ensureEditableVersion(req.params.id, req.user.id, revision_reason, req.user.role_name === 'Admin');
