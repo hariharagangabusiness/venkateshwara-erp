@@ -2722,6 +2722,8 @@ function offerUnitSelectHTML(id, options, current) {
   return `<select id="${id}">${vals.map(v => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
 }
 async function renderScopeTab(el, data) {
+  // The form below always renders in "Add" mode; a leftover edit id (line deleted, offer re-opened, tab switched) made Add Line PUT a stale item and fail with "Not found".
+  EDITING_OFFER_ITEM_ID = null;
   const items = data.items;
   const equipmentRefs = data.equipmentReferences || [];
   // Machine Library (Standard offers) vs. Spares Library (Spares offers,
