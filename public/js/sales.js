@@ -2788,6 +2788,9 @@ async function renderScopeTab(el, data) {
     </tbody></table>`;
   el.innerHTML = `
     ${listTable}
+    <div style="margin:10px 0;"><label>Notes <span class="muted">(printed on the customer-facing Offer PDF, right after the Scope of Supply table; leave blank to omit)</span></label>
+      <textarea id="it-scope-notes" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(data.offer.scope_notes || '')}</textarea>
+      <div style="margin-top:6px;"><button type="button" class="btn small" onclick="saveOfferScopeNotes()">Save Notes</button></div></div>
     <h4 id="it-form-title">Add Machinery / Scope Line</h4>
     <div class="form-grid">
       <div><label>Item Code</label><input id="it-code" placeholder="A / B / C"></div>
@@ -2837,6 +2840,14 @@ async function renderEquipmentReferenceTab(el, data) {
     <button class="btn small outline" type="button" onclick="addEquipmentReference()">Add Reference</button>
   `;
 }
+window.saveOfferScopeNotes = async () => {
+  try {
+    const reason = confirmOfferRevision(CURRENT_OFFER);
+    if (reason === null) return;
+    const r = await api(`/offers/${CURRENT_OFFER_ID}/scope-notes`, { method: 'PUT', body: JSON.stringify({ scope_notes: val('it-scope-notes'), revision_reason: reason || null }) });
+    await afterOfferMutation(r, 'Notes saved');
+  } catch (e) { alert(e.message); }
+};
 window.addEquipmentReference = async () => {
   const id = val('eqref-select');
   if (!id) return;
