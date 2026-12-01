@@ -752,7 +752,7 @@ async function loadSOItems(id) {
 function soItemLineFieldsHTML(id, it) {
   return `
     <div class="form-grid">
-      <div><label>Description</label><input id="so-item-desc-${id}" value="${esc(it.description)}"></div>
+      <div><label>Description</label><textarea id="so-item-desc-${id}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(it.description)}</textarea></div>
       <div><label>Quantity</label><input id="so-item-qty-${id}" type="number" value="${it.quantity}"></div>
       <div><label>Unit</label><input id="so-item-unit-${id}" value="${esc(it.unit)}"></div>
       <div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number" value="${it.rate}"></div>
@@ -772,7 +772,7 @@ function renderSOItemsBody(id) {
         <button class="btn small" type="button" onclick="saveSOItemEdit(${id},${it.id})">Save</button>
         <button class="btn small outline" type="button" onclick="cancelSOItemEdit(${id})">Cancel</button>
       </td></tr>` : `
-      <tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>₹${fmt(it.rate)}</td><td>₹${fmt(it.value)}</td>
+      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>₹${fmt(it.rate)}</td><td>₹${fmt(it.value)}</td>
       <td>${esc(it.hsn_code)||'-'}</td><td>${it.gst_rate}%</td><td>${it.dispatchable_qty}</td>
       <td>${actionButtonsCell(`
         <button class="btn small outline" type="button" onclick="startSOItemEdit(${id},${it.id})">Edit</button>
@@ -780,7 +780,7 @@ function renderSOItemsBody(id) {
       `)}</td></tr>`)}
     <h5 style="margin:10px 0 6px;">Add Line Item</h5>
     <div class="form-grid">
-      <div><label>Description</label><input id="so-item-desc-${id}"></div>
+      <div><label>Description</label><textarea id="so-item-desc-${id}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></textarea></div>
       <div><label>Quantity</label><input id="so-item-qty-${id}" type="number" value="1"></div>
       <div><label>Unit</label><input id="so-item-unit-${id}" value="Nos"></div>
       <div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number"></div>
@@ -1355,7 +1355,7 @@ window.openEditSalesOrder = async (id) => {
       <div><label>Order Type</label><select id="eso-type"><option value="Standard" ${o.order_type !== 'Spares' ? 'selected' : ''}>Standard</option><option value="Spares" ${o.order_type === 'Spares' ? 'selected' : ''}>Spares</option></select></div>
       <div><label>Status</label><select id="eso-status">${SALES_ORDER_STATUSES.map(s => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
     </div>
-    <div><label>Description</label><textarea id="eso-desc" rows="2" style="width:100%;">${esc(o.description || '')}</textarea></div>
+    <div><label>Description</label><textarea id="eso-desc" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(o.description || '')}</textarea></div>
     <div class="form-grid">
       <div><label>Order Value (₹) <span class="muted">(if this order has line items, this value is recomputed from them the next time any item is added, edited, or removed)</span></label>
         <input id="eso-value" type="number" value="${o.order_value ?? ''}" ${soItems.length ? 'readonly title="Computed from the line items below"' : ''}></div>
@@ -1372,7 +1372,7 @@ window.openEditSalesOrder = async (id) => {
     ${gridLineTableHTML('minmax(180px,2fr) 80px 60px 100px 100px 90px 70px 110px 90px', ['Description', 'Qty', 'Unit', 'Unit Price (₹)', 'Discount (₹)', 'HSN', 'GST %', 'Value (₹)', 'Dispatched'], soItems, (it, i) => {
         const disp = it.quantity - it.dispatchable_qty;
         const lock = it.price_lock_reason ? ` disabled title="Locked: this line ${esc(it.price_lock_reason)}"` : '';
-        return `<div><input id="eso-it-desc-${i}" value="${esc(it.description)}"></div>
+        return `<div><textarea id="eso-it-desc-${i}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(it.description)}</textarea></div>
           <div><input id="eso-it-qty-${i}" type="number" min="${disp || 0}" step="any" value="${it.quantity}" oninput="esoRecalc()"${lock}></div>
           <div><input id="eso-it-unit-${i}" value="${esc(it.unit || 'Nos')}"></div>
           <div><input id="eso-it-up-${i}" type="number" min="0" step="any" value="${esoUnitPrice(it)}" oninput="esoRecalc()"${lock}></div>
@@ -1386,7 +1386,7 @@ window.openEditSalesOrder = async (id) => {
     <details style="margin-top:6px;"><summary style="cursor:pointer;font-weight:600;">Line Details (item code, section title, summary, remarks)</summary>
     ${gridLineTableHTML('minmax(150px,1.5fr) 110px minmax(130px,1fr) minmax(150px,1.5fr) minmax(130px,1fr)', ['Line', 'Item Code', 'Section Title', 'Summary', 'Remarks'], soItems, (it, i) =>
       `<div>${esc(it.description)}</div><div><input id="eso-it-code-${i}" value="${esc(it.item_code || '')}"></div><div><input id="eso-it-sec-${i}" value="${esc(it.section_title || '')}"></div>
-       <div><input id="eso-it-sum-${i}" value="${esc(it.summary || '')}"></div><div><input id="eso-it-rem-${i}" value="${esc(it.remarks || '')}"></div>`)}
+       <div><textarea id="eso-it-sum-${i}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(it.summary || '')}</textarea></div><div><input id="eso-it-rem-${i}" value="${esc(it.remarks || '')}"></div>`)}
     </details>` : ''}
     ${esoEditorHTML('tech', 'Technical Specifications', content.tech_specs || [])}
     ${esoEditorHTML('bo', 'Bought-out Items', content.bought_out || [])}

@@ -38,6 +38,15 @@
         ],
         "createdAt": "2026-11-24T15:49:46.675Z",
         "reason": "Annexure PDF uses one explicit Arial family on purpose so it matches the Word export (lib/annexureDocx.js), per the 2026-11-21 uniform-font change. Triaged by assistant, not user-confirmed."
+      },
+      {
+        "rule": "overused-font",
+        "value": "arial",
+        "files": [
+          "lib/fgDispatchPdf.js"
+        ],
+        "createdAt": "2026-12-01T10:30:47.524Z",
+        "reason": "assistant decision: pre-existing Arial in a printed dispatch slip PDF matching the shared company letterhead; not touched by this change, user did not confirm"
       }
     ]
   }
