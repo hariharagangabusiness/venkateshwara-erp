@@ -1356,6 +1356,7 @@ window.openEditSalesOrder = async (id) => {
       <div><label>Status</label><select id="eso-status">${SALES_ORDER_STATUSES.map(s => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
     </div>
     <div><label>Description</label><textarea id="eso-desc" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(o.description || '')}</textarea></div>
+    <div><label>Internal Notes <span class="muted">(printed as "Internal Notes" at the end of the generated Annexure, PDF and Word; a manually uploaded Annexure is not changed)</span></label><textarea id="eso-internal-notes" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(o.internal_notes || '')}</textarea></div>
     <div class="form-grid">
       <div><label>Order Value (₹) <span class="muted">(if this order has line items, this value is recomputed from them the next time any item is added, edited, or removed)</span></label>
         <input id="eso-value" type="number" value="${o.order_value ?? ''}" ${soItems.length ? 'readonly title="Computed from the line items below"' : ''}></div>
@@ -1432,7 +1433,7 @@ window.saveEditSalesOrder = async (id) => {
       order_date: val('eso-date') || null, order_value: val('eso-value'), status: val('eso-status'), order_type: val('eso-type'),
       promised_delivery_date: val('eso-delivery') || null, ld_percentage: val('eso-ld-pct') || null,
       ld_cap_percentage: val('eso-ld-cap') || null, ld_trigger_notes: val('eso-ld-notes') || null,
-      payment_terms: val('eso-payment-terms') || null, items,
+      payment_terms: val('eso-payment-terms') || null, internal_notes: val('eso-internal-notes'), items,
       content: { header, tech_specs: esoReadRows('tech'), bought_out: esoReadRows('bo'), annexure_rows: esoReadRows('an') },
       ...readBgTermsFields('eso'),
     })});
