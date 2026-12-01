@@ -1801,6 +1801,8 @@ const MIGRATIONS = [
   // warning - set true by the manual-upload route, cleared by
   // ensureAnnexureForOrder() whenever it genuinely auto-generates.
   `ALTER TABLE sales_orders ADD COLUMN annexure_is_manual INTEGER DEFAULT 0`,
+  // Free-text Internal Notes (2026-12-01), edited on the Sales Order and printed on the generated Annexure (PDF + Word).
+  `ALTER TABLE sales_orders ADD COLUMN internal_notes TEXT`,
   // Technician Tour Advance/Expense Ledger (2026-11-15) - the Service Report's
   // own amount_updown_food figure is reviewed independently of the report's
   // main status (which still governs the amount_travel/service/spares

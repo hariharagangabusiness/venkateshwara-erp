@@ -132,7 +132,7 @@ function loadAnnexureData(salesOrder) {
   // Free-text notes printed on the document itself - see annexure_reviews.notes.
   const reviewRow = db.prepare('SELECT notes FROM annexure_reviews WHERE sales_order_id = ?').get(salesOrder.id);
   const notes = reviewRow ? reviewRow.notes : null;
-  return { salesOrder, client, offer: offerView, items, techSpecs, boughtOut, annexures, gaDrawing, notes, company: getCompanySettings() };
+  return { salesOrder, client, offer: offerView, items, techSpecs, boughtOut, annexures, gaDrawing, notes, internalNotes: salesOrder.internal_notes || null, company: getCompanySettings() };
 }
 
 // Order-history trail (GET /orders/:id/history): best-effort, never blocks the action it records.
@@ -482,7 +482,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
     client_id, lead_id, description, order_date, order_value, status,
     promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
     abg_required, abg_percentage, abg_amount, abg_validity_days,
-    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms, items, order_type, content,
+    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms, items, order_type, content, internal_notes,
   } = req.body;
   // Optional line edits (Edit Sales Order popup): validated in full BEFORE anything is written, so a
   // qty below what's already dispatched rejects the whole save instead of half-applying.
@@ -542,7 +542,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
       client_id = ?, lead_id = ?, description = ?, order_date = ?, order_value = ?, status = ?,
       promised_delivery_date = ?, ld_percentage = ?, ld_cap_percentage = ?, ld_trigger_notes = ?,
       abg_required = ?, abg_percentage = ?, abg_amount = ?, abg_validity_days = ?,
-      pbg_required = ?, pbg_percentage = ?, pbg_amount = ?, pbg_validity_days = ?, bg_terms_notes = ?, payment_terms = ?, order_type = ?
+      pbg_required = ?, pbg_percentage = ?, pbg_amount = ?, pbg_validity_days = ?, bg_terms_notes = ?, payment_terms = ?, order_type = ?, internal_notes = ?
     WHERE id = ?
   `).run(
     client_id !== undefined ? client_id : order.client_id,
@@ -566,6 +566,8 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
     bg_terms_notes !== undefined ? (bg_terms_notes || null) : order.bg_terms_notes,
     payment_terms !== undefined ? (payment_terms ? String(payment_terms).trim() : null) : order.payment_terms,
     order_type !== undefined ? order_type : order.order_type,
+    // Omitted = keep; an explicit blank clears it.
+    internal_notes !== undefined ? (String(internal_notes || '').trim() || null) : order.internal_notes,
     order.id
   );
   if (lineUpdates.length) {
