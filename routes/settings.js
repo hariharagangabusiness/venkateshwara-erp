@@ -4,7 +4,7 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requireRole } = require('../middleware/auth');
-const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode } = require('../lib/settings');
+const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, getReturnableChallanDigestSettings, setReturnableChallanDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode } = require('../lib/settings');
 const { sendMail } = require('../lib/mailer');
 const { getEmailTemplateCatalog, renderTemplate, templateTokens, createCustomTemplate, deleteCustomTemplate, getWorkflowTemplateAssignments, setWorkflowTemplateAssignments, validateTemplateAssignment } = require('../lib/emailTemplates');
 const { testConnection: testInboundMailConnection } = require('../lib/inboundMail');
@@ -337,6 +337,43 @@ router.post('/daily-purchase-digest/send', requireRole('Admin'), async (req, res
     res.json({ ok: true, recipients: r.recipients, open_pos: r.openPoCount, open_prs: r.openPrCount, over_5_pos: r.poOver5, over_5_prs: r.prOver5 });
   } catch (e) {
     console.error('[daily-purchase-digest] manual send failed:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Daily + Weekly Returnable Challan digests (lib/returnableChallanDigest.js) - GET open to any authenticated user,
+// PUT and the manual sends Admin-only.
+router.get('/returnable-challan-digest', (req, res) => res.json(getReturnableChallanDigestSettings()));
+router.put('/returnable-challan-digest', requireRole('Admin'), (req, res) => {
+  const b = req.body || {};
+  const days = Number(b.default_return_days);
+  if (!Number.isInteger(days) || days < 1 || days > 365) return res.status(400).json({ error: 'Default return period must be a whole number of days, 1 to 365.' });
+  const next = { default_return_days: days, include_hod_management: !!b.include_hod_management };
+  for (const kind of ['daily', 'weekly']) {
+    const k = b[kind] || {};
+    const label = kind === 'daily' ? 'Daily' : 'Weekly';
+    const send_time = String(k.send_time || '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(send_time)) return res.status(400).json({ error: label + ' send time must be HH:MM (24-hour).' });
+    const list = parseEmailList(k.recipients);
+    if (list.invalid.length) return res.status(400).json({ error: label + ' recipients - not a valid email address: ' + list.invalid.join(', ') });
+    next[kind] = { enabled: !!k.enabled, send_time, recipients: list.valid.join(', ') };
+  }
+  const day = Number((b.weekly || {}).day_of_week);
+  if (!Number.isInteger(day) || day < 0 || day > 6) return res.status(400).json({ error: 'Pick a day of the week.' });
+  next.weekly.day_of_week = day;
+  setReturnableChallanDigestSettings(next);
+  res.json(getReturnableChallanDigestSettings());
+});
+router.post('/returnable-challan-digest/send/:kind', requireRole('Admin'), async (req, res) => {
+  const { kind } = req.params;
+  if (kind !== 'daily' && kind !== 'weekly') return res.status(404).json({ error: 'Not found' });
+  try {
+    const { sendReturnableChallanDigest } = require('../lib/returnableChallanDigest');
+    const r = await sendReturnableChallanDigest(kind, { userId: req.user.id, manual: true });
+    if (!r.sent) return res.status(r.status || 502).json({ error: r.reason });
+    res.json({ ok: true, recipients: r.recipients, open: r.openCount, overdue: r.overdueCount });
+  } catch (e) {
+    console.error('[returnable-challan-digest] manual send failed:', e);
     res.status(500).json({ error: e.message });
   }
 });

@@ -2566,6 +2566,14 @@ const STOCK_OUT_CHALLAN_TYPES = ['Job Work', 'Delivery Challan', 'Purchase Retur
 // the way every other GST-split feature in this app does. 'Intra' = Within
 // State (CGST+SGST), 'Inter' = Outside State (IGST).
 const CHALLAN_SUPPLY_TYPES = ['Intra', 'Inter'];
+const { OPEN_RETURNABLE_SQL, withDue, isDate } = require('../lib/returnableChallans');
+// Blank = not entered. Returns an error message, or null when both dates are acceptable.
+function challanDateError(challanDay, expected) {
+  if (challanDay && !isDate(challanDay)) return 'Challan Date is not a valid date.';
+  if (expected && !isDate(expected)) return 'Expected Return Date is not a valid date.';
+  if (expected && challanDay && expected < challanDay) return 'Expected Return Date cannot be before the Challan Date.';
+  return null;
+}
 router.get('/store/challans', (req, res) => {
   res.json(db.prepare(`
     SELECT c.*, u.full_name as created_by_name, p.project_code,
@@ -2573,7 +2581,7 @@ router.get('/store/challans', (req, res) => {
       (SELECT 1 FROM challan_items ci WHERE ci.challan_id = c.id AND ci.returned_qty > 0 AND ci.returned_qty < ci.quantity LIMIT 1) IS NOT NULL as has_partial_return
     FROM challans c LEFT JOIN users u ON u.id = c.created_by LEFT JOIN projects p ON p.id = c.project_id
     ORDER BY c.id DESC
-  `).all());
+  `).all().map(c => withDue(c)));
 });
 
 // Report: every returnable challan still awaiting full "Received Back" -
@@ -2587,9 +2595,9 @@ router.get('/store/challans/open-returnable', (req, res) => {
       (SELECT COUNT(*) FROM challan_items ci WHERE ci.challan_id = c.id AND ci.returned_qty < ci.quantity) as lines_outstanding,
       (SELECT 1 FROM challan_items ci WHERE ci.challan_id = c.id AND ci.returned_qty > 0 AND ci.returned_qty < ci.quantity LIMIT 1) IS NOT NULL as has_partial_return
     FROM challans c LEFT JOIN users u ON u.id = c.created_by LEFT JOIN projects p ON p.id = c.project_id
-    WHERE c.is_returnable = 1 AND c.received_back = 0
+    WHERE ${OPEN_RETURNABLE_SQL}
     ORDER BY c.challan_date ASC
-  `).all());
+  `).all().map(c => withDue(c)));
 });
 
 router.get('/store/challans/:id', (req, res) => {
@@ -2646,7 +2654,7 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
   const {
     from_location, to_location, vehicle_no, transport_mode, transporter_name, distance_km,
     consignor_name, consignor_gstin, consignee_name, consignee_gstin, reason, eway_bill_no,
-    po_no, project_id, items, challan_type, is_returnable, supply_type,
+    po_no, project_id, items, challan_type, is_returnable, supply_type, challan_date, expected_return_date,
   } = req.body;
   if (!from_location || !to_location) return res.status(400).json({ error: 'From and To location are required' });
   if (!CHALLAN_TYPES.includes(challan_type)) return res.status(400).json({ error: 'Pick a Challan Type before saving.' });
@@ -2655,6 +2663,11 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
   for (const l of lineItems) {
     if (l.item_id && !db.prepare('SELECT id FROM items WHERE id = ?').get(l.item_id)) return res.status(400).json({ error: 'A selected item no longer exists in the Item Master.' });
   }
+  const now = localDateTimeStr();
+  const dateError = challanDateError(challan_date || now.slice(0, 10), is_returnable ? expected_return_date : null);
+  if (dateError) return res.status(400).json({ error: dateError });
+  // The chosen day, with the current time of day so same-day challans keep their order.
+  const challanDateTime = challan_date ? challan_date + now.slice(10) : now;
   const challanNo = 'CH-' + Date.now();
   const total = computeChallanTotal(lineItems);
   const { cgst, sgst, igst } = challanGstSplit(lineItems, supply_type);
@@ -2663,12 +2676,12 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
     const info = db.prepare(`
       INSERT INTO challans (challan_no, challan_type, from_location, to_location, vehicle_no, transport_mode, transporter_name,
         distance_km, consignor_name, consignor_gstin, consignee_name, consignee_gstin, reason, eway_bill_no, po_no,
-        project_id, total_value, is_returnable, supply_type, cgst_amount, sgst_amount, igst_amount, created_by)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        project_id, total_value, is_returnable, supply_type, cgst_amount, sgst_amount, igst_amount, created_by, challan_date, expected_return_date)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(challanNo, challan_type, from_location, to_location, vehicle_no || null, transport_mode || 'Road', transporter_name || null,
       distance_km || null, consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
       consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
-      project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, req.user.id);
+      project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, req.user.id, challanDateTime, (is_returnable && expected_return_date) || null);
     const insertItem = db.prepare(`
       INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order, item_id)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -2705,7 +2718,7 @@ router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) 
   const {
     from_location, to_location, vehicle_no, transport_mode, transporter_name, distance_km,
     consignor_name, consignor_gstin, consignee_name, consignee_gstin, reason, eway_bill_no,
-    po_no, project_id, items, challan_type, is_returnable, supply_type,
+    po_no, project_id, items, challan_type, is_returnable, supply_type, expected_return_date,
   } = req.body;
   if (!CHALLAN_TYPES.includes(challan_type)) return res.status(400).json({ error: 'Pick a Challan Type before saving.' });
   if (!CHALLAN_SUPPLY_TYPES.includes(supply_type)) return res.status(400).json({ error: 'Pick a GST Type (Within State / Outside State) before saving.' });
@@ -2714,26 +2727,34 @@ router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) 
   const { cgst, sgst, igst } = challanGstSplit(lineItems, supply_type);
   // A challan that already moved stock keeps its type / returnable flag and its item + quantity lines (the movements were posted from them);
   // only descriptive and rate fields can change, updated in place so each line keeps its id and returned_qty.
-  const posted = !!existing.stock_posted;
+  // A receipt locks the lines the same way: receipt history points at them, so they cannot be deleted and re-inserted.
+  const hasReceipts = !!db.prepare('SELECT 1 FROM challan_receive_events WHERE challan_id = ?').get(existing.id);
+  const posted = !!existing.stock_posted || hasReceipts;
+  const lockReason = existing.stock_posted ? 'This challan already moved stock' : 'This challan already has recorded receipts';
+  // Omitted = keep the stored date; blank = clear it. Not kept on a non-returnable challan.
+  const expected = !is_returnable ? null : (expected_return_date === undefined ? existing.expected_return_date : expected_return_date || null);
+  // Only a changed date is validated, so an older value never blocks an unrelated edit.
+  const dateError = expected !== existing.expected_return_date && challanDateError(String(existing.challan_date || '').slice(0, 10), expected);
+  if (dateError) return res.status(400).json({ error: dateError });
   let currentLines = [];
   if (posted) {
     currentLines = db.prepare('SELECT * FROM challan_items WHERE challan_id = ? ORDER BY sort_order, id').all(existing.id);
     if (challan_type !== existing.challan_type || !!is_returnable !== !!existing.is_returnable) {
-      return res.status(400).json({ error: 'This challan already moved stock, so its Challan Type and Returnable setting can no longer be changed.' });
+      return res.status(400).json({ error: lockReason + ', so its Challan Type and Returnable setting can no longer be changed.' });
     }
     if (lineItems.length !== currentLines.length || lineItems.some((l, i) => Number(l.quantity) !== Number(currentLines[i].quantity) || Number(l.item_id || 0) !== Number(currentLines[i].item_id || 0))) {
-      return res.status(400).json({ error: 'This challan already moved stock, so its items and quantities can no longer be changed. Descriptions, rates and header details can.' });
+      return res.status(400).json({ error: lockReason + ', so its items and quantities can no longer be changed. Descriptions, rates and header details can.' });
     }
   }
   const tx = db.transaction(() => {
     db.prepare(`
       UPDATE challans SET challan_type=?, from_location=?, to_location=?, vehicle_no=?, transport_mode=?, transporter_name=?,
         distance_km=?, consignor_name=?, consignor_gstin=?, consignee_name=?, consignee_gstin=?, reason=?,
-        eway_bill_no=?, po_no=?, project_id=?, total_value=?, is_returnable=?, supply_type=?, cgst_amount=?, sgst_amount=?, igst_amount=? WHERE id = ?
+        eway_bill_no=?, po_no=?, project_id=?, total_value=?, is_returnable=?, supply_type=?, cgst_amount=?, sgst_amount=?, igst_amount=?, expected_return_date=? WHERE id = ?
     `).run(challan_type, from_location, to_location, vehicle_no || null, transport_mode || 'Road', transporter_name || null,
       distance_km || null, consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
       consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
-      project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, existing.id);
+      project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, expected, existing.id);
     if (posted) {
       const upd = db.prepare('UPDATE challan_items SET description=?, hsn_code=?, unit=?, rate=?, gst_rate=?, gst_amount=?, value=? WHERE id=?');
       lineItems.forEach((it, i) => {

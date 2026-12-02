@@ -2756,7 +2756,7 @@ function challanItemsTableHTML(items, arrName, rerenderFn, supplyTypeFieldId) {
       : `<tr><td colspan="9" style="text-align:right;">GST</td><td colspan="2">₹${fmt(totals.gst)}</td></tr>`;
   return tableHTML(['Item (moves stock)', 'Description', 'HSN Code', 'Qty', 'Unit', 'Rate (₹)', 'GST %', 'Taxable (₹)', 'GST (₹)', 'Line Total (₹)', ''], items, (it, i) => {
     const { taxable, gstAmt } = lineFigures(it);
-    const lock = it.locked ? ' disabled title="This challan already moved stock - item and quantity are locked"' : '';
+    const lock = it.locked ? ' disabled title="This challan already moved stock or has receipts - item and quantity are locked"' : '';
     return `
     <tr>
       <td><select onchange="chPickItem('${arrName}', ${i}, this.value, '${rerenderFn}')" style="max-width:190px;"${lock}><option value="">— none —</option>${(window.__CH_ITEMS || []).map(x => `<option value="${x.id}" ${String(it.item_id) === String(x.id) ? 'selected' : ''}>${esc(x.item_code || '')} ${esc(x.name)} (stock ${fmt(Number(x.current_stock) || 0)})</option>`).join('')}</select></td>
@@ -2796,6 +2796,7 @@ function renderChallanForm() {
       <div><label>Challan Type</label><select id="ch-type">${challanTypeOptions()}</select></div>
       <div><label>GST Type (Place of Supply)</label><select id="ch-supply" onchange="renderChallanItemRows()">${challanSupplyTypeOptions()}</select></div>
       <div><label>Returnable (expected back)?</label><select id="ch-returnable">${challanReturnableOptions(false)}</select></div>
+      <div><label>Expected Return Date (returnable)</label><input id="ch-expected" type="date"></div>
       <div><label>From Location</label><input id="ch-from" placeholder="e.g. Faridabad Factory"></div>
       <div><label>To Location</label><input id="ch-to" placeholder="e.g. Site / Other Unit"></div>
       <div><label>Vehicle Number</label><input id="ch-vehicle" placeholder="e.g. HR38 AB 1234"></div>
@@ -2829,6 +2830,7 @@ window.saveChallan = async () => {
   try {
     await api('/purchase/store/challans', { method: 'POST', body: JSON.stringify({
       challan_type: val('ch-type'), supply_type: val('ch-supply'), is_returnable: val('ch-returnable') === 'Yes',
+      challan_date: val('ch-date'), expected_return_date: val('ch-expected'),
       from_location: val('ch-from'), to_location: val('ch-to'), vehicle_no: val('ch-vehicle'), transport_mode: val('ch-mode'),
       transporter_name: val('ch-transporter'), distance_km: val('ch-distance') || null, consignor_gstin: val('ch-cgstin'),
       consignee_name: val('ch-consignee'), consignee_gstin: val('ch-econgstin'), reason: val('ch-reason'),
@@ -2838,6 +2840,12 @@ window.saveChallan = async () => {
     navigate('challans');
   } catch (e) { alert(e.message); }
 };
+// Entered date, or the server's challan date + default period marked (assumed). Red while open and overdue.
+function challanDueHTML(c) {
+  if (!c.is_returnable) return '-';
+  const text = fmtDMY(c.due_date) + (c.due_assumed ? ' <span class="muted">(assumed)</span>' : '');
+  return c.overdue_days > 0 ? `<b style="color:#c53030;">${text} · ${c.overdue_days}d overdue</b>` : text;
+}
 function challanReturnableStatusHTML(c) {
   if (!c.is_returnable) return 'No';
   if (c.received_back) return `Yes — Received ${new Date(c.received_at).toLocaleDateString()}`;
@@ -2848,8 +2856,8 @@ async function renderChallanList() {
   const listEl = document.getElementById('challan-list');
   if (!listEl) return;
   const challans = await api('/purchase/store/challans');
-  const renderRows = (rows) => tableHTML(['Challan No', 'Date', 'Type', 'From', 'To', 'Vehicle', 'Items', 'Value', 'Returnable', ''], rows, c => `
-      <tr><td>${esc(c.challan_no)}</td><td>${new Date(c.challan_date).toLocaleDateString()}</td><td>${esc(c.challan_type)||'-'}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.vehicle_no)||'-'}</td><td>${c.item_count}</td><td>₹${fmt(c.total_value)}</td><td>${challanReturnableStatusHTML(c)}</td>
+  const renderRows = (rows) => tableHTML(['Challan No', 'Date', 'Type', 'From', 'To', 'Vehicle', 'Items', 'Value', 'Returnable', 'Return Due', ''], rows, c => `
+      <tr><td>${esc(c.challan_no)}</td><td>${fmtDMY(c.challan_date)}</td><td>${esc(c.challan_type)||'-'}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.vehicle_no)||'-'}</td><td>${c.item_count}</td><td>₹${fmt(c.total_value)}</td><td>${challanReturnableStatusHTML(c)}</td><td>${challanDueHTML(c)}</td>
       <td>${actionButtonsCell(`<button class="btn small outline" onclick="editChallan(${c.id})">Edit</button>
         <button class="btn small outline" onclick="printChallan(${c.id})">Print</button>
         <button class="btn small outline" onclick="downloadChallanPdf(${c.id}, '${esc(c.challan_no)}')">Download PDF</button>
@@ -2911,8 +2919,8 @@ async function renderChallanReport() {
   const daysPending = (d) => Math.max(0, Math.round((today - new Date(d)) / 86400000));
   reportEl.innerHTML = collapsiblePanel('challans-report', `Open Returnable Challans Report (${rows.length})`, rows.length ? `
     <p class="muted">Every challan marked Returnable that isn't fully Received Back yet - oldest first. "Lines Outstanding" counts items still owed in full or in part.</p>
-    ${tableHTML(['Challan No', 'Date', 'Days Pending', 'Type', 'Lines Outstanding', 'From', 'To', 'Consignee', 'Vehicle', 'Value', ''], rows, c => `
-      <tr><td>${esc(c.challan_no)}</td><td>${new Date(c.challan_date).toLocaleDateString()}</td><td><b style="color:#b45309;">${daysPending(c.challan_date)}</b></td><td>${esc(c.challan_type)||'-'}</td><td>${c.lines_outstanding} / ${c.item_count}${c.has_partial_return ? ' <b style="color:#b45309;">(Partial)</b>' : ''}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.consignee_name)||'-'}</td><td>${esc(c.vehicle_no)||'-'}</td><td>₹${fmt(c.total_value)}</td>
+    ${tableHTML(['Challan No', 'Date', 'Days Pending', 'Return Due', 'Type', 'Lines Outstanding', 'From', 'To', 'Consignee', 'Vehicle', 'Value', ''], rows, c => `
+      <tr><td>${esc(c.challan_no)}</td><td>${fmtDMY(c.challan_date)}</td><td><b style="color:#b45309;">${daysPending(c.challan_date)}</b></td><td>${challanDueHTML(c)}</td><td>${esc(c.challan_type)||'-'}</td><td>${c.lines_outstanding} / ${c.item_count}${c.has_partial_return ? ' <b style="color:#b45309;">(Partial)</b>' : ''}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.consignee_name)||'-'}</td><td>${esc(c.vehicle_no)||'-'}</td><td>₹${fmt(c.total_value)}</td>
       <td>${actionButtonsCell(`<button class="btn small" onclick="openRecordReceiptModal(${c.id})">Record Receipt</button><button class="btn small outline" onclick="showChallanReceiveHistory(${c.id}, '${esc(c.challan_no)}')">History</button>`)}</td></tr>`)}
   ` : `<p class="muted">Nothing outstanding - every returnable challan has been received back in full.</p>`);
 }
@@ -2959,6 +2967,7 @@ window.printChallan = async (id) => {
       <div style="grid-column:1/-1;"><span>Reason for Transport:</span> <b>${esc(c.reason)}</b></div>
     </div>
     <div><span>Returnable:</span> <b>${c.is_returnable ? 'Yes' : 'No'}</b></div>
+    ${c.is_returnable ? `<div><span>Expected Return:</span> <b>${c.expected_return_date ? fmtDMY(c.expected_return_date) : 'Not specified'}</b></div>` : ''}
     ${c.is_returnable ? `<div><span>Received Back:</span> <b>${c.received_back ? 'Yes (' + new Date(c.received_at).toLocaleDateString() + ')' : 'No - still with the other party'}</b></div>` : ''}
     <table><thead><tr><th>#</th><th>Description</th><th>HSN Code</th><th>Qty</th><th>Unit</th><th>Rate (₹)</th><th>Taxable (₹)</th><th>GST %</th><th>GST (₹)</th><th>Line Total (₹)</th></tr></thead>
     <tbody>${items.map((it,i) => `<tr><td>${i+1}</td><td>${esc(it.description)}</td><td>${esc(it.hsn_code)||'-'}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${fmt(it.rate)}</td><td>${fmt(it.value)}</td><td>${fmt(it.gst_rate)}%</td><td>${fmt(it.gst_amount)}</td><td>${fmt((Number(it.value)||0)+(Number(it.gst_amount)||0))}</td></tr>`).join('')}</tbody>
@@ -2979,13 +2988,14 @@ let EDIT_CHALLAN_ITEMS = [];
 window.editChallan = async (id) => {
   const { challan: c, items } = await api('/purchase/store/challans/' + id);
   if (!(window.__CH_ITEMS || []).length) window.__CH_ITEMS = (await api('/masters/items').catch(() => [])).filter(i => !['Pending', 'Discontinued'].includes(i.status));
-  const posted = !!c.stock_posted;
+  const posted = !!c.stock_posted || items.some(it => it.returned_qty > 0); // lines are locked by a stock movement or a receipt
   EDIT_CHALLAN_ITEMS = items.map(it => ({ description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0, item_id: it.item_id || null, locked: posted }));
   openAppModal('Edit Challan — ' + c.challan_no, `
     <div class="form-grid">
       <div><label>Challan Type</label><select id="ech-type" ${posted ? 'disabled' : ''}>${challanTypeOptions(c.challan_type)}</select></div>
       <div><label>GST Type (Place of Supply)</label><select id="ech-supply" onchange="renderEditChallanItemRows()">${challanSupplyTypeOptions(c.supply_type)}</select></div>
       <div><label>Returnable (expected back)?</label><select id="ech-returnable" ${posted ? 'disabled' : ''}>${challanReturnableOptions(c.is_returnable)}</select></div>
+      <div><label>Expected Return Date (returnable)</label><input id="ech-expected" type="date" value="${esc(c.expected_return_date || '')}"></div>
       <div><label>From Location</label><input id="ech-from" value="${esc(c.from_location)}"></div>
       <div><label>To Location</label><input id="ech-to" value="${esc(c.to_location)}"></div>
       <div><label>Vehicle Number</label><input id="ech-vehicle" value="${esc(c.vehicle_no)||''}"></div>
@@ -3000,7 +3010,7 @@ window.editChallan = async (id) => {
       <div><label>Reason for Transport</label><input id="ech-reason" value="${esc(c.reason)||''}"></div>
     </div>
     <h4 style="margin:14px 0 8px;">Material Being Transported</h4>
-    ${posted ? '<p class="muted" style="margin:0 0 6px;">This challan already moved stock, so its type, returnable setting, items and quantities are locked. Descriptions, rates and header details can still be edited.</p>'
+    ${posted ? '<p class="muted" style="margin:0 0 6px;">This challan already moved stock or has receipts, so its type, returnable setting, items and quantities are locked. Descriptions, rates and header details can still be edited.</p>'
       : '<p class="muted" style="margin:0 0 6px;">Editing never moves stock - only creating a challan does.</p>'}
     <div id="ech-items" class="hig-entry"></div>
     ${posted ? '' : '<button class="btn small outline" type="button" onclick="addEditChallanItemRow()">+ Add Line Item</button>'}
@@ -3020,6 +3030,7 @@ window.saveEditChallan = async (id) => {
   try {
     await api('/purchase/store/challans/' + id, { method: 'PUT', body: JSON.stringify({
       challan_type: val('ech-type'), supply_type: val('ech-supply'), is_returnable: val('ech-returnable') === 'Yes',
+      expected_return_date: val('ech-expected'),
       from_location: val('ech-from'), to_location: val('ech-to'), vehicle_no: val('ech-vehicle'), transport_mode: val('ech-mode'),
       transporter_name: val('ech-transporter'), distance_km: val('ech-distance') || null, consignor_gstin: val('ech-cgstin'),
       consignee_name: val('ech-consignee'), consignee_gstin: val('ech-econgstin'), reason: val('ech-reason'),

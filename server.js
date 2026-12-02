@@ -266,6 +266,20 @@ async function runDailyPurchaseDigestSafely() {
     console.error('[daily-purchase-digest] run failed:', e.message);
   }
 }
+// Daily + Weekly Returnable Challan digests - checked every 5 minutes; lib/returnableChallanDigest.js decides if due.
+const { runReturnableChallanDigest } = require('./lib/returnableChallanDigest');
+async function runReturnableChallanDigestsSafely() {
+  for (const kind of ['daily', 'weekly']) {
+    try {
+      const result = await runReturnableChallanDigest(kind);
+      if (result && result.sent) console.log(`[returnable-challan-${kind}] sent to ${result.recipients.length} recipient(s)`);
+    } catch (e) {
+      console.error(`[returnable-challan-${kind}] run failed:`, e.message);
+    }
+  }
+}
+setTimeout(runReturnableChallanDigestsSafely, 50000);
+setInterval(runReturnableChallanDigestsSafely, 5 * 60 * 1000);
 setTimeout(runDailyPurchaseDigestSafely, 45000);
 setInterval(runDailyPurchaseDigestSafely, 5 * 60 * 1000);
 setTimeout(runWeeklyApprovalDigestSafely, 30000); // after the RFQ inbound-mail scan's own boot delay
