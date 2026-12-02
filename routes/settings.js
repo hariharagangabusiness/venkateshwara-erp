@@ -6,7 +6,7 @@ const { db } = require('../db');
 const { authRequired, requireRole } = require('../middleware/auth');
 const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, getReturnableChallanDigestSettings, setReturnableChallanDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode } = require('../lib/settings');
 const { sendMail } = require('../lib/mailer');
-const { getEmailTemplateCatalog, renderTemplate, templateTokens, createCustomTemplate, deleteCustomTemplate, getWorkflowTemplateAssignments, setWorkflowTemplateAssignments, validateTemplateAssignment } = require('../lib/emailTemplates');
+const { getEmailTemplateCatalog, renderTemplate, templateTokens, createCustomTemplate, deleteCustomTemplate, getWorkflowTemplateAssignments, setWorkflowTemplateAssignments, validateTemplateAssignment, renderReportEmail, isHtmlTemplate, REPORT_BLOCK_RE } = require('../lib/emailTemplates');
 const { testConnection: testInboundMailConnection } = require('../lib/inboundMail');
 const { testConnection: testPurchaseInboundMailConnection } = require('../lib/inboundRfqMail');
 const { makeUpload } = require('../lib/upload');
@@ -185,8 +185,18 @@ router.post('/email-channels/:key/send-template', requireRole('Admin'), async (r
   if (!to.valid.length) return res.status(400).json({ error: 'Enter an email address to send to.' });
   const vars = {};
   templateTokens(tpl).forEach(t => { vars[t] = '[' + t + ']'; });
-  const { subject, body } = renderTemplate(tpl, vars);
-  const result = await sendMail({ to: to.valid.join(', '), channel: req.params.key, noFallback: true, ccChannelExtras: true, skipDefaultCc: true, subject, text: body });
+  let content;
+  if (!isHtmlTemplate(tpl)) {
+    const { subject, body } = renderTemplate(tpl, vars);
+    content = { subject, text: body };
+  } else if (REPORT_BLOCK_RE.test(tpl.body)) {
+    const blocks = Object.fromEntries(['header_html', 'report_html', 'footer_html'].map(k => [k, `<tr><td style="padding:8px 4px;">[${k}]</td></tr>`]));
+    content = renderReportEmail(tpl, vars, blocks, (rows) => `<!doctype html><html><body><table role="presentation" width="680" style="max-width:100%;">${rows}</table></body></html>`);
+  } else {
+    const { subject, body } = renderTemplate(tpl, vars);
+    content = { subject, html: body };
+  }
+  const result = await sendMail({ to: to.valid.join(', '), channel: req.params.key, noFallback: true, ccChannelExtras: true, skipDefaultCc: true, ...content });
   res.json(result);
 });
 // Which channel each automated-email workflow sends through (+ the editable email templates it uses, for the Edit Email Content link).

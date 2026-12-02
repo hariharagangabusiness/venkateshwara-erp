@@ -7,6 +7,7 @@ const { db } = require('../db');
 const { localDateStr, localDateTimeStr } = require('../lib/dateUtil');
 const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
 const { sendMail } = require('../lib/mailer');
+const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
 const { LIVE_BG_SQL } = require('../lib/bgStatus');
 const { resolveUploadPath } = require('../lib/paths');
 const router = express.Router();
@@ -372,10 +373,15 @@ router.post('/reminders/:id/send-email', canManage, async (req, res) => {
   const ctx = resolveOrderContext(bg.order_type, bg.order_id);
   const toAddress = ctx && ctx.partyEmail;
   if (!toAddress) return res.status(400).json({ error: 'No email on file for this order\'s client/vendor.' });
+  const bgNo = bg.bg_no || '#' + bg.id;
+  const { subject, body } = renderTemplate(getWorkflowTemplate('bg_customer_followup', 'bg_customer_followup'), {
+    party_name: ctx.partyName, bg_no: bgNo, bg_type: bg.bg_type, bg_value: bg.value, validity_expiry: bg.validity_expiry,
+    claim_expiry: bg.claim_expiry || '-', issue_date: bg.issue_date || '-', issuing_bank: bg.issuing_bank || '-', beneficiary: bg.beneficiary || '-',
+    release_condition: bg.milestone_link || '-', release_condition_block: bg.milestone_link ? `Release condition on file: ${bg.milestone_link}.\n\n` : '',
+  });
   const result = await sendMail({
     to: toAddress,
-    subject: `Bank Guarantee ${bg.bg_no || '#' + bg.id} — Follow-up`,
-    text: `Dear ${ctx.partyName},\n\nThis is a follow-up regarding the ${bg.bg_type} Bank Guarantee ${bg.bg_no || '#' + bg.id} (value Rs. ${bg.value}), valid up to ${bg.validity_expiry}.\n\n${bg.milestone_link ? 'Release condition on file: ' + bg.milestone_link + '.\n\n' : ''}Please arrange for its release/return at your earliest convenience, or let us know if an extension is required.\n\nRegards,\nVenkateshwara Engineers - Accounts`,
+    subject, text: body,
     workflow: 'bg_customer_followup',
   });
   if (!result.sent) return res.json({ ok: false, sent: false, message: result.reason });
