@@ -8,6 +8,7 @@ const { localDateStr, localDateTimeStr } = require('../lib/dateUtil');
 const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
 const { sendMail } = require('../lib/mailer');
 const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
+const { formatDate } = require('../lib/dateFormat');
 const { LIVE_BG_SQL } = require('../lib/bgStatus');
 const { resolveUploadPath } = require('../lib/paths');
 const router = express.Router();
@@ -375,8 +376,8 @@ router.post('/reminders/:id/send-email', canManage, async (req, res) => {
   if (!toAddress) return res.status(400).json({ error: 'No email on file for this order\'s client/vendor.' });
   const bgNo = bg.bg_no || '#' + bg.id;
   const { subject, body } = renderTemplate(getWorkflowTemplate('bg_customer_followup', 'bg_customer_followup'), {
-    party_name: ctx.partyName, bg_no: bgNo, bg_type: bg.bg_type, bg_value: bg.value, validity_expiry: bg.validity_expiry,
-    claim_expiry: bg.claim_expiry || '-', issue_date: bg.issue_date || '-', issuing_bank: bg.issuing_bank || '-', beneficiary: bg.beneficiary || '-',
+    party_name: ctx.partyName, bg_no: bgNo, bg_type: bg.bg_type, bg_value: bg.value, validity_expiry: formatDate(bg.validity_expiry),
+    claim_expiry: formatDate(bg.claim_expiry) || '-', issue_date: formatDate(bg.issue_date) || '-', issuing_bank: bg.issuing_bank || '-', beneficiary: bg.beneficiary || '-',
     release_condition: bg.milestone_link || '-', release_condition_block: bg.milestone_link ? `Release condition on file: ${bg.milestone_link}.\n\n` : '',
   });
   const result = await sendMail({
