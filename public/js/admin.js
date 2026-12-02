@@ -1657,8 +1657,8 @@ window.etcTemplateChanged = () => {
   bodyEl.innerHTML = `
     <p class="muted" style="margin-top:10px;">${tpl.is_custom ? '<span class="badge Draft">Custom</span> ' : ''}${esc(tpl.description)}</p>
     <p><b>${tpl.is_custom ? 'Placeholders (hint)' : 'Variables available'}:</b> ${tpl.variables.map(v => `<code>{{${esc(v)}}}</code>`).join(', ')}</p>
-    <div class="form-grid"><div><label>Subject</label><input id="etc-subject" value="${esc(tpl.subject)}"></div></div>
-    <div class="form-grid"><div><label>Body</label><textarea id="etc-body-text" rows="8">${esc(tpl.body)}</textarea></div></div>
+    <div style="margin-bottom:10px;"><label for="etc-subject">Subject</label><input id="etc-subject" value="${esc(tpl.subject)}" style="width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></div>
+    <div><label for="etc-body-text">Body</label><textarea id="etc-body-text" rows="16" style="width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;resize:vertical;">${esc(tpl.body)}</textarea></div>
     <div class="stg-savebar" style="margin-top:10px;">
       <button class="btn" id="etc-save-btn" onclick="saveEmailTemplate()">Save Template</button>
       ${tpl.is_custom ? `<button class="btn small red" type="button" onclick="deleteCustomEmailTemplate()">Delete Template</button>` : (tpl.is_customized ? `<button class="btn small outline" type="button" onclick="resetEmailTemplateField()">Reset to Default</button>` : '')}
@@ -2040,8 +2040,8 @@ window.openAddEmailTemplate = () => {
     </div>
     <div><label for="ntpl-desc">Description / Category</label><input id="ntpl-desc" placeholder="What this email is for"></div>
     <div><label for="ntpl-vars">Placeholders (optional, comma-separated)</label><input id="ntpl-vars" placeholder="recipient_name, order_no"></div>
-    <div><label for="ntpl-subject">Subject</label><input id="ntpl-subject"></div>
-    <div><label for="ntpl-body">Body</label><textarea id="ntpl-body" rows="7" style="width:100%;"></textarea></div>
+    <div><label for="ntpl-subject">Subject</label><input id="ntpl-subject" style="width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></div>
+    <div><label for="ntpl-body">Body</label><textarea id="ntpl-body" rows="14" style="width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;resize:vertical;"></textarea></div>
     <p class="muted" style="font-size:12px;">Write <code>{{placeholder}}</code> where a value should be filled in. To use this template for an automated email (Company Settings &rarr; System Outbound Channels &rarr; Template), it may only use the placeholders that email provides - the assignment is refused otherwise.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;">
       <button class="btn small outline" type="button" onclick="ntplPreview()">Preview</button>
