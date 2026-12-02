@@ -1344,7 +1344,7 @@ window.saveMatrixChain = async (chainId) => {
 
 // ===================== Round 5: Company Settings =====================
 PAGES['company-settings'] = async (el) => {
-  const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows] = await Promise.all([
+  const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest] = await Promise.all([
     api('/settings/company'), api('/settings/email').catch(() => null),
     api('/settings/inbound-mail').catch(() => null), api('/settings/purchase-inbound-mail').catch(() => null),
     api('/settings/purchase').catch(() => null),
@@ -1355,6 +1355,7 @@ PAGES['company-settings'] = async (el) => {
     api('/settings/daily-purchase-digest').catch(() => null),
     api('/settings/email-channels').catch(() => null),
     api('/settings/email-workflows').catch(() => []),
+    api('/settings/returnable-challan-digest').catch(() => null),
   ]);
   // Every group label the Admin might want to position: the 11 static NAV
   // groups, plus every real department name (covers both the per-login
@@ -1626,6 +1627,7 @@ PAGES['company-settings'] = async (el) => {
       <div id="dpd-ok" class="msg ok" style="display:none;margin-top:8px;"></div>
       ${dailyPurchaseDigest.last_sent_at ? `<p class="muted" style="margin-top:6px;">Last scheduled send ${esc(dailyPurchaseDigest.last_sent_at)}.</p>` : `<p class="muted" style="margin-top:6px;">No scheduled send yet.</p>`}
     `) : ''}
+    ${challanDigest && ME.role === 'Admin' ? challanDigestPanelHTML(challanDigest, emailChannels, emailWorkflows) : ''}
     ${collapsiblePanel('sidebar-group-order', 'Sidebar Group Order', `
       <p class="muted">Sets one sidebar group order that applies to every user, replacing the default alphabetical order. Includes every department-specific "Job Cards" group (a department's own tab, and the Admin/Project Manager per-department tabs) alongside the regular menu groups, so those can be positioned too instead of always sitting wherever they land by default.</p>
       <p class="muted">Drag a group by its ⠿ handle to rearrange, then Save Order.</p>
@@ -1720,6 +1722,69 @@ window.sendDailyPurchaseDigestNow = async () => {
     await api('/settings/daily-purchase-digest', { method: 'PUT', body: JSON.stringify(dpdBody()) });
     const r = await api('/settings/daily-purchase-digest/send', { method: 'POST' });
     okEl.textContent = `Sent to ${r.recipients.length} recipient(s): ${r.recipients.join(', ')}. ${r.open_pos} open PO(s) (${r.over_5_pos} older than 5 days), ${r.open_prs} open PR(s) (${r.over_5_prs} older than 5 days).`;
+    okEl.style.display = 'block';
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+  finally { btn.disabled = false; btn.textContent = label; }
+};
+// Daily + Weekly Returnable Challan digests (see lib/returnableChallanDigest.js)
+function challanDigestPanelHTML(cfg, channels, workflows) {
+  // Which channel each digest sends through, with a warning when its "default recipients" switch is off.
+  const channelNote = (kind) => {
+    const wf = (workflows || []).find(w => w.key === 'returnable_challan_' + kind);
+    const ch = wf && channels && channels[wf.channel];
+    if (!ch) return '';
+    if (ch.include_default_recipients !== false) return `<p class="muted" style="margin:4px 0 0;">Sends through the <b>${esc(ch.label)}</b> outbound channel; that channel's extra recipients are copied too.</p>`;
+    return `<div class="msg err" style="display:block;margin-top:6px;">The <b>${esc(ch.label)}</b> outbound channel has "Also send to default workflow recipients" switched off${wf.channel === 'daily_reports' ? " (the same switch as the Daily Purchase Digest's HOD / Management checkbox)" : ''}. This digest goes ONLY to that channel's extra recipients; the list and HOD / Management setting here are ignored.</div>`;
+  };
+  const block = (kind, label) => {
+    const s = cfg[kind];
+    return `<h4 style="margin:14px 0 6px;">${label}</h4>
+      <div class="form-grid">
+        <div><label><input type="checkbox" id="rcd-${kind}-enabled" ${s.enabled ? 'checked' : ''}> Enabled</label></div>
+        ${kind === 'weekly' ? `<div><label>Day of week</label><select id="rcd-weekly-day">${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => `<option value="${i}" ${Number(s.day_of_week) === i ? 'selected' : ''}>${d}</option>`).join('')}</select></div>` : ''}
+        <div><label>Send time (IST, 24h)</label><input type="time" id="rcd-${kind}-time" value="${esc(s.send_time)}"></div>
+      </div>
+      <div style="margin-top:4px;"><label class="muted" style="display:block;margin-bottom:3px;">Extra recipients (comma-separated emails)</label>
+        <textarea id="rcd-${kind}-recipients" rows="2" style="width:100%;" placeholder="name@company.com, other@company.com">${esc(s.recipients)}</textarea></div>
+      ${channelNote(kind)}
+      <p class="muted" style="margin:4px 0;">${s.last_sent_at ? 'Last scheduled send ' + esc(s.last_sent_at) + '.' : 'No scheduled send yet.'}</p>
+      <button class="btn outline" id="rcd-${kind}-send" type="button" onclick="sendChallanDigestNow('${kind}')">Send ${label} Now</button>`;
+  };
+  return collapsiblePanel('returnable-challan-digests', 'Returnable Challan Digests', `
+    <p class="muted">Email summaries (with an Excel attachment) of returnable challans not yet fully received back. Daily: what is overdue or falling due; skipped when nothing is open. Weekly: aging, parties, movement in the last 7 days and Job Work challans open over 300 days.</p>
+    <div class="form-grid">
+      <div><label>Default return period (days) when no Expected Return Date</label><input type="number" id="rcd-days" min="1" max="365" value="${esc(cfg.default_return_days)}"></div>
+      <div><label><input type="checkbox" id="rcd-hod" ${cfg.include_hod_management ? 'checked' : ''}> Send to Store and Purchase HOD(s) and Management</label></div>
+    </div>
+    ${block('daily', 'Daily Summary')}
+    ${block('weekly', 'Weekly Summary')}
+    <div class="stg-savebar" style="margin-top:10px;"><button class="btn" id="rcd-save-btn" onclick="saveChallanDigest()">Save Challan Digest Settings</button></div>
+    <div id="rcd-err" class="msg err" style="display:none;margin-top:8px;"></div>
+    <div id="rcd-ok" class="msg ok" style="display:none;margin-top:8px;"></div>
+  `);
+}
+const rcdBody = () => {
+  const kind = (k) => ({ enabled: document.getElementById(`rcd-${k}-enabled`).checked, send_time: val(`rcd-${k}-time`), recipients: val(`rcd-${k}-recipients`) });
+  return { default_return_days: val('rcd-days'), include_hod_management: document.getElementById('rcd-hod').checked,
+    daily: kind('daily'), weekly: { ...kind('weekly'), day_of_week: val('rcd-weekly-day') } };
+};
+window.saveChallanDigest = async () => {
+  const errEl = document.getElementById('rcd-err');
+  errEl.style.display = 'none';
+  try {
+    await api('/settings/returnable-challan-digest', { method: 'PUT', body: JSON.stringify(rcdBody()) });
+    confirmSavedThenClose('rcd-save-btn', 'company-settings');
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+};
+// Saves what's on screen first, then sends immediately (ignores Enabled and the schedule).
+window.sendChallanDigestNow = async (kind) => {
+  const errEl = document.getElementById('rcd-err'), okEl = document.getElementById('rcd-ok'), btn = document.getElementById(`rcd-${kind}-send`);
+  errEl.style.display = 'none'; okEl.style.display = 'none';
+  btn.disabled = true; const label = btn.textContent; btn.textContent = 'Sending...';
+  try {
+    await api('/settings/returnable-challan-digest', { method: 'PUT', body: JSON.stringify(rcdBody()) });
+    const r = await api('/settings/returnable-challan-digest/send/' + kind, { method: 'POST' });
+    okEl.textContent = `Sent to ${r.recipients.length} recipient(s): ${r.recipients.join(', ')}. ${r.open} open, ${r.overdue} overdue.`;
     okEl.style.display = 'block';
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
   finally { btn.disabled = false; btn.textContent = label; }

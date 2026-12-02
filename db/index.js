@@ -1899,6 +1899,8 @@ const MIGRATIONS = [
   // every line's returned_qty has reached its quantity, recomputed after
   // every event, rather than a bare manual flag.
   `ALTER TABLE challan_items ADD COLUMN returned_qty REAL DEFAULT 0`,
+  // Returnable challan due date (YYYY-MM-DD); NULL = challan date + the Admin default (lib/returnableChallans.js).
+  `ALTER TABLE challans ADD COLUMN expected_return_date TEXT`,
   `CREATE TABLE IF NOT EXISTS challan_receive_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     challan_id INTEGER NOT NULL REFERENCES challans(id),
