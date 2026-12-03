@@ -2848,7 +2848,7 @@ function challanDueHTML(c) {
 }
 function challanReturnableStatusHTML(c) {
   if (!c.is_returnable) return 'No';
-  if (c.received_back) return `Yes — Received ${new Date(c.received_at).toLocaleDateString()}`;
+  if (c.received_back) return `Yes — Received ${fmtDMY(c.received_at)}`;
   if (c.has_partial_return) return 'Yes — <b style="color:#b45309;">Partially Received</b>';
   return 'Yes — <b style="color:#b45309;">Open</b>';
 }
@@ -2906,7 +2906,7 @@ window.saveRecordReceipt = async (id) => {
 window.showChallanReceiveHistory = async (id, challanNo) => {
   const events = await api('/purchase/store/challans/' + id + '/receive-events');
   openAppModal('Receipt History — ' + challanNo, events.length ? events.map(e => `
-    <div class="box" style="margin-bottom:10px;"><p style="margin:0 0 4px;"><b>${new Date(e.created_at).toLocaleString()}</b> &middot; ${esc(e.created_by_name)||'-'}</p>
+    <div class="box" style="margin-bottom:10px;"><p style="margin:0 0 4px;"><b>${fmtDMY(e.created_at, true)}</b> &middot; ${esc(e.created_by_name)||'-'}</p>
       <ul style="margin:4px 0;">${e.items.map(it => `<li>${esc(it.description)}: ${it.qty_received}</li>`).join('')}</ul>
       ${e.notes ? `<p class="muted" style="margin:4px 0 0;">${esc(e.notes)}</p>` : ''}
     </div>`).join('') : '<p class="muted">No receipts recorded yet.</p>');
@@ -2951,7 +2951,7 @@ window.printChallan = async (id) => {
     <div class="sub">Faridabad, Haryana &mdash; DELIVERY CHALLAN (Not a Tax Invoice / Not For Sale)</div>
     <div class="meta">
       <div><span>Challan No:</span> <b>${esc(c.challan_no)}</b></div>
-      <div><span>Date:</span> <b>${new Date(c.challan_date).toLocaleDateString()}</b></div>
+      <div><span>Date:</span> <b>${fmtDMY(c.challan_date)}</b></div>
       <div><span>Challan Type:</span> <b>${esc(c.challan_type)||'-'}</b></div>
       <div><span>From Location:</span> <b>${esc(c.from_location)}</b></div>
       <div><span>To Location:</span> <b>${esc(c.to_location)}</b></div>
@@ -2968,7 +2968,7 @@ window.printChallan = async (id) => {
     </div>
     <div><span>Returnable:</span> <b>${c.is_returnable ? 'Yes' : 'No'}</b></div>
     ${c.is_returnable ? `<div><span>Expected Return:</span> <b>${c.expected_return_date ? fmtDMY(c.expected_return_date) : 'Not specified'}</b></div>` : ''}
-    ${c.is_returnable ? `<div><span>Received Back:</span> <b>${c.received_back ? 'Yes (' + new Date(c.received_at).toLocaleDateString() + ')' : 'No - still with the other party'}</b></div>` : ''}
+    ${c.is_returnable ? `<div><span>Received Back:</span> <b>${c.received_back ? 'Yes (' + fmtDMY(c.received_at) + ')' : 'No - still with the other party'}</b></div>` : ''}
     <table><thead><tr><th>#</th><th>Description</th><th>HSN Code</th><th>Qty</th><th>Unit</th><th>Rate (₹)</th><th>Taxable (₹)</th><th>GST %</th><th>GST (₹)</th><th>Line Total (₹)</th></tr></thead>
     <tbody>${items.map((it,i) => `<tr><td>${i+1}</td><td>${esc(it.description)}</td><td>${esc(it.hsn_code)||'-'}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${fmt(it.rate)}</td><td>${fmt(it.value)}</td><td>${fmt(it.gst_rate)}%</td><td>${fmt(it.gst_amount)}</td><td>${fmt((Number(it.value)||0)+(Number(it.gst_amount)||0))}</td></tr>`).join('')}</tbody>
     <tfoot>

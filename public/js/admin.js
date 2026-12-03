@@ -1747,7 +1747,7 @@ function challanDigestPanelHTML(cfg, channels, workflows) {
       <div style="margin-top:4px;"><label class="muted" style="display:block;margin-bottom:3px;">Extra recipients (comma-separated emails)</label>
         <textarea id="rcd-${kind}-recipients" rows="2" style="width:100%;" placeholder="name@company.com, other@company.com">${esc(s.recipients)}</textarea></div>
       ${channelNote(kind)}
-      <p class="muted" style="margin:4px 0;">${s.last_sent_at ? 'Last scheduled send ' + esc(s.last_sent_at) + '.' : 'No scheduled send yet.'}</p>
+      <p class="muted" style="margin:4px 0;">${s.last_sent_at ? 'Last scheduled send ' + esc(fmtDMY(s.last_sent_at, true)) + '.' : 'No scheduled send yet.'}</p>
       <button class="btn outline" id="rcd-${kind}-send" type="button" onclick="sendChallanDigestNow('${kind}')">Send ${label} Now</button>`;
   };
   return collapsiblePanel('returnable-challan-digests', 'Returnable Challan Digests', `
