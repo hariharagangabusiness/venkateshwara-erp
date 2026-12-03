@@ -603,7 +603,7 @@ router.post('/invoices/from-sales-order/:soId', requirePermission('sales_order.m
     const qty = Number(it.quantity) || 1;
     const rate = Number(it.rate) || 0;
     const taxable = qty * rate;
-    const gstRate = Number(it.gst_rate) || company.default_gst_rate || 18;
+    const gstRate = lineGstRate(it.gst_rate, company);
     taxableTotal += taxable;
     const taxAmt = taxable * gstRate / 100;
     if (sameState) { cgst += taxAmt / 2; sgst += taxAmt / 2; } else { igst += taxAmt; }
@@ -1102,6 +1102,26 @@ router.get('/pending-purchase-bills', requirePermission('purchase_invoice.manage
 });
 
 // ===================== Proforma Invoices (Round 22) =====================
+// A blank / missing GST rate takes the company default; an entered 0 is a real 0% line.
+function lineGstRate(v, company) {
+  const n = v === undefined || v === null || String(v).trim() === '' ? NaN : Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : (company.default_gst_rate || 18);
+}
+const paise = (n) => Math.round(Number(n || 0) * 100);
+function fallbackPercent(req, so, invoiceType, defaultReceived) {
+  const received = req.body.advance_received === undefined ? defaultReceived : Number(req.body.advance_received);
+  if (Number(req.body.advance_claim_percent) > 0 || Number(req.body.advance_claim_amount) > 0 || received > 0) return 100;
+  return Number(invoiceType === 'Advance' ? so.advance_percent : so.predispatch_percent) || 0;
+}
+// What a proforma actually asks the customer for: the advance claim when there is one, else Grand Total less advance received.
+const proformaDue = (pf) => (pf.advance_claim_amount != null ? pf.advance_claim_amount : pf.total_value);
+// Every "Received" proforma on the order counts toward the next one's Advance Received (part payments before dispatch included).
+function priorReceived(soId, excludeId = 0) {
+  const from = db.prepare(`SELECT * FROM proforma_invoices WHERE sales_order_id = ? AND status = 'Received' AND id != ? ORDER BY id`).all(soId, excludeId)
+    .map(p => ({ proforma_no: p.proforma_no, amount: proformaDue(p) }));
+  return { total: from.reduce((a, p) => a + paise(p.amount), 0) / 100, from };
+}
+
 // Advance / pre-dispatch payment requests against a sales order - not a tax
 // document (see db/index.js Round 22 comment). Reuses the same GST-split
 // logic as tax invoices for the printed estimate, but never touches the
@@ -1132,6 +1152,28 @@ router.get('/proforma-invoices', requirePermission('report.view_all', 'sales_ord
     LEFT JOIN payment_milestones m ON m.id = pf.milestone_id
     ORDER BY pf.id DESC
   `).all());
+});
+// What the create / edit form pre-fills: the order's payment terms, money already received on its proformas, and the lines and
+// charges of the latest received advance proforma (so the Grand Total stays the same from one stage to the next).
+router.get('/proforma-invoices/context/:soId', requirePermission('sales_order.manage'), (req, res) => {
+  const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.soId);
+  if (!so) return res.status(404).json({ error: 'Sales order not found' });
+  const exclude = Number(req.query.exclude) || 0;
+  const received = priorReceived(so.id, exclude);
+  const t = db.prepare(`SELECT * FROM proforma_invoices WHERE sales_order_id = ? AND status = 'Received' AND advance_claim_amount IS NOT NULL AND id != ? ORDER BY id DESC LIMIT 1`).get(so.id, exclude);
+  res.json({
+    default_gst_rate: getCompanySettings().default_gst_rate || 18,
+    payment_terms: so.payment_terms || '',
+    advance_received: received.total,
+    received_from: received.from,
+    template: t ? {
+      proforma_no: t.proforma_no, grand_total: (paise(t.total_value) + paise(t.advance_received)) / 100,
+      packing_forwarding_percent: t.packing_forwarding_percent, packing_forwarding_amount: t.packing_forwarding_amount,
+      courier_charges_percent: t.courier_charges_percent, courier_charges_amount: t.courier_charges_amount,
+      insurance_percent: t.insurance_percent, insurance_amount: t.insurance_amount,
+      items: db.prepare('SELECT * FROM proforma_invoice_items WHERE proforma_id = ? ORDER BY sort_order, id').all(t.id),
+    } : null,
+  });
 });
 router.get('/proforma-invoices/:id', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
   const pf = db.prepare(`
@@ -1170,13 +1212,13 @@ function soItemsDescription(so) {
   const d = db.prepare(`SELECT description FROM sales_order_items WHERE sales_order_id = ? ORDER BY id`).all(so.id).map(r => r.description).filter(Boolean);
   return d.length ? [...new Set(d)].join(' / ') : (so.description || so.order_no);
 }
-function computeProformaCharges(req, items, company, sameState) {
+function computeProformaCharges(req, items, company, sameState, defaultReceived = 0) {
   let taxableTotal = 0, cgst = 0, sgst = 0, igst = 0;
   const lineRows = items.map((it, i) => {
     const qty = Number(it.quantity) || 1;
     const rate = Number(it.rate != null ? it.rate : it.taxable_value) || 0;
     const taxable = qty * rate;
-    const gstRate = Number(it.gst_rate) || company.default_gst_rate || 18;
+    const gstRate = lineGstRate(it.gst_rate, company);
     taxableTotal += taxable;
     const taxAmt = taxable * gstRate / 100;
     if (sameState) { cgst += taxAmt / 2; sgst += taxAmt / 2; } else { igst += taxAmt; }
@@ -1195,9 +1237,25 @@ function computeProformaCharges(req, items, company, sameState) {
   const ins = computeSurcharge(req, 'insurance_percent', 'insurance_amount', taxableTotal, surchargeRate);
   applyTax(ins.tax);
 
-  const advanceReceived = Math.max(0, Number(req.body.advance_received) || 0);
-  const total = taxableTotal + pf.amount + cc.amount + ins.amount + cgst + sgst + igst - advanceReceived;
+  // Omitted = the caller's default (money already received / the stored value); an explicit blank means none.
+  const advanceReceived = req.body.advance_received === undefined ? defaultReceived : Math.max(0, Number(req.body.advance_received) || 0);
+  const grand = paise(taxableTotal + pf.amount + cc.amount + ins.amount + cgst + sgst + igst);
+  // Advance to be Claimed: whichever of % / amount was typed is authoritative; the other is derived from the Grand Total.
+  const given = (v) => v !== undefined && v !== null && String(v).trim() !== '';
+  const mode = given(req.body.advance_claim_amount) ? 'amount' : (given(req.body.advance_claim_percent) ? 'percent' : null);
+  let claim = null;
+  if (mode) {
+    const n = Number(mode === 'amount' ? req.body.advance_claim_amount : req.body.advance_claim_percent);
+    if (!Number.isFinite(n) || n < 0) return { error: 'Advance to be Claimed must be a positive number.' };
+    const amount = mode === 'amount' ? paise(n) : Math.round(grand * n / 100);
+    if (amount > 0) claim = { mode, amount: amount / 100, percent: mode === 'percent' ? n : (grand ? Math.round(amount * 10000 / grand) / 100 : 0) };
+  }
+  if (paise(advanceReceived) + paise(claim && claim.amount) > grand) {
+    return { error: `Advance received (₹${advanceReceived.toFixed(2)}) plus the advance claimed (₹${(claim ? claim.amount : 0).toFixed(2)}) cannot be more than the Grand Total ₹${(grand / 100).toFixed(2)}.` };
+  }
+  const total = (grand - paise(advanceReceived)) / 100;
   return {
+    claimPercent: claim ? claim.percent : null, claimAmount: claim ? claim.amount : null, claimMode: claim ? claim.mode : null,
     lineRows, taxableTotal, cgst, sgst, igst,
     pfPercent: pf.percent, packingAmount: pf.amount,
     ccPercent: cc.percent, courierAmount: cc.amount,
@@ -1221,6 +1279,7 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
   }
 
   const company = getCompanySettings();
+  const defaultReceived = milestone ? 0 : priorReceived(so.id).total;
   let items = Array.isArray(req.body.items) && req.body.items.length ? req.body.items : null;
   if (!items) {
     // Default to the milestone's own amount/percentage, or the request body's
@@ -1229,7 +1288,7 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
     // Order itself) default this line's amount when neither a milestone nor
     // an explicit amount was given - still a default, not a lock: the caller
     // can always override by sending its own `amount`.
-    const soPercent = invoice_type === 'Advance' ? Number(so.advance_percent) || 0 : Number(so.predispatch_percent) || 0;
+    const soPercent = fallbackPercent(req, so, invoice_type, defaultReceived);
     const amount = milestone
       ? (milestone.amount || (Number(milestone.percentage) || 0) / 100 * (Number(so.order_value) || 0))
       : (Number(req.body.amount) || (soPercent / 100 * (Number(so.order_value) || 0)));
@@ -1262,19 +1321,23 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
     ? [shipAddr.line1, shipAddr.line2, [shipAddr.city, shipAddr.state, shipAddr.pincode].filter(Boolean).join(', ')].filter(Boolean).join('\n')
     : (client.address || '');
 
-  const { lineRows, taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total } =
-    computeProformaCharges(req, items, company, sameState);
+  const charges = computeProformaCharges(req, items, company, sameState, defaultReceived);
+  if (charges.error) return res.status(400).json({ error: charges.error });
+  const { lineRows, taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, claimPercent, claimAmount, claimMode } = charges;
+  const paymentTerms = String((req.body.payment_terms === undefined ? so.payment_terms : req.body.payment_terms) || '').trim();
   const proformaNo = nextProformaNo();
   const tx = db.transaction(() => {
     const info = db.prepare(`
       INSERT INTO proforma_invoices (proforma_no, sales_order_id, client_id, milestone_id, invoice_type,
         place_of_supply, buyer_gstin, buyer_state, ship_to_address, taxable_value, cgst, sgst, igst,
         packing_forwarding_percent, packing_forwarding_amount, courier_charges_percent, courier_charges_amount,
-        insurance_percent, insurance_amount, advance_received, total_value, status, created_by)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        insurance_percent, insurance_amount, advance_received, total_value, status, created_by,
+        payment_terms, advance_claim_percent, advance_claim_amount, advance_claim_mode)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(proformaNo, so.id, client.id, milestone_id || null, invoice_type,
       buyerState || company.default_place_of_supply, buyerGstin, buyerState, shipToAddress, taxableTotal, cgst, sgst, igst,
-      pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, 'Draft', req.user.id);
+      pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, 'Draft', req.user.id,
+      paymentTerms, claimPercent, claimAmount, claimMode);
     const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id) VALUES (?,?,?,?,?,?,?,?,?)`);
     lineRows.forEach(r => insertItem.run(info.lastInsertRowid, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id));
     // The tax-invoice pipeline uses 'Invoiced' for this same transition -
@@ -1338,7 +1401,7 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), (r
   const company = getCompanySettings();
   let items = Array.isArray(req.body.items) && req.body.items.length ? req.body.items : null;
   if (!items) {
-    const soPercent = invoice_type === 'Advance' ? Number(so.advance_percent) || 0 : Number(so.predispatch_percent) || 0;
+    const soPercent = fallbackPercent(req, so, invoice_type, pf.advance_received || 0);
     const amount = milestone
       ? (milestone.amount || (Number(milestone.percentage) || 0) / 100 * (Number(so.order_value) || 0))
       : (Number(req.body.amount) || (soPercent / 100 * (Number(so.order_value) || 0)));
@@ -1353,8 +1416,14 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), (r
   const buyerGstin = buyer_gstin || client.gstin || '';
   const sameState = buyerState && company.state && buyerState.trim().toLowerCase() === company.state.trim().toLowerCase();
 
-  const { lineRows, taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total } =
-    computeProformaCharges(req, items, company, sameState);
+  // A caller that sends neither claim field keeps the stored claim.
+  if (req.body.advance_claim_percent === undefined && req.body.advance_claim_amount === undefined && pf.advance_claim_mode) {
+    req.body[pf.advance_claim_mode === 'amount' ? 'advance_claim_amount' : 'advance_claim_percent'] = pf.advance_claim_mode === 'amount' ? pf.advance_claim_amount : pf.advance_claim_percent;
+  }
+  const charges = computeProformaCharges(req, items, company, sameState, pf.advance_received || 0);
+  if (charges.error) return res.status(400).json({ error: charges.error });
+  const { lineRows, taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, claimPercent, claimAmount, claimMode } = charges;
+  const paymentTerms = req.body.payment_terms === undefined ? pf.payment_terms : String(req.body.payment_terms || '').trim();
 
   const tx = db.transaction(() => {
     db.prepare(`
@@ -1363,10 +1432,12 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), (r
         taxable_value = ?, cgst = ?, sgst = ?, igst = ?,
         packing_forwarding_percent = ?, packing_forwarding_amount = ?,
         courier_charges_percent = ?, courier_charges_amount = ?,
-        insurance_percent = ?, insurance_amount = ?, advance_received = ?, total_value = ?
+        insurance_percent = ?, insurance_amount = ?, advance_received = ?, total_value = ?,
+        payment_terms = ?, advance_claim_percent = ?, advance_claim_amount = ?, advance_claim_mode = ?
       WHERE id = ?
     `).run(milestone_id || null, invoice_type, buyerState || company.default_place_of_supply, buyerGstin, buyerState,
-      taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, pf.id);
+      taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total,
+      paymentTerms, claimPercent, claimAmount, claimMode, pf.id);
     db.prepare(`DELETE FROM proforma_invoice_items WHERE proforma_id = ?`).run(pf.id);
     const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id) VALUES (?,?,?,?,?,?,?,?,?)`);
     lineRows.forEach(r => insertItem.run(pf.id, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id));
@@ -1385,13 +1456,14 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), (r
 router.post('/proforma-invoices/:id/mark-received', requirePermission('sales_order.manage', 'report.view_all'), (req, res) => {
   const pf = db.prepare('SELECT * FROM proforma_invoices WHERE id = ?').get(req.params.id);
   if (!pf) return res.status(404).json({ error: 'Not found' });
+  if (pf.status === 'Received' || pf.status === 'Cancelled') return res.status(400).json({ error: `This proforma is already ${pf.status}.` });
   db.prepare(`UPDATE proforma_invoices SET status = 'Received' WHERE id = ?`).run(pf.id);
   if (pf.milestone_id) db.prepare(`UPDATE payment_milestones SET status = 'Received' WHERE id = ?`).run(pf.milestone_id);
   try {
     db.prepare(`
       INSERT INTO finance_ledger (type, reference_table, reference_id, amount, direction, description, created_by)
       VALUES ('ProformaInvoice', 'proforma_invoices', ?, ?, 'Inflow', ?, ?)
-    `).run(pf.id, pf.total_value, 'Proforma ' + pf.proforma_no, req.user.id);
+    `).run(pf.id, proformaDue(pf), 'Proforma ' + pf.proforma_no, req.user.id);
   } catch (e) { /* best-effort ledger hook */ }
   res.json({ ok: true });
 });
@@ -1405,7 +1477,7 @@ router.post('/proforma-invoices/:id/cancel', requirePermission('sales_order.mana
 });
 router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manage'), async (req, res) => {
   const pf = db.prepare(`
-    SELECT pf.*, so.client_id AS so_client_id, so.order_no AS so_order_no, so.po_number AS so_po_number, so.po_date AS so_po_date, so.payment_terms AS so_payment_terms
+    SELECT pf.*, so.client_id AS so_client_id, so.order_no AS so_order_no, so.po_number AS so_po_number, so.po_date AS so_po_date
     FROM proforma_invoices pf LEFT JOIN sales_orders so ON so.id = pf.sales_order_id WHERE pf.id = ?
   `).get(req.params.id);
   if (!pf) return res.status(404).json({ error: 'Not found' });
@@ -1427,7 +1499,7 @@ router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manag
     const result = await sendMail({
       to: toAddress,
       subject: `Proforma Invoice ${pf.proforma_no} - Venkateshwara Engineers`,
-      text: `Dear ${client.contact_person || client.name},\n\nPlease find attached Proforma Invoice ${pf.proforma_no} for ₹${Number(pf.total_value).toLocaleString('en-IN')}.\n\nRegards,\nVenkateshwara Engineers`,
+      text: `Dear ${client.contact_person || client.name},\n\nPlease find attached Proforma Invoice ${pf.proforma_no} for ₹${Number(proformaDue(pf)).toLocaleString('en-IN', { minimumFractionDigits: paise(proformaDue(pf)) % 100 ? 2 : 0, maximumFractionDigits: 2 })}.\n\nRegards,\nVenkateshwara Engineers`,
       attachments: [{ filename: attachmentName, content: pdfBuffer }],
       ...getDepartmentEmailIdentity('Sales'),
     });
@@ -1442,7 +1514,7 @@ router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manag
 });
 router.get('/proforma-invoices/:id/pdf', async (req, res) => {
   const pf = db.prepare(`
-    SELECT pf.*, so.client_id AS so_client_id, so.order_no AS so_order_no, so.po_number AS so_po_number, so.po_date AS so_po_date, so.payment_terms AS so_payment_terms
+    SELECT pf.*, so.client_id AS so_client_id, so.order_no AS so_order_no, so.po_number AS so_po_number, so.po_date AS so_po_date
     FROM proforma_invoices pf LEFT JOIN sales_orders so ON so.id = pf.sales_order_id WHERE pf.id = ?
   `).get(req.params.id);
   if (!pf) return res.status(404).json({ error: 'Not found' });
