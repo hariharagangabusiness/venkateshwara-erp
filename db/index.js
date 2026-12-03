@@ -1960,6 +1960,11 @@ const MIGRATIONS = [
   // zero) - see computeProformaCharges() in routes/finance.js.
   `ALTER TABLE proforma_invoices ADD COLUMN insurance_percent REAL DEFAULT 0`,
   `ALTER TABLE proforma_invoices ADD COLUMN insurance_amount REAL DEFAULT 0`,
+  // Payment Terms snapshot + Advance to be Claimed (2026-12-03). NULL claim = the proforma asks for Grand Total less advance received.
+  `ALTER TABLE proforma_invoices ADD COLUMN payment_terms TEXT`,
+  `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_percent REAL`,
+  `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_amount REAL`,
+  `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_mode TEXT`,
   // Spares offer Machine Type (Admin-managed list: offer_field_options 'spares_machine_type')
   `ALTER TABLE offer_items ADD COLUMN machine_type TEXT`,
   `ALTER TABLE spares_library ADD COLUMN machine_type TEXT`,
@@ -2449,6 +2454,16 @@ try {
     raw.prepare(`INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run(FLAG);
   }
 } catch (e) { console.error('[db] Sales order type backfill failed:', e.message); }
+
+// Proforma Payment Terms are now stored on the proforma. One-time copy of each order's CURRENT terms onto existing proformas
+// (earlier wording was never saved); flag-guarded so a deliberately blank value is never refilled.
+try {
+  const FLAG = 'proforma_payment_terms_backfilled';
+  if (!raw.prepare(`SELECT value FROM settings WHERE key = ?`).get(FLAG)) {
+    raw.prepare(`UPDATE proforma_invoices SET payment_terms = (SELECT so.payment_terms FROM sales_orders so WHERE so.id = proforma_invoices.sales_order_id) WHERE payment_terms IS NULL`).run();
+    raw.prepare(`INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run(FLAG);
+  }
+} catch (e) { console.error('[db] Proforma payment terms backfill failed:', e.message); }
 
 // Sales order own-content backfill (2026-11-30): copy each confirmed offer's content onto its order once, so outputs can read the order's
 // editable copy. Flag-guarded so it never overwrites a later in-place edit; one transaction.

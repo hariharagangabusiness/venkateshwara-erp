@@ -1300,16 +1300,16 @@ PAGES['sales-invoices'] = async (el) => {
           ${i.status === 'Draft' ? `<button class="btn small outline" type="button" onclick="cancelInvoice(${i.id})">Cancel</button>` : ''}
         `)}</td></tr>`)}
     `)}
-    <div class="panel"><h3>Generate Proforma Invoice (Advance / Pre-Dispatch)</h3>
+    <div class="panel" id="pf-form" oninput="pfInput('pf', event)" onchange="pfInput('pf', event)"><h3>Generate Proforma Invoice (Advance / Pre-Dispatch)</h3>
       <p class="muted">Not a tax invoice - a payment request document for an advance or pre-dispatch payment term.</p>
       <div class="form-grid">
         <div><label>Sales Order</label>${salesOrderPickerHTML('pf-so', window.__INV_ORDERS, null, 'onchange="pfSOChanged()"')}</div>
-        <div><label>Type</label><select id="pf-type" onchange="pfPrefillAmountFromPercent()"><option value="Advance">Advance</option><option value="PreDispatch">Payment Before Dispatch</option></select></div>
-        <div><label>Payment Milestone (optional)</label><select id="pf-milestone" onchange="pfPrefillAmountFromPercent()"><option value="">-- None / manual amount --</option></select></div>
+        <div><label>Type</label><select id="pf-type" onchange="pfDefaults()"><option value="Advance">Advance</option><option value="PreDispatch">Payment Before Dispatch</option></select></div>
+        <div><label>Payment Milestone (optional)</label><select id="pf-milestone" onchange="pfDefaults()"><option value="">-- None / manual amount --</option></select></div>
         <div><label>Buyer State</label><input id="pf-buyer-state" placeholder="e.g. Haryana"></div>
         <div><label>Buyer GSTIN</label><input id="pf-buyer-gstin"></div>
       </div>
-      <h4>Order Line Items <span class="muted">(tick the lines to invoice - quantity/unit/rate are pulled from the order, GST % is editable per line. Leave all unticked to use the plain Amount field below instead.)</span></h4>
+      <h4>Order Line Items <span class="muted">(all lines are ticked by default - quantity/unit/rate are pulled from the order, GST % is editable per line. Untick them all to use the plain Amount field below instead.)</span></h4>
       <div id="pf-lines"></div>
       <div class="form-grid" style="margin-top:8px;">
         <div><label>Amount (₹, if no milestone and no lines ticked above)</label><input id="pf-amount" type="number"></div>
@@ -1317,9 +1317,9 @@ PAGES['sales-invoices'] = async (el) => {
         ${proformaChargeFieldHTML('pf-pf', 'Packing & Forwarding', '', '')}
         ${proformaChargeFieldHTML('pf-cc', 'Courier Charges', '', '')}
         ${proformaChargeFieldHTML('pf-ins', 'Insurance', '', '')}
-        <div><label>Advance Received (₹)</label><input id="pf-advance" type="number" placeholder="Deducted from the total payable"></div>
       </div>
-      <p class="muted" style="margin-top:4px;">Ship To and Payment Terms are picked up automatically from the client's Shipping address and the order's own Payment Terms (Sales Orders → Commercial Terms) and printed on the document.</p>
+      ${pfTotalsHTML('pf')}
+      <p class="muted" style="margin-top:4px;">Ship To is picked up from the client's Shipping address. Payment Terms are copied from the Sales Order and saved on this proforma.</p>
       <div class="hig-savebar"><button class="btn" onclick="generateProforma()">Generate Proforma Invoice</button></div>
       <div id="pf-err" class="msg err" style="display:none;margin-top:8px;"></div>
     </div>
@@ -1345,6 +1345,7 @@ window.loadPFMilestones = async () => {
   if (!soId) return;
   try {
     const ms = await api(`/bg/milestones?order_type=SO&order_id=${soId}`);
+    PF_FORM.pf.milestones = ms;
     sel.innerHTML += ms.map(m => `<option value="${m.id}">${esc(m.milestone_name)} (${m.percentage ? m.percentage + '%' : '₹' + fmt(m.amount)})</option>`).join('');
   } catch (e) { /* no milestone read access - manual amount still works */ }
 };
@@ -1369,7 +1370,6 @@ window.loadPFLines = async () => {
     const items = await api(`/sales/orders/${soId}/items`);
     PF_LINES = items.map(it => pfWithOriginals(it));
   } catch (e) { PF_LINES = []; }
-  pfApplyDefaultSelection();
 };
 // Editable line picker shared by create and Edit. Description/Qty/Rate default to the order's own
 // values (o_* keep the originals, shown as a hint once changed); edits apply to the proforma only.
@@ -1381,7 +1381,7 @@ function pfLinesHTML(lines, arr, rerender) {
       <div><input type="number" min="0" step="any" value="${l.quantity}" style="width:80px;" onchange="${arr}[${i}].quantity=Number(this.value);${rerender}()">${hint(l, 'quantity')}</div>
       <div>${esc(l.unit || 'Nos')}</div>
       <div><input type="number" min="0" step="any" value="${l.rate}" style="width:100px;" onchange="${arr}[${i}].rate=Number(this.value);${rerender}()">${hint(l, 'rate')}</div>
-      <div><input type="number" value="${l.gst_rate_override}" onchange="${arr}[${i}].gst_rate_override=Number(this.value)" style="width:70px;"></div>`);
+      <div><input type="number" min="0" step="any" value="${l.gst_rate_override ?? ''}" placeholder="Default" onchange="${arr}[${i}].gst_rate_override=this.value===''?null:Number(this.value)" style="width:70px;"></div>`);
 }
 const pfWithOriginals = (it, over = {}) => ({ ...it, o_description: it.description, o_quantity: it.quantity, o_rate: it.rate, gst_rate_override: it.gst_rate, ...over });
 function renderPFLines() {
@@ -1390,15 +1390,94 @@ function renderPFLines() {
   if (!PF_LINES.length) { wrap.innerHTML = '<p class="muted">This order has no line items on file - use the Amount field below instead.</p>'; return; }
   wrap.innerHTML = pfLinesHTML(PF_LINES, 'PF_LINES', 'renderPFLines');
 }
-// Default = bill the order's real lines. When a milestone or the order's Advance %/Payment Before
-// Dispatch % (commercial terms) drives the amount, lines start unticked so that amount is used.
-function pfApplyDefaultSelection() {
-  const o = (window.__INV_ORDERS || []).find(x => x.id === Number(val('pf-so')));
-  const pct = o ? (val('pf-type') === 'Advance' ? Number(o.advance_percent) : Number(o.predispatch_percent)) || 0 : 0;
-  const driven = !!val('pf-milestone') || pct > 0;
-  PF_LINES.forEach(l => { l.selected = !driven; });
-  renderPFLines();
+// ---- Totals stack shared by the create form ('pf') and the Edit popup ('pfe'). It mirrors the PDF: Grand Total, Less: Advance
+// Received, then the claim rows, with the amount being asked for highlighted. The server recomputes all of it on save.
+const PF_FORM = { pf: { claimBy: 'percent', ctx: null, milestones: [] }, pfe: { claimBy: 'percent', ctx: null, milestones: [], soId: null } };
+const pfLines = (p) => (p === 'pf' ? PF_LINES : PFE_LINES);
+const pfOrder = (p) => (window.__INV_ORDERS || []).find(x => x.id === Number(p === 'pf' ? val('pf-so') : PF_FORM.pfe.soId));
+const pfTypePct = (p, o) => (o ? Number(val(p + '-type') === 'Advance' ? o.advance_percent : o.predispatch_percent) || 0 : 0);
+const pfMoney = (paise) => (paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function pfTotalsHTML(p, pf = {}) {
+  const byAmount = pf.advance_claim_mode === 'amount';
+  return `<div class="pf-stack">
+    <div><label for="${p}-terms">Payment Terms <span class="muted">(editing here does not change the order)</span></label><textarea id="${p}-terms" rows="2">${esc(pf.payment_terms || '')}</textarea></div>
+    <div class="pf-box"><label for="${p}-gt">Grand Total (₹)</label><input id="${p}-gt" readonly tabindex="-1"></div>
+    <div class="pf-box"><label for="${p}-advance">Less: Advance Received (₹)</label><input id="${p}-advance" type="number" min="0" step="any" value="${pf.advance_received || ''}"><div class="muted pf-hint" id="${p}-from"></div></div>
+    <div class="pf-box" id="${p}-before"><label for="${p}-bd" id="${p}-bl"></label><input id="${p}-bd" readonly tabindex="-1"></div>
+    <div class="pf-box" id="${p}-claim"><div class="form-grid">
+      <div><label for="${p}-cp">Advance to be Claimed %</label><input id="${p}-cp" type="number" min="0" step="any" placeholder="Optional" value="${!byAmount && pf.advance_claim_percent != null ? pf.advance_claim_percent : ''}"></div>
+      <div><label for="${p}-ca">Advance to be Claimed Amount ₹</label><input id="${p}-ca" type="number" min="0" step="any" placeholder="Optional" value="${byAmount ? pf.advance_claim_amount : ''}"></div>
+    </div><div class="muted pf-hint" id="${p}-cn"></div></div>
+    <div class="msg err" id="${p}-warn" style="display:none;"></div>
+  </div>`;
 }
+function pfFromText(p, ctx) {
+  const el = document.getElementById(p + '-from');
+  if (el) el.textContent = ctx && ctx.received_from.length ? 'Received so far on this order: ' + ctx.received_from.map(r => `${r.proforma_no} ₹${pfMoney(Math.round(r.amount * 100))}`).join(', ') : 'No proforma on this order is marked Received yet.';
+}
+window.pfInput = (p, e) => {
+  if (e.target.id === p + '-cp') PF_FORM[p].claimBy = 'percent';
+  if (e.target.id === p + '-ca') PF_FORM[p].claimBy = 'amount';
+  pfRecalc(p);
+};
+function pfRecalc(p) {
+  const el = (s) => document.getElementById(p + '-' + s);
+  if (!el('gt')) return;
+  const st = PF_FORM[p], o = pfOrder(p), defGst = st.ctx ? st.ctx.default_gst_rate : 18;
+  let lines = pfLines(p).filter(l => l.selected);
+  if (!lines.length) { // same single-line fallback the server uses: milestone, typed amount, or the order's %
+    const m = st.milestones.find(x => x.id === Number(val(p + '-milestone')));
+    const orderValue = o ? Number(o.order_value) || 0 : 0;
+    const partPaid = ['cp', 'ca', 'advance'].some(s => Number(el(s).value) > 0);
+    const amount = m ? (m.amount || (Number(m.percentage) || 0) / 100 * orderValue) : (Number(val(p + '-amount')) || (partPaid ? 100 : pfTypePct(p, o)) / 100 * orderValue);
+    lines = [{ quantity: 1, rate: amount }];
+  }
+  const gstOf = (l) => (l.gst_rate_override === undefined || l.gst_rate_override === null || l.gst_rate_override === '' ? defGst : Number(l.gst_rate_override));
+  let taxable = 0, tax = 0, extra = 0;
+  lines.forEach(l => { const t = (Number(l.quantity) || 1) * (Number(l.rate) || 0); taxable += t; tax += t * gstOf(l) / 100; });
+  ['pf', 'cc', 'ins'].forEach(k => { const v = Math.max(0, Number(val(`${p}-${k}-value`)) || 0); extra += val(`${p}-${k}-mode`) === 'amount' ? v : taxable * v / 100; });
+  const G = Math.round((taxable + tax + extra + extra * gstOf(lines[0]) / 100) * 100);
+  const cp = el('cp'), ca = el('ca');
+  if (st.claimBy === 'percent') ca.value = cp.value === '' ? '' : (Math.round(G * Number(cp.value) / 100) / 100).toFixed(2);
+  else cp.value = ca.value === '' || !G ? '' : +(Number(ca.value) * 10000 / G).toFixed(2);
+  const R = Math.round((Number(el('advance').value) || 0) * 100), C = Math.round((Number(ca.value) || 0) * 100);
+  const balanceClaim = !C && R > 0, over = R + C > G;
+  el('gt').value = pfMoney(G);
+  el('before').style.display = C || R ? '' : 'none';
+  el('bl').textContent = (balanceClaim ? 'Amount Claimed Before Dispatch' : 'Amount to be Received Before Dispatch') + ' (₹)';
+  el('bd').value = over ? '-' : pfMoney(G - R - C);
+  el('before').classList.toggle('pf-active', balanceClaim);
+  el('claim').classList.toggle('pf-active', C > 0);
+  el('cn').textContent = C ? `Advance now claimed: ${cp.value}% of Grand Total ₹${pfMoney(G)} = ₹${pfMoney(C)}` : (balanceClaim ? 'Leave blank to claim the whole balance, or enter a further partial advance.' : '');
+  const t = st.ctx && st.ctx.template;
+  const warn = over ? 'Advance received plus the advance claimed is more than the Grand Total.'
+    : (t && Math.round(t.grand_total * 100) !== G ? `Grand Total differs from ₹${pfMoney(Math.round(t.grand_total * 100))} on received proforma ${t.proforma_no} - check the lines and charges.` : '');
+  el('warn').textContent = warn;
+  el('warn').style.display = warn ? 'block' : 'none';
+}
+// Create form defaults: every order line ticked (or the received advance proforma's own lines), none when a milestone drives
+// the amount. The order's % fills the claim only while nothing has been received yet.
+window.pfDefaults = () => {
+  const st = PF_FORM.pf, o = pfOrder('pf'), milestone = val('pf-milestone');
+  const items = (st.ctx && st.ctx.template && st.ctx.template.items) || [];
+  const copy = items.length && items.every(i => i.sales_order_item_id) && items.every(i => PF_LINES.some(l => l.id === i.sales_order_item_id));
+  PF_LINES.forEach(l => {
+    const t = copy ? items.find(i => i.sales_order_item_id === l.id) : null;
+    if (t) Object.assign(l, { description: t.description, quantity: t.quantity, rate: t.rate, gst_rate_override: t.gst_rate });
+    l.selected = !milestone && (copy ? !!t : true);
+  });
+  renderPFLines();
+  const ticked = PF_LINES.some(l => l.selected), pct = pfTypePct('pf', o);
+  const received = !milestone && st.ctx ? st.ctx.advance_received : 0;
+  document.getElementById('pf-advance').value = received || '';
+  const amountEl = document.getElementById('pf-amount');
+  if (amountEl && !milestone) amountEl.value = !ticked && o && pct > 0 ? Math.round((received ? 100 : pct) * (Number(o.order_value) || 0)) / 100 : '';
+  document.getElementById('pf-cp').value = ticked && pct > 0 && !received ? pct : '';
+  document.getElementById('pf-ca').value = '';
+  st.claimBy = 'percent';
+  pfRecalc('pf');
+};
+const pfClaimPayload = (p) => (PF_FORM[p].claimBy === 'amount' ? { advance_claim_amount: val(p + '-ca'), advance_claim_percent: '' } : { advance_claim_percent: val(p + '-cp'), advance_claim_amount: '' });
 window.generateProforma = async () => {
   const errEl = document.getElementById('pf-err'); errEl.style.display = 'none';
   const soId = val('pf-so');
@@ -1417,7 +1496,7 @@ window.generateProforma = async () => {
       ...proformaChargePayload('pf-pf', 'packing_forwarding_percent', 'packing_forwarding_amount'),
       ...proformaChargePayload('pf-cc', 'courier_charges_percent', 'courier_charges_amount'),
       ...proformaChargePayload('pf-ins', 'insurance_percent', 'insurance_amount'),
-      advance_received: val('pf-advance') || undefined,
+      advance_received: val('pf-advance'), payment_terms: val('pf-terms'), ...pfClaimPayload('pf'),
     })});
     // Doesn't block creation (Finance may legitimately need to invoice
     // before the bank paperwork clears) - just surfaces the gap loudly
@@ -1453,10 +1532,12 @@ window.openEditProforma = async (id) => {
   const data = await api(`/finance/proforma-invoices/${id}`);
   const pf = data.proforma;
   const items = data.items || [];
-  const [ms, soItems] = await Promise.all([
+  const [ms, soItems, ctx] = await Promise.all([
     api(`/bg/milestones?order_type=SO&order_id=${pf.sales_order_id}`).catch(() => []),
     api(`/sales/orders/${pf.sales_order_id}/items`).catch(() => []),
+    api(`/finance/proforma-invoices/context/${pf.sales_order_id}?exclude=${pf.id}`).catch(() => null),
   ]);
+  Object.assign(PF_FORM.pfe, { soId: pf.sales_order_id, milestones: ms, ctx, claimBy: pf.advance_claim_mode || 'percent' });
   const linkedIds = new Set(items.filter(it => it.sales_order_item_id).map(it => it.sales_order_item_id));
   PFE_LINES = soItems.map(it => {
     const pfItem = items.find(x => x.sales_order_item_id === it.id);
@@ -1466,6 +1547,7 @@ window.openEditProforma = async (id) => {
   });
   const manualItem = (!linkedIds.size && items.length === 1) ? items[0] : null;
   openAppModal(`Edit Proforma — ${esc(pf.proforma_no)}`, `
+    <div id="pfe-form" oninput="pfInput('pfe', event)" onchange="pfInput('pfe', event)">
     <div class="form-grid">
       <div><label>Type</label><select id="pfe-type" onchange="pfePrefillAmountFromPercent(${pf.sales_order_id})"><option value="Advance" ${pf.invoice_type === 'Advance' ? 'selected' : ''}>Advance</option><option value="PreDispatch" ${pf.invoice_type === 'PreDispatch' ? 'selected' : ''}>Payment Before Dispatch</option></select></div>
       <div><label>Payment Milestone (optional)</label><select id="pfe-milestone"><option value="">-- None / manual amount --</option>${ms.map(m => `<option value="${m.id}" ${pf.milestone_id === m.id ? 'selected' : ''}>${esc(m.milestone_name)} (${m.percentage ? m.percentage + '%' : '₹' + fmt(m.amount)})</option>`).join('')}</select></div>
@@ -1480,12 +1562,16 @@ window.openEditProforma = async (id) => {
       ${proformaChargeFieldHTML('pfe-pf', 'Packing & Forwarding', pf.packing_forwarding_percent, pf.packing_forwarding_amount)}
       ${proformaChargeFieldHTML('pfe-cc', 'Courier Charges', pf.courier_charges_percent, pf.courier_charges_amount)}
       ${proformaChargeFieldHTML('pfe-ins', 'Insurance', pf.insurance_percent, pf.insurance_amount)}
-      <div><label>Advance Received (₹)</label><input id="pfe-advance" type="number" value="${pf.advance_received || ''}"></div>
+    </div>
+    ${pfTotalsHTML('pfe', pf)}
     </div>
     <div class="hig-savebar"><button class="btn" id="pfe-save-btn-${pf.id}" onclick="saveEditProforma(${pf.id})">Save Changes</button></div>
     <div id="pfe-err" class="msg err" style="display:none;margin-top:8px;"></div>
   `);
+  document.querySelector('.app-modal-box').style.width = 'min(900px,100%)'; // the line grid needs more than the default 560px
   renderPFELines();
+  pfFromText('pfe', ctx);
+  pfRecalc('pfe');
 };
 function renderPFELines() {
   const wrap = document.getElementById('pfe-lines');
@@ -1496,7 +1582,7 @@ function renderPFELines() {
 window.pfePrefillAmountFromPercent = (soId) => {
   const o = (window.__INV_ORDERS || []).find(x => x.id === soId);
   const amountEl = document.getElementById('pfe-amount');
-  if (!o || !amountEl || val('pfe-milestone')) return;
+  if (!o || !amountEl || val('pfe-milestone') || PFE_LINES.some(l => l.selected)) return;
   const pct = val('pfe-type') === 'Advance' ? Number(o.advance_percent) || 0 : Number(o.predispatch_percent) || 0;
   if (pct > 0) amountEl.value = Math.round((pct / 100 * (Number(o.order_value) || 0)) * 100) / 100;
 };
@@ -1516,7 +1602,7 @@ window.saveEditProforma = async (id) => {
       ...proformaChargePayload('pfe-pf', 'packing_forwarding_percent', 'packing_forwarding_amount'),
       ...proformaChargePayload('pfe-cc', 'courier_charges_percent', 'courier_charges_amount'),
       ...proformaChargePayload('pfe-ins', 'insurance_percent', 'insurance_amount'),
-      advance_received: val('pfe-advance') || undefined,
+      advance_received: val('pfe-advance'), payment_terms: val('pfe-terms'), ...pfClaimPayload('pfe'),
     })});
     confirmSavedThenClose(`pfe-save-btn-${id}`, 'sales-invoices');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
@@ -1544,33 +1630,26 @@ window.invoiceSOChanged = () => {
 // now also carries the client's own Billing-address state (clients itself
 // has no state column - only its billing address does), so State can be
 // auto-filled here for the first time, not just GSTIN.
-window.pfSOChanged = () => {
+window.pfSOChanged = async () => {
   const soId = Number(val('pf-so'));
   const o = (window.__INV_ORDERS || []).find(x => x.id === soId);
   if (o) {
     document.getElementById('pf-buyer-state').value = o.client_billing_state || '';
     document.getElementById('pf-buyer-gstin').value = o.client_gstin || '';
   }
-  loadPFMilestones();
-  loadPFLines();
-  pfPrefillAmountFromPercent();
-};
-// Advance %/Payment Before Dispatch % (2026-10-27, captured on the Sales
-// Order itself) pre-fill the Amount field here the same way the backend
-// falls back to them when no amount is sent - this is purely a visible,
-// still-freely-editable default, not a lock, so Accounts can always type a
-// different figure before booking. Only overwrites the Amount box when a
-// milestone isn't driving the amount instead (the milestone dropdown's own
-// onchange - see loadPFMilestones() - already fills/clears this field for
-// that case).
-window.pfPrefillAmountFromPercent = () => {
-  const soId = Number(val('pf-so'));
-  const o = (window.__INV_ORDERS || []).find(x => x.id === soId);
-  const amountEl = document.getElementById('pf-amount');
-  pfApplyDefaultSelection();
-  if (!o || !amountEl || val('pf-milestone')) return;
-  const pct = val('pf-type') === 'Advance' ? Number(o.advance_percent) || 0 : Number(o.predispatch_percent) || 0;
-  amountEl.value = pct > 0 ? Math.round((pct / 100 * (Number(o.order_value) || 0)) * 100) / 100 : '';
+  Object.assign(PF_FORM.pf, { ctx: null, milestones: [], claimBy: 'percent' });
+  const [, , ctx] = await Promise.all([loadPFMilestones(), loadPFLines(), soId ? api(`/finance/proforma-invoices/context/${soId}`).catch(() => null) : null]);
+  if (Number(val('pf-so')) !== soId || !document.getElementById('pf-terms')) return; // another order picked, or page left
+  PF_FORM.pf.ctx = ctx;
+  document.getElementById('pf-terms').value = ctx ? ctx.payment_terms : '';
+  pfFromText('pf', ctx);
+  const t = (ctx && ctx.template) || {};
+  [['pf-pf', 'packing_forwarding'], ['pf-cc', 'courier_charges'], ['pf-ins', 'insurance']].forEach(([id, key]) => {
+    const byAmount = !(Number(t[key + '_percent']) > 0) && Number(t[key + '_amount']) > 0;
+    document.getElementById(id + '-mode').value = byAmount ? 'amount' : 'percent';
+    document.getElementById(id + '-value').value = (byAmount ? t[key + '_amount'] : t[key + '_percent']) || '';
+  });
+  pfDefaults();
 };
 window.generateInvoice = async () => {
   const errEl = document.getElementById('inv-err'); errEl.style.display = 'none';
