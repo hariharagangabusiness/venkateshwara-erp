@@ -2289,7 +2289,8 @@ window.reportOffers = async () => {
 // New Offer: its own full-screen overlay, not openAppModal(), so another popup opened while it is
 // minimized cannot replace the draft. Only X (or a successful Save) closes it.
 const NEW_OFFER_FIELDS = ['nf-client', 'nf-lead', 'nf-contact', 'nf-phone', 'nf-email', 'nf-subject'];
-const newOfferDirty = () => !!document.getElementById('new-offer-overlay') && NEW_OFFER_FIELDS.some(id => val(id).trim());
+const newClientDirty = () => [...document.querySelectorAll('#nc-panel :is(input:not([type=checkbox]), select, textarea)')].some(f => f.value.trim());
+const newOfferDirty = () => !!document.getElementById('new-offer-overlay') && (NEW_OFFER_FIELDS.some(id => val(id).trim()) || newClientDirty());
 function newOfferLeadOptions(leads) {
   return '<option value="">-- None --</option>' +
     leads.map(l => `<option value="${l.id}">${esc(l.client_name)} - ${esc(l.product_interest || l.enquiry_details || ('Lead #' + l.id))}</option>`).join('');
@@ -2315,7 +2316,8 @@ window.openNewOfferModal = () => {
     </div>
     <div class="no-body"><div class="no-col">
       <div class="form-grid">
-        <div><label>Client</label>${clientPickerHTML('nf-client', clients, '', null, 'onchange="prefillOfferContactFromClient()"')}</div>
+        <div><label>Client</label><div class="no-client">${clientPickerHTML('nf-client', clients, '', null, 'onchange="prefillOfferContactFromClient()"')}
+          ${has('lead.manage', 'sales_order.manage') ? '<button type="button" class="btn small outline" id="nc-open" onclick="openNewClientPanel()">+ New Client</button>' : ''}</div></div>
         <div><label>Linked Enquiry / RFQ (optional)</label><select id="nf-lead">${newOfferLeadOptions(window.__OFFERS_LEADS || [])}</select></div>
         <div><label>Contact Person</label><input id="nf-contact"></div>
         <div><label>Contact Phone</label><input id="nf-phone"></div>
@@ -2323,6 +2325,7 @@ window.openNewOfferModal = () => {
         <div><label>Subject / Machine</label><input id="nf-subject" placeholder="e.g. Electronic Weighing and Bagging System"></div>
       </div>
       <div id="no-noclients" class="msg err" ${clients.length ? 'hidden' : ''}>Add a client first (Sales &amp; Marketing &rarr; Clients).</div>
+      <div id="nc-panel" class="panel" hidden></div>
       <div id="no-err" class="msg err" role="alert" hidden></div>
     </div></div>
     <div class="no-bar no-foot"><div class="no-col"><button type="button" class="btn" id="no-save" onclick="createOffer()">Save</button></div></div>`;
@@ -2337,8 +2340,8 @@ window.openNewOfferModal = () => {
 };
 window.minimizeNewOffer = () => showNewOffer(false);
 // Reloads both lists so a client / enquiry added while minimized is pickable; selections are kept.
-window.restoreNewOffer = async () => {
-  showNewOffer(true);
+window.restoreNewOffer = () => { showNewOffer(true); return refreshNewOfferLists(); };
+async function refreshNewOfferLists() {
   try {
     const [clients, leads] = await Promise.all([api('/masters/clients'), api('/sales/leads')]);
     const leadSel = document.getElementById('nf-lead');
@@ -2352,6 +2355,104 @@ window.restoreNewOffer = async () => {
     leadSel.value = leads.some(l => String(l.id) === lead) ? lead : '';
     document.getElementById('no-noclients').hidden = !!clients.length;
   } catch (e) { /* the lists already in the draft stay usable */ }
+}
+
+// ---- "+ New Client" inside the New Offer draft: an inline panel, so a stray click cannot lose it ----
+function newClientAddressHTML(p) {
+  return `<div class="form-grid">
+    <div><label>Label</label><input id="${p}-label" placeholder="e.g. Head Office, Plant 2"></div>
+    <div><label>GSTIN</label><input id="${p}-gstin"></div>
+    <div><label>Address Line 1</label><input id="${p}-line1"></div>
+    <div><label>Address Line 2</label><input id="${p}-line2"></div>
+    <div><label>City</label><input id="${p}-city"></div>
+    <div><label>State</label>${statePickerHTML(p + '-state', '')}</div>
+    <div><label>State Code</label><input id="${p}-state-code" placeholder="e.g. 06"></div>
+    <div><label>Pincode</label><input id="${p}-pincode"></div>
+  </div>`;
+}
+const readNewClientAddress = (p) => ({
+  label: val(p + '-label'), gstin: val(p + '-gstin'), line1: val(p + '-line1'), line2: val(p + '-line2'),
+  city: val(p + '-city'), state: val(p + '-state'), state_code: val(p + '-state-code'), pincode: val(p + '-pincode'),
+});
+window.openNewClientPanel = async () => {
+  const panel = document.getElementById('nc-panel');
+  if (!panel.hidden) return panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  panel.hidden = false;
+  document.getElementById('no-save').disabled = true; // finish or cancel the client first
+  window.__CLIENT_GROUPS = await api('/masters/client-groups').catch(() => []);
+  if (!panel.isConnected) return;
+  panel.innerHTML = `
+    <h3>New Client</h3>
+    <div class="form-grid">
+      <div><label>Name (required)</label><input id="nc-name"></div>
+      <div><label>Contact Person</label><input id="nc-contact"></div>
+      <div><label>Phone</label><input id="nc-phone"></div>
+      <div><label>Email</label><input id="nc-email"></div>
+      <div><label>GSTIN</label><input id="nc-gstin"></div>
+      <div><label>Source</label><input id="nc-source" placeholder="Referral / Website / Exhibition"></div>
+      <div><label>Customer Group <span class="muted">(optional)</span></label><select id="nc-group">${clientGroupOptionsHTML('')}</select></div>
+    </div>
+    <label>Address <span class="muted">(printed on offers; left blank, it is filled from Bill To)</span></label>
+    <textarea id="nc-address" rows="2" style="width:100%;"></textarea>
+    <h4>Bill To <span class="muted">(optional)</span></h4>
+    ${newClientAddressHTML('nc-bill')}
+    <h4>Ship To <span class="muted">(optional)</span></h4>
+    <label><input type="checkbox" id="nc-same" onchange="document.getElementById('nc-ship').hidden = this.checked"> Same as Bill To</label>
+    <div id="nc-ship">${newClientAddressHTML('nc-ship')}</div>
+    <div id="nc-err" class="msg err" role="alert" hidden></div>
+    <div class="no-actions">
+      <button type="button" class="btn" id="nc-save" onclick="saveNewClient()">Save Client</button>
+      <button type="button" class="btn outline" id="nc-cancel" onclick="cancelNewClient()">Cancel</button>
+    </div>`;
+  document.getElementById('nc-name').focus();
+  panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
+function closeNewClientPanel() {
+  const panel = document.getElementById('nc-panel');
+  panel.hidden = true;
+  panel.innerHTML = '';
+  document.getElementById('no-save').disabled = false;
+}
+window.cancelNewClient = () => {
+  if (newClientDirty() && !confirm('Discard this new client? What you have entered for it will be lost.')) return;
+  closeNewClientPanel();
+};
+window.saveNewClient = async () => {
+  const errEl = document.getElementById('nc-err');
+  const fail = (msg) => { errEl.textContent = msg; errEl.hidden = false; errEl.scrollIntoView({ block: 'nearest' }); };
+  errEl.hidden = true;
+  const same = document.getElementById('nc-same').checked;
+  const payload = {
+    name: val('nc-name').trim(), contact_person: val('nc-contact'), phone: val('nc-phone'), email: val('nc-email'),
+    gstin: val('nc-gstin').trim(), source: val('nc-source'), group_id: val('nc-group') || null, address: val('nc-address'),
+    billing: readNewClientAddress('nc-bill'),
+  };
+  payload.shipping = same ? payload.billing : readNewClientAddress('nc-ship');
+  if (!payload.name) return fail('Client name is required.');
+  if (same && !payload.billing.line1.trim()) return fail('Fill Bill To (Address Line 1) first, or untick "Same as Bill To".');
+  const buttons = ['nc-save', 'nc-cancel', 'no-close'].map(id => document.getElementById(id));
+  const busy = (on) => buttons.forEach(b => { b.disabled = on; });
+  busy(true);
+  let r;
+  try {
+    const existing = await api('/masters/clients');
+    if (existing.some(c => (c.name || '').trim().toLowerCase() === payload.name.toLowerCase()) &&
+        !confirm(`A client named "${payload.name}" already exists. Create another one anyway?`)) return busy(false);
+    r = await api('/masters/clients', { method: 'POST', body: JSON.stringify(payload) });
+  } catch (e) { busy(false); return fail(e.message); }
+  if (!errEl.isConnected) return; // logged out while saving
+  busy(false);
+  closeNewClientPanel();
+  // listed locally first, so it is selectable even if the reload below fails
+  window.__OFFERS_CLIENTS = [...(window.__OFFERS_CLIENTS || []), { ...payload, id: r.id }];
+  SEARCH_PICKER_STATE['nf-client'].records = window.__OFFERS_CLIENTS;
+  resetSearchPicker('nf-client');
+  await refreshNewOfferLists();
+  if (!document.getElementById('nf-client')) return;
+  document.getElementById('nf-client').value = String(r.id);
+  document.getElementById('nf-lead').value = ''; // another client's enquiry must not stay linked
+  document.getElementById('no-noclients').hidden = true;
+  prefillOfferContactFromClient();
 };
 window.discardNewOfferDraft = () => {
   const overlay = document.getElementById('new-offer-overlay');
