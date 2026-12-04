@@ -346,7 +346,7 @@ router.delete('/targets/:id', requirePermission('sales_order.manage', 'report.vi
 
 router.get('/orders', (req, res) => {
   const rows = db.prepare(`
-    SELECT so.*, c.name as client_name,
+    SELECT so.*, c.name as client_name, c.workdrive_folder_url,
       so.order_type as order_type, c.group_id as group_id, cg.name as group_name,
       c.gstin as client_gstin, c.phone as client_phone, c.contact_person as client_contact_person, c.address as client_address,
       (SELECT state FROM client_addresses WHERE client_id = c.id AND address_type = 'Billing' ORDER BY is_default DESC, id LIMIT 1) as client_billing_state,
@@ -1919,3 +1919,5 @@ module.exports = router;
 // printed Notes field would otherwise sit stale in the stored .docx until
 // someone separately clicked "Regenerate Annexure".
 module.exports.regenerateAnnexureIfUnlocked = regenerateAnnexureIfUnlocked;
+module.exports.loadAnnexureData = loadAnnexureData;
+module.exports.dispatchBundle = dispatchBundle;

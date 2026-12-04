@@ -10,7 +10,8 @@ function renderClientRows(rows) {
   return tableHTML(['Client ID', 'Name', 'Group', 'Contact', 'Phone', 'Email', 'Address', 'Source', ''], rows, c => `
     <tr><td>${esc(c.client_code)||'-'}</td><td>${esc(c.name)}</td><td>${esc(c.group_name)||'-'}</td><td>${esc(c.contact_person)}</td><td>${esc(c.phone)}</td><td>${esc(c.email)}</td><td>${esc(c.address)}</td><td>${esc(c.source)}</td>
     <td>${actionButtonsCell(`<button type="button" class="btn small outline" onclick='editClient(${JSON.stringify(c)})'>Edit</button>
-    <button type="button" class="btn small outline" onclick="openClient360(${c.id})">View 360</button>`)}</td></tr>`);
+    <button type="button" class="btn small outline" onclick="openClient360(${c.id})">View 360</button>
+    ${driveLinkHTML(c.workdrive_folder_url)}`)}</td></tr>`);
 }
 function clientGroupOptionsHTML(selectedId) {
   return `<option value="">- None -</option>${(window.__CLIENT_GROUPS||[]).map(g => `<option value="${g.id}" ${Number(selectedId)===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}`;
@@ -697,6 +698,7 @@ function orderRowHTML(o) {
     <button class="btn small outline" type="button" onclick="openOrderConfirmationModal(${o.id})">Confirmation &amp; Annexure</button>
     <button class="btn small outline" type="button" onclick="emailAnnexureToHODs(${o.id}, this)">Email Annexure to HODs</button>
     <button class="btn small outline" type="button" onclick="openSalesOrderHistory(${o.id}, '${esc(o.order_no)}')">History</button>
+    ${driveLinkHTML(o.workdrive_folder_url)}
     ${ME.role === 'Admin' && o.status === 'Confirmed' ? `<button class="btn small red" type="button" onclick="deleteOrderRow(${o.id})">Delete</button>` : ''}
     `)}</td></tr>
     <tr id="so-terms-row-${o.id}" style="display:none;"><td colspan="9">${soTermsForm(o)}</td></tr>
@@ -2191,6 +2193,7 @@ function offerRowHTML(o) {
     <td>${actionButtonsCell(`
       <button type="button" class="btn small outline" onclick="openOfferBuilder(${o.id})">Open</button>
       <button type="button" class="btn small outline" onclick="openCopyOfferPanel(${o.id})">Copy to...</button>
+      ${driveLinkHTML(o.workdrive_folder_url)}
       ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small red" onclick="deleteOfferRow(${o.id})">Delete</button>` : ''}
     `)}</td></tr>`;
 }
@@ -2537,6 +2540,7 @@ async function renderOfferBuilder(panel) {
   ];
   panel.innerHTML = `
     <h3>${o.is_template ? 'Standard Template' : 'Offer Builder'} &mdash; ${esc(o.offer_no)} v${o.version} <span class="badge ${esc(o.status)}">${esc(o.status)}</span>${o.locked ? ' <span class="badge red">Locked</span>' : ''}${o.is_template ? ' <span class="badge">TEMPLATE</span>' : ''}</h3>
+    ${driveLinkHTML(data.client && data.client.workdrive_folder_url)}
     ${o.is_template ? `<p class="muted" style="margin-top:-6px;">A Standard Template - not tied to any customer and never sent/confirmed. Build out its scope, specs, terms and pictures here; Sales uses "Create Offer from Template" on the Offer Field Options page to start a real customer offer from it.</p>` : ''}
     ${o.locked ? `<div class="msg err" style="margin-bottom:10px;">
       This offer was converted to a Sales Order and is locked against further edits.${o.locked_reason ? ' ' + esc(o.locked_reason) + '.' : ''}

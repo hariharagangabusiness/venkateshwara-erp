@@ -76,6 +76,8 @@ console.log(process.env.UPLOADS_DIR
   ? `[uploads] using persistent UPLOADS_DIR: ${uploadsDir}`
   : `[uploads] UPLOADS_DIR not set - using ephemeral default: ${uploadsDir}`);
 
+const workdriveSync = require('./lib/workdriveSync');
+app.use('/api', workdriveSync.requestHooks); // queues customer documents for Zoho WorkDrive after a successful write
 app.use('/api/auth', require('./routes/auth'));
 // Unauthenticated by design (token-gated + rate-limited inside the router).
 app.use('/api/public', require('./routes/vendorPortal'));
@@ -95,6 +97,7 @@ app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/reports', require('./routes/reports'));
 app.use('/api/attachments', require('./routes/attachments'));
+app.use('/api/settings/workdrive', require('./routes/workdrive')); // before /api/settings: its OAuth callback is public
 app.use('/api/settings', require('./routes/settings'));
 app.use('/api/assets', require('./routes/assets'));
 app.use('/api/tickets', require('./routes/tickets'));
@@ -278,6 +281,7 @@ async function runReturnableChallanDigestsSafely() {
     }
   }
 }
+workdriveSync.startWorker();
 setTimeout(runReturnableChallanDigestsSafely, 50000);
 setInterval(runReturnableChallanDigestsSafely, 5 * 60 * 1000);
 setTimeout(runDailyPurchaseDigestSafely, 45000);

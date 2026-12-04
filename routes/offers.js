@@ -548,7 +548,7 @@ router.get('/', (req, res) => {
   // flag, off by default) - see lib/offerVisibility.js for the rule.
   const vis = offerVisibilityWhere(req.user);
   let q = `
-    SELECT o.*, c.name as client_name, c.group_id as group_id, cg.name as group_name, l.enquiry_details as lead_enquiry_details
+    SELECT o.*, c.name as client_name, c.workdrive_folder_url, c.group_id as group_id, cg.name as group_name, l.enquiry_details as lead_enquiry_details
     FROM offers o JOIN clients c ON c.id = o.client_id LEFT JOIN leads l ON l.id = o.lead_id
     LEFT JOIN client_groups cg ON cg.id = c.group_id
     ${vis.join}
@@ -1196,13 +1196,16 @@ async function withImageDataUri(row) {
   return { ...row, image_data_uri };
 }
 
+async function renderOfferPdf(full) {
+  const itemsForPdf = await Promise.all(full.items.map(withImageDataUri));
+  const equipmentReferencesForPdf = await Promise.all(full.equipmentReferences.map(withImageDataUri));
+  return generateOfferPdf(full.offer, full.client, itemsForPdf, full.techSpecs, full.boughtOut, full.terms, equipmentReferencesForPdf, full.annexures);
+}
 router.get('/:id/pdf', async (req, res) => {
   const full = getFullOffer(req.params.id);
   if (!full) return res.status(404).json({ error: 'Not found' });
-  const itemsForPdf = await Promise.all(full.items.map(withImageDataUri));
-  const equipmentReferencesForPdf = await Promise.all(full.equipmentReferences.map(withImageDataUri));
   try {
-    const gen = await generateOfferPdf(full.offer, full.client, itemsForPdf, full.techSpecs, full.boughtOut, full.terms, equipmentReferencesForPdf, full.annexures);
+    const gen = await renderOfferPdf(full);
     const filename = buildDownloadFilename({
       docType: 'Offer',
       reference: full.offer.offer_no,
@@ -1512,3 +1515,5 @@ router.get('/spares-comparison/search', offerPerm(), (req, res) => {
 });
 
 module.exports = router;
+module.exports.getFullOffer = getFullOffer;
+module.exports.renderOfferPdf = renderOfferPdf;

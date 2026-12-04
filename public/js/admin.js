@@ -1343,8 +1343,70 @@ window.saveMatrixChain = async (chainId) => {
 };
 
 // ===================== Round 5: Company Settings =====================
+// ---- Zoho WorkDrive customer-document sync ----
+function workdriveSettingsHTML(w) {
+  const q = w.queue || { counts: {}, recent: [] };
+  const redirect = location.origin + w.callback_path;
+  return `
+    <p class="muted">Copies customer documents into one folder per client inside the root folder below. Create a <b>Server-based Application</b> in the Zoho API Console with this Authorized Redirect URI:<br><code id="wdz-redirect">${esc(redirect)}</code></p>
+    <div class="form-grid">
+      <div><label>Data Center</label><select id="wdz-dc">${w.data_centers.map(d => `<option value="${esc(d)}" ${d === w.dc ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></div>
+      <div><label>Client ID</label><input id="wdz-client-id" value="${esc(w.client_id)}" autocomplete="off"></div>
+      <div><label>Client Secret</label><input id="wdz-secret" type="password" value="${esc(w.client_secret)}" autocomplete="new-password"></div>
+      <div><label>Root Folder ID</label><input id="wdz-root" value="${esc(w.root_folder_id)}"></div>
+    </div>
+    <label><input type="checkbox" id="wdz-enabled" ${w.enabled ? 'checked' : ''}> Enabled (sync documents)</label>
+    <p>${w.connected ? '<span class="badge active">Connected</span>' : '<span class="badge">Not connected</span>'}</p>
+    <div class="hig-savebar" style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn" onclick="saveWorkdrive()">Save</button>
+      <button type="button" class="btn outline" onclick="connectWorkdrive()">Connect / Authorize Zoho WorkDrive</button>
+      <button type="button" class="btn outline" onclick="testWorkdrive()">Test Connection</button>
+      <button type="button" class="btn outline" onclick="backfillWorkdrive()">Backfill Existing Documents</button>
+    </div>
+    <div id="wdz-msg" class="msg" style="display:none;"></div>
+    <p class="muted">Queue: ${['Pending', 'Running', 'Done', 'Failed', 'Skipped'].map(s => `${s} ${q.counts[s] || 0}`).join(' &middot; ')}</p>
+    ${q.recent.length ? collapsibleSubsection('workdrive-problems', `Recent problems and skips (${q.recent.length})`, `
+      ${tableHTML(['Document', 'Status', 'Reason', 'Updated'], q.recent, r => `<tr><td>${esc(r.file_name || r.job_type + ' #' + r.entity_id)}</td><td>${esc(r.status)}</td><td>${esc(r.last_error)}</td><td>${esc(r.updated_at)}</td></tr>`)}
+      <button type="button" class="btn small outline" onclick="retryWorkdrive()">Retry Failed</button>`) : ''}`;
+}
+function workdriveMsg(text, ok) {
+  const el = document.getElementById('wdz-msg');
+  el.className = 'msg ' + (ok ? 'ok' : 'err'); el.textContent = text; el.style.display = 'block';
+}
+const saveWorkdriveSettings = () => api('/settings/workdrive', { method: 'PUT', body: JSON.stringify({
+  dc: val('wdz-dc'), client_id: val('wdz-client-id'), client_secret: val('wdz-secret'), root_folder_id: val('wdz-root'),
+  enabled: document.getElementById('wdz-enabled').checked,
+}) });
+window.saveWorkdrive = async () => {
+  try { await saveWorkdriveSettings(); await navigate('company-settings'); workdriveMsg('Saved.', true); } catch (e) { workdriveMsg(e.message); }
+};
+window.connectWorkdrive = async () => {
+  try {
+    document.getElementById('wdz-enabled').checked = false;
+    await saveWorkdriveSettings();
+    const r = await api('/settings/workdrive/authorize', { method: 'POST', body: JSON.stringify({ redirect_uri: document.getElementById('wdz-redirect').textContent }) });
+    location.href = r.url;
+  } catch (e) { workdriveMsg(e.message); }
+};
+window.testWorkdrive = async () => {
+  workdriveMsg('Testing...', true);
+  try { const r = await api('/settings/workdrive/test', { method: 'POST' }); workdriveMsg(`Connected. Root folder "${r.name}" holds ${r.folders} folder(s).`, true); } catch (e) { workdriveMsg(e.message); }
+};
+window.backfillWorkdrive = async () => {
+  try {
+    const dry = await api('/settings/workdrive/backfill', { method: 'POST', body: JSON.stringify({ dry_run: true }) });
+    if (!dry.total) return workdriveMsg('There are no existing documents to upload.', true);
+    if (!confirm(`Queue ${dry.total} existing document(s) for upload?\n\n${Object.entries(dry.counts).map(([k, n]) => `${k.replace(/_/g, ' ')}: ${n}`).join('\n')}`)) return;
+    const r = await api('/settings/workdrive/backfill', { method: 'POST', body: JSON.stringify({}) });
+    await navigate('company-settings'); workdriveMsg(`${r.total} document(s) queued.`, true);
+  } catch (e) { workdriveMsg(e.message); }
+};
+window.retryWorkdrive = async () => {
+  try { const r = await api('/settings/workdrive/retry-failed', { method: 'POST' }); await navigate('company-settings'); workdriveMsg(`${r.retried} job(s) queued again.`, true); } catch (e) { workdriveMsg(e.message); }
+};
+
 PAGES['company-settings'] = async (el) => {
-  const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest] = await Promise.all([
+  const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest, workdrive] = await Promise.all([
     api('/settings/company'), api('/settings/email').catch(() => null),
     api('/settings/inbound-mail').catch(() => null), api('/settings/purchase-inbound-mail').catch(() => null),
     api('/settings/purchase').catch(() => null),
@@ -1356,6 +1418,7 @@ PAGES['company-settings'] = async (el) => {
     api('/settings/email-channels').catch(() => null),
     api('/settings/email-workflows').catch(() => []),
     api('/settings/returnable-challan-digest').catch(() => null),
+    api('/settings/workdrive').catch(() => null),
   ]);
   // Every group label the Admin might want to position: the 11 static NAV
   // groups, plus every real department name (covers both the per-login
@@ -1406,6 +1469,7 @@ PAGES['company-settings'] = async (el) => {
       <div id="cs-err" class="msg err" style="display:none;margin-top:8px;"></div>
     `)}
     <div id="co-addresses-panel"></div>
+    ${workdrive ? collapsiblePanel('workdrive-settings', 'Zoho WorkDrive', workdriveSettingsHTML(workdrive)) : ''}
     ${collapsiblePanel('email-settings', 'Email Settings', `
       ${email ? collapsibleSubsection('email-settings-smtp', 'SMTP Settings', `
         <p class="muted">DB values here override the SMTP_* environment variables. Leave blank to fall back to env vars. If neither is set, automated emails are skipped gracefully with a clear message.</p>
