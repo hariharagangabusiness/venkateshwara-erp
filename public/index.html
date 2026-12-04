@@ -338,6 +338,12 @@
   #new-offer-overlay .no-foot .no-col{display:flex;justify-content:flex-end;}
   /* two columns: the auto grid made the client picker too narrow for long names */
   #new-offer-overlay .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));}
+  #new-offer-overlay .no-client{display:flex;gap:8px;align-items:flex-start;}
+  #new-offer-overlay .no-client > div{flex:1;min-width:0;}
+  #new-offer-overlay .no-client .btn{flex:none;white-space:nowrap;}
+  #new-offer-overlay #nc-panel{margin-top:16px;}
+  #new-offer-overlay .btn:disabled{opacity:.45;cursor:not-allowed;}
+  #new-offer-overlay .no-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;}
   #new-offer-dock{position:fixed;right:16px;bottom:16px;z-index:30;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 12px;box-shadow:0 8px 30px rgba(0,0,0,.25);font-size:13px;font-weight:600;}
   /* scroll room so the dock never hides a page's last rows */
   body:has(#new-offer-dock:not([hidden])) .content::after{content:'';display:block;height:130px;}

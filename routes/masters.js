@@ -168,15 +168,36 @@ router.get('/clients/:id/360', (req, res) => {
     : [];
   res.json({ client, leads, offers, orders, totalBusinessValue, group, groupSiblings });
 });
+const ADDRESS_FIELDS = ['label', 'line1', 'line2', 'city', 'state', 'state_code', 'pincode', 'gstin'];
 router.post('/clients', requirePermission('lead.manage', 'sales_order.manage'), (req, res) => {
-  const { name, contact_person, phone, email, address, gstin, source, group_id } = req.body;
-  const info = db.prepare(`INSERT INTO clients (name, contact_person, phone, email, address, gstin, source, group_id) VALUES (?,?,?,?,?,?,?,?)`)
-    .run(name, contact_person, phone, email, address, gstin, source, group_id || null);
-  // Client ID is customer-facing and derived from the row's own id, so it
-  // needs the id to exist first - same two-step pattern as items.barcode.
-  const clientCode = 'CLI-' + String(info.lastInsertRowid).padStart(6, '0');
-  db.prepare('UPDATE clients SET client_code = ? WHERE id = ?').run(clientCode, info.lastInsertRowid);
-  res.json({ id: info.lastInsertRowid, client_code: clientCode });
+  const { contact_person, phone, email, gstin, source, group_id } = req.body;
+  const name = String(req.body.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Client name is required.' });
+  // Optional Bill-to / Ship-to saved with the client: an all-blank block is ignored.
+  const addresses = [];
+  for (const [type, key, title] of [['Billing', 'billing', 'Bill To'], ['Shipping', 'shipping', 'Ship To']]) {
+    const a = {};
+    for (const f of ADDRESS_FIELDS) a[f] = String((req.body[key] || {})[f] || '').trim() || null;
+    if (!ADDRESS_FIELDS.some(f => a[f])) continue;
+    if (!a.line1) return res.status(400).json({ error: `${title}: Address Line 1 is required.` });
+    addresses.push({ type, ...a });
+  }
+  // clients.address is what the Offer / Order Confirmation PDFs print, so a blank one takes the Bill-to.
+  const bill = addresses.find(a => a.type === 'Billing');
+  const address = String(req.body.address || '').trim() ||
+    (bill ? [bill.line1, bill.line2, bill.city, bill.state, bill.pincode].filter(Boolean).join(', ') : req.body.address);
+  const tx = db.transaction(() => {
+    const info = db.prepare(`INSERT INTO clients (name, contact_person, phone, email, address, gstin, source, group_id) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(name, contact_person, phone, email, address, gstin, source, group_id || null);
+    // Client ID is customer-facing and derived from the row's own id, so it
+    // needs the id to exist first - same two-step pattern as items.barcode.
+    const clientCode = 'CLI-' + String(info.lastInsertRowid).padStart(6, '0');
+    db.prepare('UPDATE clients SET client_code = ? WHERE id = ?').run(clientCode, info.lastInsertRowid);
+    const addAddress = db.prepare(`INSERT INTO client_addresses (client_id, address_type, ${ADDRESS_FIELDS.join(', ')}, is_default) VALUES (?,?,${ADDRESS_FIELDS.map(() => '?').join(',')},1)`);
+    addresses.forEach(a => addAddress.run(info.lastInsertRowid, a.type, ...ADDRESS_FIELDS.map(f => a[f])));
+    return { id: info.lastInsertRowid, client_code: clientCode };
+  });
+  res.json(tx());
 });
 router.put('/clients/:id', requirePermission('lead.manage', 'sales_order.manage'), (req, res) => {
   const { name, contact_person, phone, email, address, gstin, source, group_id } = req.body;
