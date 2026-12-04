@@ -462,7 +462,8 @@ router.get('/export-attachments', requireRole('Admin'), (req, res) => {
 
   const archivePath = workDir + '.tar.gz';
   try {
-    execFileSync('tar', ['-czf', archivePath, '-C', path.dirname(workDir), path.basename(workDir)]);
+    // relative names: GNU tar (Git Bash on Windows) reads "C:\..." as a remote host
+    execFileSync('tar', ['-czf', path.basename(archivePath), path.basename(workDir)], { cwd: path.dirname(workDir) });
   } catch (e) {
     fs.rmSync(workDir, { recursive: true, force: true });
     return res.status(500).json({ error: 'Could not create export archive: ' + e.message });

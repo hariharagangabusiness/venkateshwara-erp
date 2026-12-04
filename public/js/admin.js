@@ -1357,6 +1357,11 @@ function workdriveSettingsHTML(w) {
     </div>
     <label><input type="checkbox" id="wdz-enabled" ${w.enabled ? 'checked' : ''}> Enabled (sync documents)</label>
     <p>${w.connected ? '<span class="badge active">Connected</span>' : '<span class="badge">Not connected</span>'}</p>
+    <h4>Database backups</h4>
+    <p class="muted">Each daily backup is also uploaded to this folder once WorkDrive is connected, even while document sync is off. Leave blank to turn this off. A backup holds the whole database, so keep the folder's member list tight.${w.backup.source === '.env' ? ' <b>The ZOHO_WORKDRIVE_* keys are set in .env, so they are used instead of this connection and folder.</b>' : ''}</p>
+    <div style="max-width:420px;"><label>Backup Folder ID</label><input id="wdz-backup" value="${esc(w.backup_folder_id)}" autocomplete="off" style="width:100%;"></div>
+    <p id="wdz-backup-status">${workdriveBackupStatus(w.backup)}</p>
+    <p><button type="button" class="btn outline" id="wdz-backup-run" onclick="runWorkdriveBackup()">Run Backup Upload Now</button></p>
     <div class="hig-savebar" style="display:flex;gap:8px;flex-wrap:wrap;">
       <button type="button" class="btn" onclick="saveWorkdrive()">Save</button>
       <button type="button" class="btn outline" onclick="connectWorkdrive()">Connect / Authorize Zoho WorkDrive</button>
@@ -1369,12 +1374,32 @@ function workdriveSettingsHTML(w) {
       ${tableHTML(['Document', 'Status', 'Reason', 'Updated'], q.recent, r => `<tr><td>${esc(r.file_name || r.job_type + ' #' + r.entity_id)}</td><td>${esc(r.status)}</td><td>${esc(r.last_error)}</td><td>${esc(r.updated_at)}</td></tr>`)}
       <button type="button" class="btn small outline" onclick="retryWorkdrive()">Retry Failed</button>`) : ''}`;
 }
+function workdriveBackupStatus(b) {
+  const using = b.source ? `Backups upload using <b>${esc(b.source)}</b>.` : 'Backups are not being uploaded: connect WorkDrive and set a Backup Folder ID.';
+  const r = b.latest;
+  if (!r) return `${using}<br><span class="muted">No backup has run yet.</span>`;
+  const result = r.zoho_uploaded ? `<span class="badge active">Uploaded</span>${r.zoho_source ? ' using ' + esc(r.zoho_source) : ''}`
+    : r.status === 'Running' ? 'still running'
+    : `<span class="badge Rejected">Not uploaded</span> ${esc(r.zoho_error || r.error_message || '')}`;
+  return `${using}<br><span style="overflow-wrap:anywhere;">Latest backup (${esc(r.trigger_type)}, ${esc(r.started_at)}): ${result}</span>`;
+}
+window.runWorkdriveBackup = async () => {
+  const btn = document.getElementById('wdz-backup-run');
+  btn.disabled = true;
+  try {
+    await api('/settings/workdrive', { method: 'PUT', body: JSON.stringify({ backup_folder_id: val('wdz-backup') }) });
+    workdriveMsg('Running a backup and uploading it...', true);
+    const r = await api('/backups/run', { method: 'POST' });
+    await navigate('company-settings');
+    workdriveMsg(r.zohoUploaded ? `Backup uploaded to Zoho WorkDrive (using ${r.zohoSource}).` : `Backup saved on the server but NOT uploaded: ${r.zohoError}`, r.zohoUploaded);
+  } catch (e) { btn.disabled = false; workdriveMsg(e.message); }
+};
 function workdriveMsg(text, ok) {
   const el = document.getElementById('wdz-msg');
   el.className = 'msg ' + (ok ? 'ok' : 'err'); el.textContent = text; el.style.display = 'block';
 }
 const saveWorkdriveSettings = () => api('/settings/workdrive', { method: 'PUT', body: JSON.stringify({
-  dc: val('wdz-dc'), client_id: val('wdz-client-id'), client_secret: val('wdz-secret'), root_folder_id: val('wdz-root'),
+  dc: val('wdz-dc'), client_id: val('wdz-client-id'), client_secret: val('wdz-secret'), root_folder_id: val('wdz-root'), backup_folder_id: val('wdz-backup'),
   enabled: document.getElementById('wdz-enabled').checked,
 }) });
 window.saveWorkdrive = async () => {
@@ -2573,7 +2598,7 @@ function fmtBytes(n) {
 PAGES['backups'] = async (el) => {
   el.innerHTML = `
     <div class="panel"><h3>Daily Backups</h3>
-      <p class="muted">Runs automatically once a day (DB snapshot via SQLite's own VACUUM INTO, safe against a live database, plus a copy of every uploaded file), bundled into one .tar.gz when possible. Kept for the retention window (default 14 days, <code>BACKUP_RETENTION_DAYS</code>), optionally emailed offsite if <code>BACKUP_EMAIL_TO</code> is set, and optionally uploaded to Zoho WorkDrive if <code>ZOHO_WORKDRIVE_*</code> is configured (see README).</p>
+      <p class="muted">Runs automatically once a day (DB snapshot via SQLite's own VACUUM INTO, safe against a live database, plus a copy of every uploaded file), bundled into one .tar.gz when possible. Kept for the retention window (default 14 days, <code>BACKUP_RETENTION_DAYS</code>), optionally emailed offsite if <code>BACKUP_EMAIL_TO</code> is set, and and optionally uploaded to Zoho WorkDrive (connect it under Company Settings &gt; Zoho WorkDrive, or set <code>ZOHO_WORKDRIVE_*</code> in .env).</p>
       <p class="muted"><b>To migrate to a new server:</b> download a backup below, stop the app there, replace its <code>erp.db</code> with the backup's <code>erp.db</code> and its uploads folder with the backup's <code>uploads</code> folder, then start it again. Nothing proprietary - it's a plain SQLite file and a plain folder of files.</p>
       <button class="btn" onclick="runBackupNow()">Run Backup Now</button>
       <div id="backup-run-result" style="margin-top:8px;"></div>

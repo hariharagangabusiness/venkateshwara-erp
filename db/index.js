@@ -829,6 +829,7 @@ const MIGRATIONS = [
   `ALTER TABLE backup_runs ADD COLUMN zoho_uploaded INTEGER DEFAULT 0`,
   `ALTER TABLE backup_runs ADD COLUMN zoho_file_id TEXT`,
   `ALTER TABLE backup_runs ADD COLUMN zoho_error TEXT`,
+  `ALTER TABLE backup_runs ADD COLUMN zoho_source TEXT`, // which credentials uploaded: .env or Company Settings
   // ---- Foreign Payments: lets an uploaded attachment declare which of the
   // ARIM-style document categories it is (Payment Advice, Bill of Entry,
   // Bill of Lading, Vendor Invoice, Proforma Invoice, Other) - optional and
