@@ -1979,6 +1979,29 @@ const MIGRATIONS = [
   `ALTER TABLE email_templates ADD COLUMN label TEXT`,
   `ALTER TABLE email_templates ADD COLUMN description TEXT`,
   `ALTER TABLE email_templates ADD COLUMN variables TEXT`,
+  // Zoho WorkDrive customer folders + upload queue. The queue deliberately has NO foreign keys: it must never block a delete.
+  `ALTER TABLE clients ADD COLUMN workdrive_folder_id TEXT`,
+  `ALTER TABLE clients ADD COLUMN workdrive_folder_name TEXT`,
+  `ALTER TABLE clients ADD COLUMN workdrive_folders TEXT`,
+  `ALTER TABLE clients ADD COLUMN workdrive_folder_url TEXT`,
+  `CREATE TABLE IF NOT EXISTS workdrive_sync_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_type TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    client_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'Pending',  -- Pending / Running / Done / Failed / Skipped
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,        -- epoch ms
+    last_error TEXT,
+    file_name TEXT,
+    remote_file_id TEXT,
+    created_at TEXT,
+    updated_at TEXT,
+    done_at TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_workdrive_queue_pending ON workdrive_sync_queue(job_type, entity_id) WHERE status = 'Pending'`,
+  `CREATE INDEX IF NOT EXISTS ix_workdrive_queue_due ON workdrive_sync_queue(status, next_attempt_at)`,
 ];
 for (const stmt of MIGRATIONS) {
   try { raw.exec(stmt); } catch (e) {

@@ -604,6 +604,10 @@ function clientOptions(selectedId, clients, placeholder) {
   return `<option value="">${esc(placeholder || '- No customer -')}</option>` +
     sorted.map(c => `<option value="${c.id}" ${selectedId && Number(selectedId) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 }
+// Link to a customer's Zoho WorkDrive folder, once the sync has created one.
+function driveLinkHTML(url) {
+  return url ? `<a class="btn small outline" href="${esc(url)}" target="_blank" rel="noopener">Open in Zoho Drive</a>` : '';
+}
 function clientPickerHTML(pickerId, clients, selectedId, placeholder, selectAttrs) {
   return searchPickerHTML(pickerId, clients, selectedId,
     (sel, list) => clientOptions(sel, list, placeholder),
