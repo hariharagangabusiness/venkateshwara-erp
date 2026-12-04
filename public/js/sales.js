@@ -2133,21 +2133,7 @@ PAGES.offers = async (el) => {
   window.__OFFERS_CLIENTS = clients;
   window.__OFFERS_LEADS = leads;
   el.innerHTML = `
-    <div class="panel"><h3>New Offer</h3>
-      <div class="form-grid">
-        <div><label>Client</label>${clientPickerHTML('nf-client', clients, '', null, 'onchange="prefillOfferContactFromClient()"')}</div>
-        <div><label>Linked Enquiry / RFQ (optional)</label><select id="nf-lead">
-          <option value="">-- None --</option>
-          ${leads.map(l => `<option value="${l.id}">${esc(l.client_name)} - ${esc(l.product_interest || l.enquiry_details || ('Lead #' + l.id))}</option>`).join('')}
-        </select></div>
-        <div><label>Contact Person</label><input id="nf-contact"></div>
-        <div><label>Contact Phone</label><input id="nf-phone"></div>
-        <div><label>Contact Email</label><input id="nf-email"></div>
-        <div><label>Subject / Machine</label><input id="nf-subject" placeholder="e.g. Electronic Weighing and Bagging System"></div>
-      </div>
-      ${clients.length === 0 ? '<div class="msg err">Add a client first (Sales &amp; Marketing &rarr; Clients).</div>' : ''}
-      <div class="hig-savebar"><button type="button" class="btn" onclick="createOffer()">Create Offer (opens builder with prefilled sheets)</button></div>
-    </div>
+    <button type="button" class="btn small" onclick="openNewOfferModal()">New Offer</button>
     <button type="button" class="btn small outline" onclick="reportOffers()">Generate Report (CSV)</button>
     ${collapsiblePanel('offers-list', `<span id="of-count">All Offers (${offers.length})</span>`, `
       ${renderListSearch('offers', offers, ['offer_no', 'client_name', 'group_name', 'subject', 'status', 'lead_enquiry_details'], (rows) => {
@@ -2177,12 +2163,6 @@ PAGES.offers = async (el) => {
     </div>
     <div class="panel" id="offer-builder-panel" style="display:none;"></div>
   `;
-  // Pre-fill Contact Person/Phone/Email from whichever client the browser's
-  // own <select> defaults to selecting (its first option) - without this
-  // the form opens showing a client already "picked" but blank contact
-  // fields, the exact gap reported (switching the dropdown is the same
-  // code path, see prefillOfferContactFromClient() below).
-  if (clients.length) prefillOfferContactFromClient();
 };
 // Client picked/switched on New Offer (2026-10-14) - always overwrites
 // Contact Person/Phone/Email from that client's own saved record, per the
@@ -2306,13 +2286,102 @@ window.reportOffers = async () => {
   const offers = await api('/offers');
   downloadCSV('offers_report.csv', offers, ['id', 'offer_no', 'client_name', 'subject', 'offer_date', 'status', 'sales_order_id']);
 };
-window.createOffer = async () => {
+// New Offer: its own full-screen overlay, not openAppModal(), so another popup opened while it is
+// minimized cannot replace the draft. Only X (or a successful Save) closes it.
+const NEW_OFFER_FIELDS = ['nf-client', 'nf-lead', 'nf-contact', 'nf-phone', 'nf-email', 'nf-subject'];
+const newOfferDirty = () => !!document.getElementById('new-offer-overlay') && NEW_OFFER_FIELDS.some(id => val(id).trim());
+function newOfferLeadOptions(leads) {
+  return '<option value="">-- None --</option>' +
+    leads.map(l => `<option value="${l.id}">${esc(l.client_name)} - ${esc(l.product_interest || l.enquiry_details || ('Lead #' + l.id))}</option>`).join('');
+}
+function showNewOffer(show) {
+  document.getElementById('new-offer-overlay').hidden = !show;
+  document.getElementById('new-offer-dock').hidden = show;
+  document.getElementById('app').inert = show; // keeps keyboard focus inside the overlay
+}
+window.openNewOfferModal = () => {
+  if (document.getElementById('new-offer-overlay')) return restoreNewOffer();
+  const clients = window.__OFFERS_CLIENTS || [];
+  const overlay = document.createElement('div');
+  overlay.id = 'new-offer-overlay';
+  overlay.className = 'hig-mod-scope mod-sales';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', 'new-offer-title');
+  overlay.innerHTML = `
+    <div class="no-bar no-head"><h3 id="new-offer-title">New Offer</h3>
+      <button type="button" class="btn small outline" id="no-min" onclick="minimizeNewOffer()">Minimize</button>
+      <button type="button" class="btn small outline" id="no-close" aria-label="Close" onclick="closeNewOffer()">&times;</button>
+    </div>
+    <div class="no-body"><div class="no-col">
+      <div class="form-grid">
+        <div><label>Client</label>${clientPickerHTML('nf-client', clients, '', null, 'onchange="prefillOfferContactFromClient()"')}</div>
+        <div><label>Linked Enquiry / RFQ (optional)</label><select id="nf-lead">${newOfferLeadOptions(window.__OFFERS_LEADS || [])}</select></div>
+        <div><label>Contact Person</label><input id="nf-contact"></div>
+        <div><label>Contact Phone</label><input id="nf-phone"></div>
+        <div><label>Contact Email</label><input id="nf-email"></div>
+        <div><label>Subject / Machine</label><input id="nf-subject" placeholder="e.g. Electronic Weighing and Bagging System"></div>
+      </div>
+      <div id="no-noclients" class="msg err" ${clients.length ? 'hidden' : ''}>Add a client first (Sales &amp; Marketing &rarr; Clients).</div>
+      <div id="no-err" class="msg err" role="alert" hidden></div>
+    </div></div>
+    <div class="no-bar no-foot"><div class="no-col"><button type="button" class="btn" id="no-save" onclick="createOffer()">Save</button></div></div>`;
+  const dock = document.createElement('div');
+  dock.id = 'new-offer-dock';
+  dock.innerHTML = `<span>Draft: New Offer</span>
+    <button type="button" class="btn small" onclick="restoreNewOffer()">Restore</button>
+    <button type="button" class="btn small outline" aria-label="Discard draft" onclick="closeNewOffer()">&times;</button>`;
+  document.body.append(overlay, dock);
+  showNewOffer(true);
+  document.getElementById('nf-client-search').focus();
+};
+window.minimizeNewOffer = () => showNewOffer(false);
+// Reloads both lists so a client / enquiry added while minimized is pickable; selections are kept.
+window.restoreNewOffer = async () => {
+  showNewOffer(true);
   try {
-    const r = await api('/offers', { method: 'POST', body: JSON.stringify({
+    const [clients, leads] = await Promise.all([api('/masters/clients'), api('/sales/leads')]);
+    const leadSel = document.getElementById('nf-lead');
+    if (!leadSel) return; // closed or logged out while loading
+    window.__OFFERS_CLIENTS = clients;
+    window.__OFFERS_LEADS = leads;
+    SEARCH_PICKER_STATE['nf-client'].records = clients;
+    resetSearchPicker('nf-client');
+    const lead = leadSel.value;
+    leadSel.innerHTML = newOfferLeadOptions(leads);
+    leadSel.value = leads.some(l => String(l.id) === lead) ? lead : '';
+    document.getElementById('no-noclients').hidden = !!clients.length;
+  } catch (e) { /* the lists already in the draft stay usable */ }
+};
+window.discardNewOfferDraft = () => {
+  const overlay = document.getElementById('new-offer-overlay');
+  if (!overlay) return;
+  overlay.remove();
+  document.getElementById('new-offer-dock').remove();
+  document.getElementById('app').inert = false;
+};
+window.closeNewOffer = () => {
+  if (newOfferDirty() && !confirm('Discard this New Offer draft? What you have entered will be lost.')) return;
+  discardNewOfferDraft();
+};
+window.addEventListener('beforeunload', (e) => { if (newOfferDirty()) { e.preventDefault(); e.returnValue = ''; } });
+window.createOffer = async () => {
+  const errEl = document.getElementById('no-err');
+  const fail = (msg) => { errEl.textContent = msg; errEl.hidden = false; errEl.scrollIntoView({ block: 'nearest' }); };
+  errEl.hidden = true;
+  if (!val('nf-client')) return fail('Pick a client.');
+  const buttons = ['no-save', 'no-min', 'no-close'].map(id => document.getElementById(id));
+  const busy = (on) => buttons.forEach(b => { b.disabled = on; });
+  busy(true);
+  let r;
+  try {
+    r = await api('/offers', { method: 'POST', body: JSON.stringify({
       client_id: val('nf-client'), lead_id: val('nf-lead') || null, contact_person: val('nf-contact'), contact_phone: val('nf-phone'), contact_email: val('nf-email'), subject: val('nf-subject')
     })});
-    await openOfferBuilder(r.id);
-  } catch (e) { alert(e.message); }
+  } catch (e) { busy(false); return fail(e.message); }
+  discardNewOfferDraft();
+  await navigate('offers');
+  try { await openOfferBuilder(r.id); } catch (e) { alert(e.message); }
 };
 
 window.openOfferBuilder = async (id) => {
