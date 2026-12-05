@@ -2543,7 +2543,6 @@ async function loadOfferBuilder(id) {
       </div>
       <div id="offer-builder-msg"></div>
       <div class="no-body"><div class="no-col" id="offer-builder-panel"></div></div>`;
-    overlay.addEventListener('click', (e) => { const t = e.target.closest('.tab'); if (t) setTimeout(() => higRevealTab(t), 0); });
     mountOfferOverlay('offer-builder', overlay, `<span id="offer-builder-dock-label">Offer</span>
       <button type="button" class="btn small" onclick="restoreOfferBuilder()">Restore</button>
       <button type="button" class="btn small outline" aria-label="Close offer" onclick="closeOfferBuilder()">&times;</button>`);
