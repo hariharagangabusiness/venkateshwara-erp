@@ -143,6 +143,7 @@ window.retryConfirmOfferFromModal = async () => {
   errEl.style.display = 'none';
   try {
     const r = await api(`/offers/${CURRENT_OFFER_ID}/confirm`, { method: 'POST' });
+    discardOfferBuilder();
     // Previously closed the popup and navigated away immediately on
     // success - the only way to see the result was the alert() box, with
     // no explicit control over when the window actually closed. Now shows
@@ -2099,17 +2100,17 @@ function confirmOfferRevision(offer) {
 // After any content mutation that might have forked a new version, land the
 // builder on whichever offer id is now current and refresh what's on screen.
 async function afterOfferMutation(result, msg) {
-  const panel = document.getElementById('offer-builder-panel');
+  if (!document.getElementById('offer-builder-panel')) return; // closed or logged out while saving
   if (result && result.newVersion) {
-    await openOfferBuilder(result.offerId);
-    showMsg(panel, (msg || 'Saved') + ' as a new version.', true);
+    await loadOfferBuilder(result.offerId);
+    offerBuilderMsg((msg || 'Saved') + ' as a new version.');
   } else {
     if (result && result.offerId) CURRENT_OFFER_ID = result.offerId;
     const data = await api('/offers/' + CURRENT_OFFER_ID);
     CURRENT_OFFER = data.offer;
     refreshOfferTabLabels(data.offer);
-    renderOfferTab(data);
-    if (msg) showMsg(panel, msg, true);
+    await renderOfferTab(data);
+    if (msg) offerBuilderMsg(msg);
   }
 }
 // Tab labels show "(excluded)" for a section whose "Include in generated PDF"
@@ -2163,7 +2164,6 @@ PAGES.offers = async (el) => {
       </div>
       <div id="ocp-err" class="msg err" style="display:none;"></div>
     </div>
-    <div class="panel" id="offer-builder-panel" style="display:none;"></div>
   `;
 };
 // Client picked/switched on New Offer (2026-10-14) - always overwrites
@@ -2248,6 +2248,7 @@ window.deleteOfferTemplate = async (id) => {
   if (!confirm('Permanently delete this Standard Template? This cannot be undone.')) return;
   try {
     await api('/offers/' + id, { method: 'DELETE' });
+    if (id === CURRENT_OFFER_ID) discardOfferBuilder();
     navigate('offer-options');
   } catch (e) { alert(e.message); }
 };
@@ -2282,6 +2283,7 @@ window.deleteOfferRow = async (id) => {
   if (!confirm('Permanently delete this offer? This cannot be undone.')) return;
   try {
     await api('/offers/' + id, { method: 'DELETE' });
+    if (id === CURRENT_OFFER_ID) discardOfferBuilder();
     navigate('offers');
   } catch (e) { alert(e.message); }
 };
@@ -2298,20 +2300,47 @@ function newOfferLeadOptions(leads) {
   return '<option value="">-- None --</option>' +
     leads.map(l => `<option value="${l.id}">${esc(l.client_name)} - ${esc(l.product_interest || l.enquiry_details || ('Lead #' + l.id))}</option>`).join('');
 }
-function showNewOffer(show) {
-  document.getElementById('new-offer-overlay').hidden = !show;
-  document.getElementById('new-offer-dock').hidden = show;
-  document.getElementById('app').inert = show; // keeps keyboard focus inside the overlay
+// The New Offer draft and the Offer Builder can both be docked; only one is ever expanded.
+const OFFER_OVERLAYS = ['new-offer', 'offer-builder'];
+function showOfferOverlay(name, show) {
+  let expanded = false;
+  OFFER_OVERLAYS.forEach(n => {
+    const overlay = document.getElementById(n + '-overlay');
+    if (!overlay) return;
+    const on = n === name ? show : !show && !overlay.hidden;
+    overlay.hidden = !on;
+    document.getElementById(n + '-dock').hidden = on;
+    expanded = expanded || on;
+  });
+  document.getElementById('app').inert = expanded; // keeps keyboard focus inside the overlay
 }
+function mountOfferOverlay(name, overlay, dockHTML) {
+  overlay.id = name + '-overlay';
+  overlay.className = 'hig-mod-scope mod-sales';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', name + '-title');
+  const dock = document.createElement('div');
+  dock.id = name + '-dock';
+  dock.className = 'offer-dock';
+  dock.innerHTML = dockHTML;
+  let docks = document.getElementById('offer-docks');
+  if (!docks) { docks = document.createElement('div'); docks.id = 'offer-docks'; document.body.append(docks); }
+  docks.append(dock);
+  document.body.append(overlay);
+}
+function unmountOfferOverlay(name) {
+  const overlay = document.getElementById(name + '-overlay');
+  if (!overlay) return;
+  overlay.remove();
+  document.getElementById(name + '-dock').remove();
+  document.getElementById('app').inert = OFFER_OVERLAYS.some(n => { const o = document.getElementById(n + '-overlay'); return o && !o.hidden; });
+}
+const showNewOffer = (show) => showOfferOverlay('new-offer', show);
 window.openNewOfferModal = () => {
   if (document.getElementById('new-offer-overlay')) return restoreNewOffer();
   const clients = window.__OFFERS_CLIENTS || [];
   const overlay = document.createElement('div');
-  overlay.id = 'new-offer-overlay';
-  overlay.className = 'hig-mod-scope mod-sales';
-  overlay.setAttribute('role', 'dialog');
-  overlay.setAttribute('aria-modal', 'true');
-  overlay.setAttribute('aria-labelledby', 'new-offer-title');
   overlay.innerHTML = `
     <div class="no-bar no-head"><h3 id="new-offer-title">New Offer</h3>
       <button type="button" class="btn small outline" id="no-min" onclick="minimizeNewOffer()">Minimize</button>
@@ -2332,12 +2361,9 @@ window.openNewOfferModal = () => {
       <div id="no-err" class="msg err" role="alert" hidden></div>
     </div></div>
     <div class="no-bar no-foot"><div class="no-col"><button type="button" class="btn" id="no-save" onclick="createOffer()">Save</button></div></div>`;
-  const dock = document.createElement('div');
-  dock.id = 'new-offer-dock';
-  dock.innerHTML = `<span>Draft: New Offer</span>
+  mountOfferOverlay('new-offer', overlay, `<span>Draft: New Offer</span>
     <button type="button" class="btn small" onclick="restoreNewOffer()">Restore</button>
-    <button type="button" class="btn small outline" aria-label="Discard draft" onclick="closeNewOffer()">&times;</button>`;
-  document.body.append(overlay, dock);
+    <button type="button" class="btn small outline" aria-label="Discard draft" onclick="closeNewOffer()">&times;</button>`);
   showNewOffer(true);
   document.getElementById('nf-client-search').focus();
 };
@@ -2457,18 +2483,12 @@ window.saveNewClient = async () => {
   document.getElementById('no-noclients').hidden = true;
   prefillOfferContactFromClient();
 };
-window.discardNewOfferDraft = () => {
-  const overlay = document.getElementById('new-offer-overlay');
-  if (!overlay) return;
-  overlay.remove();
-  document.getElementById('new-offer-dock').remove();
-  document.getElementById('app').inert = false;
-};
+window.discardNewOfferDraft = () => unmountOfferOverlay('new-offer');
 window.closeNewOffer = () => {
   if (newOfferDirty() && !confirm('Discard this New Offer draft? What you have entered will be lost.')) return;
   discardNewOfferDraft();
 };
-window.addEventListener('beforeunload', (e) => { if (newOfferDirty()) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (newOfferDirty() || offerDirtyAreas().length) { e.preventDefault(); e.returnValue = ''; } });
 window.createOffer = async () => {
   const errEl = document.getElementById('no-err');
   const fail = (msg) => { errEl.textContent = msg; errEl.hidden = false; errEl.scrollIntoView({ block: 'nearest' }); };
@@ -2488,16 +2508,80 @@ window.createOffer = async () => {
   try { await openOfferBuilder(r.id); } catch (e) { alert(e.message); }
 };
 
-window.openOfferBuilder = async (id) => {
+// ---- Offer Builder: full-screen overlay with Minimize / Restore; only X closes it ----
+// Unsaved input is "what differs from the last render", tracked for three areas that save separately.
+const OFFER_AREA_LABELS = { header: 'the offer header', notes: 'Scope Notes', tab: 'this tab' };
+let OFFER_CLEAN = {};
+function offerAreaState(area) {
+  const panel = document.getElementById('offer-builder-panel');
+  const root = panel && panel.querySelector(area === 'header' ? ':scope > .form-grid' : '#offer-tab-content');
+  if (!root) return '';
+  let fields = [...root.querySelectorAll('input, select, textarea')];
+  if (area === 'notes') fields = fields.filter(f => f.id === 'it-scope-notes');
+  // library pickers only choose what a button then inserts, so a bare choice is not unsaved work
+  if (area === 'tab') fields = fields.filter(f => f.id !== 'it-scope-notes' && f.id !== 'eqref-select' && !f.id.endsWith('lib-pick') && !f.matches('[data-att-doctype]'));
+  return JSON.stringify(fields.map(f => f.type === 'checkbox' ? f.checked : f.type === 'file' ? f.files.length : f.value));
+}
+const markOfferClean = (...areas) => areas.forEach(a => { OFFER_CLEAN[a] = offerAreaState(a); });
+const offerDirtyAreas = () => Object.keys(OFFER_CLEAN).filter(a => offerAreaState(a) !== OFFER_CLEAN[a]);
+// Asks before a re-render drops typing the action does not save. The header is only re-rendered by a full reload (e.g. a new version).
+function offerKeepOk(saved = [], reloadsAll = !!CURRENT_OFFER && CURRENT_OFFER.status !== 'Draft') {
+  const lost = offerDirtyAreas().filter(a => !saved.includes(a) && (reloadsAll || a !== 'header'));
+  return !lost.length || confirm(`Unsaved changes in ${lost.map(a => OFFER_AREA_LABELS[a]).join(' and ')} will be lost. Continue?`);
+}
+function offerBuilderMsg(text) {
+  const host = document.getElementById('offer-builder-msg');
+  if (host) showMsg(host, text, true);
+}
+async function loadOfferBuilder(id) {
+  if (!document.getElementById('offer-builder-overlay')) {
+    const overlay = document.createElement('div');
+    overlay.innerHTML = `
+      <div class="no-bar no-head"><h3 id="offer-builder-title">Offer</h3>
+        <button type="button" class="btn small outline" onclick="minimizeOfferBuilder()">Minimize</button>
+        <button type="button" class="btn small outline" aria-label="Close" onclick="closeOfferBuilder()">&times;</button>
+      </div>
+      <div id="offer-builder-msg"></div>
+      <div class="no-body"><div class="no-col" id="offer-builder-panel"></div></div>`;
+    overlay.addEventListener('click', (e) => { const t = e.target.closest('.tab'); if (t) setTimeout(() => higRevealTab(t), 0); });
+    mountOfferOverlay('offer-builder', overlay, `<span id="offer-builder-dock-label">Offer</span>
+      <button type="button" class="btn small" onclick="restoreOfferBuilder()">Restore</button>
+      <button type="button" class="btn small outline" aria-label="Close offer" onclick="closeOfferBuilder()">&times;</button>`);
+  }
+  const panel = document.getElementById('offer-builder-panel');
+  if (id !== CURRENT_OFFER_ID || !panel.firstElementChild) {
+    panel.innerHTML = '<div class="empty">Loading...</div>';
+    document.getElementById('offer-builder-title').textContent = document.getElementById('offer-builder-dock-label').textContent = 'Offer';
+  }
   CURRENT_OFFER_ID = id;
   OFFER_FLAG_OVERRIDES = {};
-  const panel = document.getElementById('offer-builder-panel') || (() => {
-    const p = document.createElement('div'); p.className = 'panel'; p.id = 'offer-builder-panel';
-    document.getElementById('content').appendChild(p); return p;
-  })();
-  panel.style.display = 'block';
-  await renderOfferBuilder(panel);
-  panel.scrollIntoView({ behavior: 'smooth' });
+  OFFER_CLEAN = {};
+  try { await renderOfferBuilder(panel); }
+  catch (e) { if (panel.isConnected) panel.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+}
+// Every "open this offer" action comes through here: list Open, version View, New Offer save, copy, templates.
+window.openOfferBuilder = async (id) => {
+  if (document.getElementById('offer-builder-overlay')) {
+    const dirty = offerDirtyAreas().length;
+    if (id === CURRENT_OFFER_ID && dirty) return restoreOfferBuilder(); // as it was left
+    if (dirty && !confirm('The open offer has unsaved changes. Discard them and open the other offer?')) return;
+    OFFER_CLEAN = {};
+  }
+  const loading = loadOfferBuilder(id);
+  restoreOfferBuilder();
+  await loading;
+};
+window.minimizeOfferBuilder = () => showOfferOverlay('offer-builder', false);
+window.restoreOfferBuilder = () => showOfferOverlay('offer-builder', true);
+window.discardOfferBuilder = () => {
+  unmountOfferOverlay('offer-builder');
+  OFFER_CLEAN = {};
+  CURRENT_OFFER_ID = null;
+};
+window.closeOfferBuilder = () => {
+  if (offerDirtyAreas().length && !confirm('Close this offer? Unsaved changes will be lost.')) return;
+  discardOfferBuilder();
+  if (CURRENT_PAGE === 'offers' || CURRENT_PAGE === 'offer-options') navigate(CURRENT_PAGE);
 };
 
 function offerFieldSelect(id, options, current) {
@@ -2538,8 +2622,10 @@ async function renderOfferBuilder(panel) {
     ['attachments', 'Attachments (GA Drawing / CAD)'],
     ['annexure', 'Annexure' + (data.annexures && data.annexures.length ? ` (${data.annexures.length})` : '')],
   ];
+  if (!panel.isConnected) return; // closed or logged out while loading
+  document.getElementById('offer-builder-title').innerHTML = `${o.is_template ? 'Standard Template' : 'Offer Builder'} &mdash; ${esc(o.offer_no)} v${o.version} <span class="badge ${esc(o.status)}">${esc(o.status)}</span>${o.locked ? ' <span class="badge red">Locked</span>' : ''}${o.is_template ? ' <span class="badge">TEMPLATE</span>' : ''}`;
+  document.getElementById('offer-builder-dock-label').textContent = `${o.is_template ? 'Template' : 'Offer'} ${o.offer_no} v${o.version} (${o.status})`;
   panel.innerHTML = `
-    <h3>${o.is_template ? 'Standard Template' : 'Offer Builder'} &mdash; ${esc(o.offer_no)} v${o.version} <span class="badge ${esc(o.status)}">${esc(o.status)}</span>${o.locked ? ' <span class="badge red">Locked</span>' : ''}${o.is_template ? ' <span class="badge">TEMPLATE</span>' : ''}</h3>
     ${driveLinkHTML(data.client && data.client.workdrive_folder_url)}
     ${o.is_template ? `<p class="muted" style="margin-top:-6px;">A Standard Template - not tied to any customer and never sent/confirmed. Build out its scope, specs, terms and pictures here; Sales uses "Create Offer from Template" on the Offer Field Options page to start a real customer offer from it.</p>` : ''}
     ${o.locked ? `<div class="msg err" style="margin-bottom:10px;">
@@ -2581,7 +2667,8 @@ async function renderOfferBuilder(panel) {
       ${!o.is_template && ME.role === 'Admin' ? `<button type="button" class="btn outline" onclick="saveOfferAsTemplate()">Save as Template</button>` : ''}
     </div>
   `;
-  renderOfferTab(data);
+  markOfferClean('header');
+  await renderOfferTab(data);
 }
 // The three "Include in generated PDF" checkboxes each live inside their own
 // offer-builder tab now, so at most one is mounted in the DOM at a time -
@@ -2599,6 +2686,7 @@ function offerShowFlag(id, currentValue) {
 window.saveOfferHeader = async () => {
   try {
     const data = await api('/offers/' + CURRENT_OFFER_ID);
+    if (!offerKeepOk(['header'])) return;
     const reason = confirmOfferRevision(data.offer);
     if (reason === null) return;
     // Contact fields don't exist in the builder for a Standard Template
@@ -2618,6 +2706,7 @@ window.saveOfferHeader = async () => {
       offer_format: val('ob-format'),
       customer_reference: document.getElementById('ob-ref') ? val('ob-ref') : undefined,
     })});
+    markOfferClean('header');
     await afterOfferMutation({ newVersion: r.newVersion, offerId: r.id }, 'Header saved');
   } catch (e) { alert(e.message); }
 };
@@ -2656,10 +2745,12 @@ window.downloadOfferAnnexurePreview = async () => {
   } catch (e) { alert(e.message); }
 };
 window.confirmOffer = async () => {
+  if (!offerKeepOk([], true)) return;
   if (!confirm('Confirm this offer as a won order? This creates a Sales Order and queues the project for execution across all departments.')) return;
   try {
     const r = await api(`/offers/${CURRENT_OFFER_ID}/confirm`, { method: 'POST' });
     alert(`Sales Order ${r.orderNo} created. Project ${r.projCode} queued for execution across all departments.`);
+    discardOfferBuilder();
     navigate('projects');
   } catch (e) {
     // Missing billing details (routes/offers.js) - open the fix-it-here
@@ -2670,29 +2761,32 @@ window.confirmOffer = async () => {
   }
 };
 window.markOfferSent = async () => {
+  if (!offerKeepOk([], true)) return;
   if (!confirm('Mark this offer as Sent to the customer? This also updates the Offer Date to today.')) return;
   try {
     await api(`/offers/${CURRENT_OFFER_ID}/mark-sent`, { method: 'POST' });
-    await openOfferBuilder(CURRENT_OFFER_ID);
+    await loadOfferBuilder(CURRENT_OFFER_ID);
   } catch (e) { alert(e.message); }
 };
 window.unlockOffer = async () => {
+  if (!offerKeepOk([], true)) return;
   const reason = prompt('Reason for unlocking this offer (kept in the audit trail):');
   if (reason === null) return;
   if (!reason.trim()) { alert('Enter a reason.'); return; }
   try {
     await api(`/offers/${CURRENT_OFFER_ID}/unlock`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) });
-    await openOfferBuilder(CURRENT_OFFER_ID);
+    await loadOfferBuilder(CURRENT_OFFER_ID);
   } catch (e) { alert(e.message); }
 };
 
-window.switchOfferTab = async (tab) => {
+window.switchOfferTab = async (tab, discarding = []) => {
+  if (!offerKeepOk(discarding, false)) return;
   CURRENT_OFFER_TAB = tab;
   const data = await api('/offers/' + CURRENT_OFFER_ID);
   CURRENT_OFFER = data.offer;
   const tabsBar = document.querySelector('#offer-builder-panel .tabs');
   if (tabsBar) tabsBar.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tabId === tab));
-  renderOfferTab(data);
+  await renderOfferTab(data);
 };
 // Picking a new Offer Format should change what the Scope tab shows (Unit/
 // Discount fields, Spares-vs-Standard table) immediately, not only after a
@@ -2700,6 +2794,7 @@ window.switchOfferTab = async (tab) => {
 // own data (items etc. haven't changed) and re-renders the active tab.
 window.offerFormatChanged = async () => {
   if (!CURRENT_OFFER_ID) return;
+  if (!offerKeepOk([], false)) { const f = document.getElementById('ob-format'); f.value = f.value === 'Spares' ? 'Standard' : 'Spares'; return; }
   // Choosing Spares un-selects the full-offer sections (tech specs, bought-out
   // makes, inclusions/exclusions) - held as pending overrides, still freely
   // re-tickable on their own tabs before Save Header.
@@ -2707,10 +2802,15 @@ window.offerFormatChanged = async () => {
     Object.keys(OFFER_FLAG_FIELDS).forEach(id => { OFFER_FLAG_OVERRIDES[id] = 0; });
   }
   const data = await api('/offers/' + CURRENT_OFFER_ID);
-  renderOfferTab(data);
+  await renderOfferTab(data);
 };
 
-function renderOfferTab(data) {
+// Draws the active tab, then records it as the clean state.
+async function renderOfferTab(data) {
+  await drawOfferTab(data);
+  markOfferClean('tab', 'notes');
+}
+function drawOfferTab(data) {
   const el = document.getElementById('offer-tab-content');
   // The Scope tab's layout depends on offer_format - always read it live off
   // the Offer Format dropdown rather than data.offer's last-saved value, so
@@ -2847,6 +2947,7 @@ window.removeOfferAnnexureRow = (i) => { OFFER_ANNEXURE_ROWS.splice(i, 1); rende
 window.clearOfferAnnexure = () => { if (OFFER_ANNEXURE_ROWS.length && !confirm('Clear all annexure rows? (Not saved until you press Save Annexure.)')) return; OFFER_ANNEXURE_ROWS = []; renderOfferAnnexureRows(); };
 window.saveOfferAnnexure = async () => {
   try {
+    if (!offerKeepOk(['tab'])) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/annexures`, { method: 'PUT', body: JSON.stringify({ rows: OFFER_ANNEXURE_ROWS, revision_reason: reason || null }) });
@@ -2885,7 +2986,7 @@ window.saveOfferCommercialTerms = async () => {
     })});
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; return; }
   const data = await api('/offers/' + CURRENT_OFFER_ID);
-  renderOfferCommercialTab(document.getElementById('offer-tab-content'), data.offer);
+  await renderOfferTab(data);
 };
 
 // Plain Unit dropdown over the Admin-managed 'unit' Offer Field Options; keeps a
@@ -3018,6 +3119,7 @@ async function renderEquipmentReferenceTab(el, data) {
 }
 window.saveOfferScopeNotes = async () => {
   try {
+    if (!offerKeepOk(['notes'])) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/scope-notes`, { method: 'PUT', body: JSON.stringify({ scope_notes: val('it-scope-notes'), revision_reason: reason || null }) });
@@ -3028,6 +3130,7 @@ window.addEquipmentReference = async () => {
   const id = val('eqref-select');
   if (!id) return;
   try {
+    if (!offerKeepOk()) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/equipment-references`, { method: 'POST', body: JSON.stringify({ section_title_library_id: id, revision_reason: reason || null }) });
@@ -3036,6 +3139,7 @@ window.addEquipmentReference = async () => {
 };
 window.moveEquipmentReference = async (refId, direction) => {
   try {
+    if (!offerKeepOk()) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/equipment-references/${refId}/move`, { method: 'POST', body: JSON.stringify({ direction, revision_reason: reason || null }) });
@@ -3045,6 +3149,7 @@ window.moveEquipmentReference = async (refId, direction) => {
 window.deleteEquipmentReference = async (refId) => {
   if (!confirm('Remove this reference equipment entry?')) return;
   try {
+    if (!offerKeepOk()) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/equipment-references/${refId}`, { method: 'DELETE', body: JSON.stringify({ revision_reason: reason || null }) });
@@ -3087,6 +3192,7 @@ function setOfferMachineType(v) {
 }
 let EDITING_OFFER_ITEM_ID = null;
 window.editOfferItem = async (itemId) => {
+  if (offerDirtyAreas().includes('tab') && !confirm('Unsaved changes in the scope line form will be lost. Continue?')) return;
   const data = await api('/offers/' + CURRENT_OFFER_ID);
   const it = data.items.find(x => x.id === itemId);
   if (!it) return;
@@ -3121,14 +3227,16 @@ window.editOfferItem = async (itemId) => {
   document.getElementById('it-form-title').textContent = 'Edit Machinery / Scope Line';
   document.getElementById('it-submit-btn').textContent = 'Update Line';
   document.getElementById('it-cancel-btn').style.display = '';
+  markOfferClean('tab');
   document.getElementById('it-form-title').scrollIntoView({ behavior: 'smooth', block: 'center' });
 };
 window.cancelEditOfferItem = () => {
   EDITING_OFFER_ITEM_ID = null;
-  switchOfferTab('scope');
+  switchOfferTab('scope', ['tab']);
 };
 window.addOfferItem = async () => {
   try {
+    if (!offerKeepOk(['tab'])) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const fd = new FormData();
@@ -3158,6 +3266,7 @@ window.addOfferItem = async () => {
 };
 window.moveOfferItem = async (itemId, direction) => {
   try {
+    if (!offerKeepOk()) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/items/${itemId}/move`, { method: 'POST', body: JSON.stringify({ direction, revision_reason: reason || null }) });
@@ -3166,6 +3275,7 @@ window.moveOfferItem = async (itemId, direction) => {
 };
 window.deleteOfferItem = async (itemId) => {
   try {
+    if (!offerKeepOk()) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const r = await api(`/offers/${CURRENT_OFFER_ID}/items/${itemId}`, { method: 'DELETE', body: JSON.stringify({ revision_reason: reason || null }) });
@@ -3240,6 +3350,7 @@ window.saveKvTab = async (endpoint, keyField, valField, flagField, flagCheckboxI
     [valField]: tr.querySelector('.kv-val').value
   })).filter(r => r[keyField]);
   try {
+    if (!offerKeepOk(['tab'])) return;
     const reason = confirmOfferRevision(CURRENT_OFFER);
     if (reason === null) return;
     const body = { rows, revision_reason: reason || null };
@@ -3302,6 +3413,7 @@ function renderTextTab(el, offer, disabled) {
 window.saveTextTab = async () => {
   try {
     const data = await api('/offers/' + CURRENT_OFFER_ID);
+    if (!offerKeepOk(['tab'])) return;
     const reason = confirmOfferRevision(data.offer);
     if (reason === null) return;
     const r = await api('/offers/' + CURRENT_OFFER_ID, { method: 'PUT', body: JSON.stringify({
