@@ -1481,16 +1481,28 @@ router.delete('/:id', requireRole('Admin'), (req, res) => {
   if (childCount > 0) {
     return res.status(400).json({ error: 'This offer has a later revision built on it and cannot be deleted directly - delete the newest version first, then work backwards.' });
   }
+  // An Admin unlock lifts the lock, not the conversion: the Sales Order still came from this offer.
+  const order = db.prepare(`
+    SELECT order_no FROM sales_orders WHERE id = ?
+    UNION SELECT so.order_no FROM sales_orders so JOIN sales_order_items soi ON soi.sales_order_id = so.id
+      JOIN offer_items oi ON oi.id = soi.source_offer_item_id WHERE oi.offer_id = ?
+  `).get(existing.sales_order_id, existing.id);
+  if (order) {
+    return res.status(400).json({ error: `This offer was converted to Sales Order ${order.order_no} and cannot be deleted while that order exists.` });
+  }
   const tx = db.transaction(() => {
     // A pending/reviewed Section Title suggestion (see maybeSuggestNewSectionTitle
     // above) references the offer/item it came from - the suggestion itself is
     // just a review-queue record, not something worth blocking an offer delete
     // over, so it goes with the offer rather than orphaning the FK.
-    db.prepare('DELETE FROM section_title_suggestions WHERE offer_id = ?').run(existing.id);
-    db.prepare('DELETE FROM offer_items WHERE offer_id = ?').run(existing.id);
-    db.prepare('DELETE FROM offer_tech_specs WHERE offer_id = ?').run(existing.id);
-    db.prepare('DELETE FROM offer_bought_out_items WHERE offer_id = ?').run(existing.id);
-    db.prepare('DELETE FROM offer_terms WHERE offer_id = ?').run(existing.id);
+    db.prepare('DELETE FROM section_title_suggestions WHERE offer_id = ? OR offer_item_id IN (SELECT id FROM offer_items WHERE offer_id = ?)').run(existing.id, existing.id);
+    // every table with a foreign key to offers.id belongs in this list
+    ['offer_items', 'offer_tech_specs', 'offer_bought_out_items', 'offer_terms', 'offer_annexures', 'offer_equipment_references']
+      .forEach(t => db.prepare(`DELETE FROM ${t} WHERE offer_id = ?`).run(existing.id));
+    // no foreign keys on these, and an offer id can be reused: nothing may carry over to a later offer (uploaded files stay)
+    db.prepare("DELETE FROM attachments WHERE entity_type = 'offer' AND entity_id = ?").run(existing.id);
+    db.prepare("DELETE FROM workdrive_sync_queue WHERE job_type = 'offer' AND entity_id = ? AND status = 'Pending'").run(existing.id);
+    db.prepare("DELETE FROM workdrive_synced_files WHERE job_type = 'offer' AND entity_id = ?").run(existing.id);
     db.prepare('DELETE FROM offers WHERE id = ?').run(existing.id);
   });
   tx();
