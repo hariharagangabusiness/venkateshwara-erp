@@ -2003,6 +2003,31 @@ const MIGRATIONS = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ux_workdrive_queue_pending ON workdrive_sync_queue(job_type, entity_id) WHERE status = 'Pending'`,
   `CREATE INDEX IF NOT EXISTS ix_workdrive_queue_due ON workdrive_sync_queue(status, next_attempt_at)`,
+  // what each customer document looked like when last uploaded; dirty = edited since
+  `CREATE TABLE IF NOT EXISTS workdrive_synced_files (
+    job_type TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    content_hash TEXT,
+    file_name TEXT,
+    parent_id TEXT,
+    remote_file_id TEXT,
+    synced_at TEXT,
+    dirty INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (job_type, entity_id)
+  )`,
+  // uploads made before this table existed count as synced (no hash: the next change uploads)
+  `INSERT OR IGNORE INTO workdrive_synced_files (job_type, entity_id, file_name, remote_file_id, synced_at)
+    SELECT job_type, entity_id, file_name, remote_file_id, done_at FROM workdrive_sync_queue
+    WHERE id IN (SELECT MAX(id) FROM workdrive_sync_queue WHERE status = 'Done' AND job_type <> 'folder_rename' GROUP BY job_type, entity_id)`,
+  // uploaded attachments already copied off-site, per destination folder
+  `CREATE TABLE IF NOT EXISTS backup_uploaded_files (
+    folder_id TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime_ms INTEGER NOT NULL,
+    uploaded_at TEXT,
+    PRIMARY KEY (folder_id, rel_path)
+  )`,
 ];
 for (const stmt of MIGRATIONS) {
   try { raw.exec(stmt); } catch (e) {
@@ -2755,6 +2780,7 @@ function wrapStatement(stmt) {
 }
 
 const db = {
+  raw, // for node:sqlite's online backup
   raw,
   prepare(sql) {
     return wrapStatement(raw.prepare(sql));

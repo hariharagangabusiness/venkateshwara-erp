@@ -3,8 +3,7 @@ const { authRequired, requireRole } = require('../middleware/auth');
 const { getWorkdriveSettings, setWorkdriveSettings } = require('../lib/settings');
 const drive = require('../lib/workdrive');
 const sync = require('../lib/workdriveSync');
-const { backupSource } = require('../lib/zohoWorkdrive');
-const { listBackupRuns } = require('../lib/backup');
+const { offsiteStatus } = require('../lib/backup');
 const { esc } = require('../lib/pdfHtml');
 const router = express.Router();
 const MASK = '••••••••';
@@ -26,7 +25,7 @@ const view = () => {
   const c = getWorkdriveSettings();
   return {
     dc: c.dc, client_id: c.client_id, client_secret: c.client_secret ? MASK : '', root_folder_id: c.root_folder_id, backup_folder_id: c.backup_folder_id, enabled: !!c.enabled,
-    backup: { source: backupSource(), latest: listBackupRuns(1)[0] || null },
+    backup: offsiteStatus(),
     connected: !!c.refresh_token, connected_at: c.connected_at || null, data_centers: Object.keys(drive.DATA_CENTERS), callback_path: drive.CALLBACK_PATH,
   };
 };
@@ -65,7 +64,7 @@ router.post('/test', async (req, res) => {
 router.post('/backfill', (req, res) => {
   const dryRun = !!(req.body && req.body.dry_run);
   if (!dryRun && !drive.isActive()) return res.status(400).json({ error: 'Connect and switch sync on before backfilling.' });
-  res.json(sync.backfill(dryRun));
+  res.json(sync.backfill(dryRun, { force: !!(req.body && req.body.force) }));
 });
 router.post('/retry-failed', (req, res) => res.json({ retried: sync.retryFailed() }));
 
