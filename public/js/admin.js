@@ -1357,8 +1357,9 @@ function workdriveSettingsHTML(w) {
     </div>
     <label><input type="checkbox" id="wdz-enabled" ${w.enabled ? 'checked' : ''}> Enabled (sync documents)</label>
     <p>${w.connected ? '<span class="badge active">Connected</span>' : '<span class="badge">Not connected</span>'}</p>
+    <p class="muted">Files over 250 MB need an extra Zoho permission: if you connected before 5 December 2026, click Connect / Authorize once more.</p>
     <h4>Database backups</h4>
-    <p class="muted">Each daily backup is also uploaded to this folder once WorkDrive is connected, even while document sync is off. Leave blank to turn this off. A backup holds the whole database, so keep the folder's member list tight.${w.backup.source === '.env' ? ' <b>The ZOHO_WORKDRIVE_* keys are set in .env, so they are used instead of this connection and folder.</b>' : ''}</p>
+    <p class="muted">Each daily database backup is uploaded to this folder once WorkDrive is connected, even while document sync is off, and new or changed attachments are copied into its <code>attachments</code> folder. The last 14 days and the first backup of each month for 12 months are kept; older ones go to Zoho Trash. Leave blank to turn this off. The database holds salaries and passwords, so keep the folder's member list tight.${w.backup.source === '.env' ? ' <b>The ZOHO_WORKDRIVE_* keys are set in .env, so they are used instead of this connection and folder.</b>' : ''}</p>
     <div style="max-width:420px;"><label>Backup Folder ID</label><input id="wdz-backup" value="${esc(w.backup_folder_id)}" autocomplete="off" style="width:100%;"></div>
     <p id="wdz-backup-status">${workdriveBackupStatus(w.backup)}</p>
     <p><button type="button" class="btn outline" id="wdz-backup-run" onclick="runWorkdriveBackup()">Run Backup Upload Now</button></p>
@@ -1366,22 +1367,27 @@ function workdriveSettingsHTML(w) {
       <button type="button" class="btn" onclick="saveWorkdrive()">Save</button>
       <button type="button" class="btn outline" onclick="connectWorkdrive()">Connect / Authorize Zoho WorkDrive</button>
       <button type="button" class="btn outline" onclick="testWorkdrive()">Test Connection</button>
-      <button type="button" class="btn outline" onclick="backfillWorkdrive()">Backfill Existing Documents</button>
+      <button type="button" class="btn outline" onclick="backfillWorkdrive()">Backfill New / Changed Documents</button>
+      <button type="button" class="btn outline" onclick="backfillWorkdrive(true)">Force Re-upload All</button>
     </div>
     <div id="wdz-msg" class="msg" style="display:none;"></div>
-    <p class="muted">Queue: ${['Pending', 'Running', 'Done', 'Failed', 'Skipped'].map(s => `${s} ${q.counts[s] || 0}`).join(' &middot; ')}</p>
+    <p class="muted">Queue: ${['Pending', 'Running', 'Done', 'Failed', 'Skipped', 'Skipped (unchanged)'].map(s => `${s} ${q.counts[s] || 0}`).join(' &middot; ')}</p>
     ${q.recent.length ? collapsibleSubsection('workdrive-problems', `Recent problems and skips (${q.recent.length})`, `
       ${tableHTML(['Document', 'Status', 'Reason', 'Updated'], q.recent, r => `<tr><td>${esc(r.file_name || r.job_type + ' #' + r.entity_id)}</td><td>${esc(r.status)}</td><td>${esc(r.last_error)}</td><td>${esc(r.updated_at)}</td></tr>`)}
       <button type="button" class="btn small outline" onclick="retryWorkdrive()">Retry Failed</button>`) : ''}`;
 }
 function workdriveBackupStatus(b) {
-  const using = b.source ? `Backups upload using <b>${esc(b.source)}</b>.` : 'Backups are not being uploaded: connect WorkDrive and set a Backup Folder ID.';
+  const using = b.source ? `Backups upload using <b>${esc(b.source)}</b>.` : 'Backups are not being uploaded.';
   const r = b.latest;
-  if (!r) return `${using}<br><span class="muted">No backup has run yet.</span>`;
-  const result = r.zoho_uploaded ? `<span class="badge active">Uploaded</span>${r.zoho_source ? ' using ' + esc(r.zoho_source) : ''}`
-    : r.status === 'Running' ? 'still running'
-    : `<span class="badge Rejected">Not uploaded</span> ${esc(r.zoho_error || r.error_message || '')}`;
-  return `${using}<br><span style="overflow-wrap:anywhere;">Latest backup (${esc(r.trigger_type)}, ${esc(r.started_at)}): ${result}</span>`;
+  const db = !r ? '<span class="muted">No backup has run yet.</span>'
+    : `Latest database backup (${esc(r.trigger_type)}, ${esc(r.started_at)}): ${r.zoho_uploaded ? `<span class="badge active">Uploaded</span>${r.zoho_source ? ' using ' + esc(r.zoho_source) : ''}`
+      : r.status === 'Running' ? 'still running' : '<span class="badge Rejected">Not uploaded</span>'}`;
+  const a = b.attachments;
+  const files = !a ? 'Attachments: not copied yet.'
+    : a.running ? `Attachments: copying, ${a.uploaded} sent, ${a.pending} to go.`
+      : `Attachments: last run ${esc(a.finished_at || a.started_at)} sent ${a.uploaded} of ${a.total} file(s), ${a.pending} waiting.`;
+  const warnings = b.warnings.map(w => `<span class="msg err" style="display:block;">${esc(w)}</span>`).join('');
+  return `<span style="display:block;overflow-wrap:anywhere;">${using}<br>${db}<br>${files}${warnings}</span>`;
 }
 window.runWorkdriveBackup = async () => {
   const btn = document.getElementById('wdz-backup-run');
@@ -1391,7 +1397,7 @@ window.runWorkdriveBackup = async () => {
     workdriveMsg('Running a backup and uploading it...', true);
     const r = await api('/backups/run', { method: 'POST' });
     await navigate('company-settings');
-    workdriveMsg(r.zohoUploaded ? `Backup uploaded to Zoho WorkDrive (using ${r.zohoSource}).` : `Backup saved on the server but NOT uploaded: ${r.zohoError}`, r.zohoUploaded);
+    workdriveMsg(r.zohoUploaded ? `Database backup uploaded to Zoho WorkDrive (using ${r.zohoSource}). Attachments are being copied in the background.` : `Backup saved on the server but NOT uploaded: ${r.zohoError}`, r.zohoUploaded);
   } catch (e) { btn.disabled = false; workdriveMsg(e.message); }
 };
 function workdriveMsg(text, ok) {
@@ -1417,12 +1423,13 @@ window.testWorkdrive = async () => {
   workdriveMsg('Testing...', true);
   try { const r = await api('/settings/workdrive/test', { method: 'POST' }); workdriveMsg(`Connected. Root folder "${r.name}" holds ${r.folders} folder(s).`, true); } catch (e) { workdriveMsg(e.message); }
 };
-window.backfillWorkdrive = async () => {
+window.backfillWorkdrive = async (force) => {
   try {
-    const dry = await api('/settings/workdrive/backfill', { method: 'POST', body: JSON.stringify({ dry_run: true }) });
-    if (!dry.total) return workdriveMsg('There are no existing documents to upload.', true);
-    if (!confirm(`Queue ${dry.total} existing document(s) for upload?\n\n${Object.entries(dry.counts).map(([k, n]) => `${k.replace(/_/g, ' ')}: ${n}`).join('\n')}`)) return;
-    const r = await api('/settings/workdrive/backfill', { method: 'POST', body: JSON.stringify({}) });
+    const run = (dry_run) => api('/settings/workdrive/backfill', { method: 'POST', body: JSON.stringify({ dry_run, force: !!force }) });
+    const dry = await run(true);
+    if (!dry.total) return workdriveMsg('Every document is already uploaded and unchanged.', true);
+    if (!confirm(`${force ? 'Upload ALL documents again, including unchanged ones?' : 'Queue new and changed documents for upload?'} (${dry.total})\n\n${Object.entries(dry.counts).map(([k, n]) => `${k.replace(/_/g, ' ')}: ${n}`).join('\n')}`)) return;
+    const r = await run(false);
     await navigate('company-settings'); workdriveMsg(`${r.total} document(s) queued.`, true);
   } catch (e) { workdriveMsg(e.message); }
 };
@@ -2585,7 +2592,7 @@ window.downloadFullTableExport = () => {
 };
 
 // ===================== Backups (Admin only) =====================
-// Daily automated backup (DB snapshot + uploaded files) plus a manual
+// Daily automated database backup plus a manual
 // "run now" - see lib/backup.js for what each run actually does. This page
 // is the audit log an Admin uses to check backup health and grab the
 // right file to migrate to a new server.
@@ -2598,9 +2605,11 @@ function fmtBytes(n) {
 PAGES['backups'] = async (el) => {
   el.innerHTML = `
     <div class="panel"><h3>Daily Backups</h3>
-      <p class="muted">Runs automatically once a day (DB snapshot via SQLite's own VACUUM INTO, safe against a live database, plus a copy of every uploaded file), bundled into one .tar.gz when possible. Kept for the retention window (default 14 days, <code>BACKUP_RETENTION_DAYS</code>), optionally emailed offsite if <code>BACKUP_EMAIL_TO</code> is set, and and optionally uploaded to Zoho WorkDrive (connect it under Company Settings &gt; Zoho WorkDrive, or set <code>ZOHO_WORKDRIVE_*</code> in .env).</p>
-      <p class="muted"><b>To migrate to a new server:</b> download a backup below, stop the app there, replace its <code>erp.db</code> with the backup's <code>erp.db</code> and its uploads folder with the backup's <code>uploads</code> folder, then start it again. Nothing proprietary - it's a plain SQLite file and a plain folder of files.</p>
+      <p class="muted">Once a day the database is saved as <code>erp-db-DATE.sqlite.gz</code> and uploaded to Zoho WorkDrive (Company Settings &gt; Zoho WorkDrive). New or changed attachments are copied straight to WorkDrive; no second copy is kept on this server. Kept: the last 14 days and the first backup of each month for 12 months. Backups are never emailed.</p>
+      <p class="muted"><b>To migrate to a new server:</b> download a database backup and all attachments, stop the app there, unzip the backup over <code>erp.db</code> (delete any <code>erp.db-wal</code> / <code>erp.db-shm</code>), unpack the attachments into its uploads folder, then start it again.</p>
+      <div id="backup-offsite"></div>
       <button class="btn" onclick="runBackupNow()">Run Backup Now</button>
+      <button class="btn outline" type="button" onclick="downloadAllAttachments()">Download all attachments</button>
       <div id="backup-run-result" style="margin-top:8px;"></div>
     </div>
     ${collapsiblePanel('backup-history', 'Backup History', '<div id="backup-history-body"></div>')}`;
@@ -2609,8 +2618,10 @@ PAGES['backups'] = async (el) => {
 async function renderBackupHistory() {
   const bodyEl = document.getElementById('backup-history-body');
   if (!bodyEl) return;
-  const runs = await api('/backups');
-  bodyEl.innerHTML = tableHTML(['Started', 'Finished', 'Status', 'Trigger', 'By', 'DB Size', 'Uploads Size', 'Total Size', 'Emailed', 'Zoho WorkDrive', ''], runs, r => `
+  const [runs, offsite] = await Promise.all([api('/backups'), api('/backups/offsite')]);
+  const offsiteEl = document.getElementById('backup-offsite');
+  if (offsiteEl) offsiteEl.innerHTML = `<p>${workdriveBackupStatus(offsite)}</p>`;
+  bodyEl.innerHTML = tableHTML(['Started', 'Finished', 'Status', 'Trigger', 'By', 'DB Size', 'Uploads Size', 'Backup Size', 'Zoho WorkDrive', ''], runs, r => `
     <tr>
       <td>${new Date(r.started_at).toLocaleString()}</td>
       <td>${r.finished_at ? new Date(r.finished_at).toLocaleString() : '-'}</td>
@@ -2620,32 +2631,32 @@ async function renderBackupHistory() {
       <td>${fmtBytes(r.db_size_bytes)}</td>
       <td>${fmtBytes(r.uploads_size_bytes)}</td>
       <td>${fmtBytes(r.total_size_bytes)}</td>
-      <td>${r.emailed ? '✓' : (r.email_error ? `<span class="muted" title="${esc(r.email_error)}">No</span>` : '-')}</td>
       <td>${r.zoho_uploaded ? '✓' : (r.zoho_error ? `<span class="muted" title="${esc(r.zoho_error)}">No</span>` : '-')}</td>
       <td>${actionButtonsCell(`
         ${r.status === 'Success' && r.is_archive ? `<button class="btn small outline" type="button" onclick="downloadBackup(${r.id})">Download</button>` : ''}
         <button class="btn small outline" type="button" onclick="deleteBackup(${r.id})">Delete</button>
       `)}</td>
     </tr>
-    ${r.status === 'Failed' && r.error_message ? `<tr><td></td><td colspan="10" style="padding-top:0;"><span class="muted" style="font-size:12px;">${esc(r.error_message)}</span></td></tr>` : ''}
-    ${r.skipped_files ? (() => { const skipped = JSON.parse(r.skipped_files); return `<tr><td></td><td colspan="10" style="padding-top:0;">
+    ${r.status === 'Failed' && r.error_message ? `<tr><td></td><td colspan="9" style="padding-top:0;"><span class="muted" style="font-size:12px;">${esc(r.error_message)}</span></td></tr>` : ''}
+    ${r.skipped_files ? (() => { const skipped = JSON.parse(r.skipped_files); return `<tr><td></td><td colspan="9" style="padding-top:0;">
       <span style="color:#b45309;font-size:12px;" title="${esc(skipped.map(s => s.path + ': ' + s.error).join('\n'))}">⚠ ${skipped.length} file(s) under uploads could not be read and are missing from this backup - hover for the list.</span>
     </td></tr>`; })() : ''}
   `);
 }
 window.runBackupNow = async () => {
   const resultEl = document.getElementById('backup-run-result');
-  resultEl.innerHTML = '<span class="muted">Running - this can take a moment for a large uploads folder...</span>';
+  resultEl.innerHTML = '<span class="muted">Running...</span>';
   try {
     const result = await api('/backups/run', { method: 'POST' });
-    const skippedNote = result.skippedFiles && result.skippedFiles.length
-      ? ` <span style="color:#b45309;">- ${result.skippedFiles.length} file(s) under uploads could not be read and were skipped (see Backup History below).</span>` : '';
-    resultEl.innerHTML = `<div class="msg ok">Backup complete: ${fmtBytes(result.totalSize)}${result.emailed ? ', emailed offsite' : ''}${result.zohoUploaded ? ', uploaded to Zoho WorkDrive' : ''}.${skippedNote}</div>`;
+    resultEl.innerHTML = `<div class="msg ok">Backup complete: ${fmtBytes(result.totalSize)}${result.zohoUploaded ? ', uploaded to Zoho WorkDrive' : ', NOT uploaded to Zoho WorkDrive'}${result.attachments ? '; attachments are being copied in the background' : ''}.</div>`;
     renderBackupHistory();
   } catch (e) { resultEl.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };
 window.downloadBackup = (id) => {
-  downloadTemplateFile(`/backups/${id}/download`, `erp-backup-${id}.tar.gz`);
+  downloadTemplateFile(`/backups/${id}/download`, `erp-backup-${id}.gz`);
+};
+window.downloadAllAttachments = async () => {
+  try { location.href = (await api('/backups/attachments/link', { method: 'POST' })).url; } catch (e) { alert(e.message); }
 };
 window.deleteBackup = async (id) => {
   if (!confirm('Delete this backup? This removes the file from disk and its log entry.')) return;

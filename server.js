@@ -173,14 +173,14 @@ function runReminderScanSafely() {
 setTimeout(runReminderScanSafely, 5000); // let the server finish booting first
 setInterval(runReminderScanSafely, 6 * 60 * 60 * 1000);
 
-// Daily backup (DB snapshot + uploads). Same plain-timer approach as the
+// Daily backup (database archive; new attachments go to Zoho WorkDrive). Same plain-timer approach as the
 // scan above - no cron dependency needed for a single-process app. Skips
 // the boot-time run if a scheduled backup already ran today, so frequent
 // restarts during active deploys don't produce several backups a day;
 // steady-state production still gets exactly one per day via the 24h
 // interval. Never lets a failure crash the process - runBackup itself
 // already logs failures to backup_runs for the Admin Backups page to show.
-const { runBackup, ranToday } = require('./lib/backup');
+const { runBackup, ranToday, startAttachmentSync } = require('./lib/backup');
 async function runDailyBackupSafely() {
   try {
     if (ranToday()) return;
@@ -193,6 +193,7 @@ async function runDailyBackupSafely() {
 }
 setTimeout(runDailyBackupSafely, 15000); // after the reminder scan's own boot delay
 setInterval(runDailyBackupSafely, 24 * 60 * 60 * 1000);
+setTimeout(startAttachmentSync, 60000); // resume an attachment copy a restart cut short
 
 // Inbound Service mailbox poll (email -> service_requests review queue).
 // poll_minutes is admin-configurable at runtime (Settings > Inbound Mail),
