@@ -2300,8 +2300,8 @@ function newOfferLeadOptions(leads) {
   return '<option value="">-- None --</option>' +
     leads.map(l => `<option value="${l.id}">${esc(l.client_name)} - ${esc(l.product_interest || l.enquiry_details || ('Lead #' + l.id))}</option>`).join('');
 }
-// The New Offer draft and the Offer Builder can both be docked; only one is ever expanded.
-const OFFER_OVERLAYS = ['new-offer', 'offer-builder'];
+// Full-screen overlays (Offers here, Purchase Requests in purchase.js) can all be docked; only one is ever expanded.
+const OFFER_OVERLAYS = ['new-offer', 'offer-builder', 'new-pr', 'pr-edit'];
 function showOfferOverlay(name, show) {
   let expanded = false;
   OFFER_OVERLAYS.forEach(n => {
@@ -2314,9 +2314,9 @@ function showOfferOverlay(name, show) {
   });
   document.getElementById('app').inert = expanded; // keeps keyboard focus inside the overlay
 }
-function mountOfferOverlay(name, overlay, dockHTML) {
+function mountOfferOverlay(name, overlay, dockHTML, mod = 'sales') {
   overlay.id = name + '-overlay';
-  overlay.className = 'hig-mod-scope mod-sales';
+  overlay.className = `full-overlay hig-mod-scope mod-${mod}`;
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-labelledby', name + '-title');
@@ -2325,7 +2325,11 @@ function mountOfferOverlay(name, overlay, dockHTML) {
   dock.className = 'offer-dock';
   dock.innerHTML = dockHTML;
   let docks = document.getElementById('offer-docks');
-  if (!docks) { docks = document.createElement('div'); docks.id = 'offer-docks'; document.body.append(docks); }
+  if (!docks) {
+    docks = document.createElement('div'); docks.id = 'offer-docks'; document.body.append(docks);
+    // scroll room under every page, as tall as the stack of docks actually is, so it never hides the last rows
+    new ResizeObserver(() => document.body.style.setProperty('--dock-room', docks.offsetHeight ? `${docks.offsetHeight + parseFloat(getComputedStyle(docks).bottom) + 24}px` : '0px')).observe(docks);
+  }
   docks.append(dock);
   document.body.append(overlay);
 }

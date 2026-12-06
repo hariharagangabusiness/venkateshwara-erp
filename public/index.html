@@ -326,38 +326,38 @@
   .app-modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:200;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:40px 16px;}
   .app-modal-box{background:#fff;border-radius:8px;width:min(560px,100%);padding:18px 20px;box-shadow:0 8px 30px rgba(0,0,0,.25);}
   .app-modal-box h3{margin:0 0 4px;}
-  /* New Offer + Offer Builder full-screen overlays and their minimized docks. Overlays sit below .app-modal-backdrop; docks sit below the mobile drawer. */
-  :is(#new-offer-overlay,#offer-builder-overlay){position:fixed;inset:0;z-index:150;background:#fff;display:flex;flex-direction:column;}
-  :is(#new-offer-overlay,#offer-builder-overlay)[hidden],.offer-dock[hidden],#new-offer-overlay [hidden]{display:none;}
-  :is(#new-offer-overlay,#offer-builder-overlay) .no-bar{display:flex;align-items:center;gap:8px;padding:10px 16px;border-color:var(--border);border-style:solid;border-width:0;}
-  :is(#new-offer-overlay,#offer-builder-overlay) .no-head{border-bottom-width:1px;}
-  :is(#new-offer-overlay,#offer-builder-overlay) .no-head h3{margin:0;flex:1;}
-  #new-offer-overlay .no-foot{border-top-width:1px;padding-bottom:calc(10px + env(safe-area-inset-bottom));}
-  :is(#new-offer-overlay,#offer-builder-overlay) .no-body{flex:1;overflow-y:auto;padding:20px 16px;}
-  :is(#new-offer-overlay,#offer-builder-overlay) .no-col{width:min(900px,100%);margin:0 auto;}
-  #new-offer-overlay .no-foot .no-col{display:flex;justify-content:flex-end;}
+  /* Full-screen overlays (New Offer, Offer Builder, New / Edit PR) and their minimized docks. Overlays sit below .app-modal-backdrop; docks sit below the mobile drawer. */
+  .full-overlay{position:fixed;inset:0;z-index:150;background:#fff;display:flex;flex-direction:column;}
+  .full-overlay[hidden],.offer-dock[hidden],.full-overlay [hidden]{display:none !important;}
+  .full-overlay .no-bar{display:flex;align-items:center;gap:8px;padding:10px 16px;border-color:var(--border);border-style:solid;border-width:0;}
+  .full-overlay .no-head{border-bottom-width:1px;}
+  .full-overlay .no-head h3{margin:0;flex:1;min-width:0;overflow-wrap:anywhere;}
+  .full-overlay .no-foot{border-top-width:1px;padding-bottom:calc(10px + env(safe-area-inset-bottom));}
+  .full-overlay .no-body{flex:1;overflow-y:auto;overflow-x:hidden;padding:20px 16px;}
+  .full-overlay .no-col{width:min(900px,100%);margin:0 auto;}
+  .full-overlay .no-foot .no-col{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;}
+  .full-overlay .btn:disabled{opacity:.45;cursor:not-allowed;}
   /* two columns: the auto grid made the client picker too narrow for long names */
   #new-offer-overlay .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));}
   #new-offer-overlay .no-client{display:flex;gap:8px;align-items:flex-start;}
   #new-offer-overlay .no-client > div{flex:1;min-width:0;}
   #new-offer-overlay .no-client .btn{flex:none;white-space:nowrap;}
   #new-offer-overlay #nc-panel{margin-top:16px;}
-  #new-offer-overlay .btn:disabled{opacity:.45;cursor:not-allowed;}
   #new-offer-overlay .no-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;}
-  #offer-builder-overlay .no-col{width:min(1200px,100%);}
-  #offer-builder-overlay .no-head h3{min-width:0;overflow-wrap:anywhere;}
+  :is(#offer-builder-overlay,#new-pr-overlay,#pr-edit-overlay) .no-col{width:min(1200px,100%);}
+  :is(#new-pr-overlay,#pr-edit-overlay) .form-grid{grid-template-columns:minmax(0,480px);}
+  #pr-edit-overlay #pre-project{width:100%;}
   #offer-builder-overlay .hig-savebar{bottom:-20px;}
   /* all tabs on screen: wrap instead of the module's sideways-scrolling strip */
   #offer-builder-overlay .tabs{flex-wrap:wrap;justify-content:flex-start;overflow:visible;}
-  #offer-builder-msg .msg{margin:8px 16px 0;}
+  #offer-builder-msg .msg,.pr-msg .msg{margin:8px 16px 0;}
   #offer-docks{position:fixed;right:16px;bottom:16px;z-index:30;display:flex;flex-direction:column;align-items:flex-end;gap:8px;}
   .offer-dock{display:flex;align-items:center;gap:8px;max-width:calc(100vw - 20px);background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 12px;box-shadow:0 8px 30px rgba(0,0,0,.25);font-size:13px;font-weight:600;}
   .offer-dock .btn{flex:none;}
-  /* scroll room so the dock never hides a page's last rows */
-  body:has(.offer-dock:not([hidden])) .content::after{content:'';display:block;height:130px;}
-  body:has(.offer-dock:not([hidden]) ~ .offer-dock:not([hidden])) .content::after{height:190px;}
+  /* scroll room so the docks never hide a page's last rows; --dock-room is measured in sales.js */
+  body:has(.offer-dock:not([hidden])) .content::after{content:'';display:block;height:var(--dock-room,130px);}
   /* on a phone, ride above a page's sticky Save bar */
-  @media (max-width:768px){#offer-docks{right:10px;bottom:calc(80px + env(safe-area-inset-bottom));}#new-offer-overlay .no-foot .btn{flex:1;}}
+  @media (max-width:768px){#offer-docks{right:10px;bottom:calc(80px + env(safe-area-inset-bottom));}.full-overlay .no-foot .btn{flex:1;}}
   .pf-stack{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
   .pf-box{border:1px solid var(--border);border-radius:6px;padding:10px 12px;}
   .pf-stack input,.pf-stack textarea{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;}

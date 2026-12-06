@@ -229,7 +229,7 @@ PAGES['purchase-requests'] = async (el) => {
     api('/settings/purchase-quote-threshold'),
     api('/purchase/rfq-inbox').catch(() => []),
     api('/offers/field-options/unit').catch(() => []),
-    fetchPanelOrder('purchase-requests', ['rfq-inbox', 'new-request', 'list', 'archive']),
+    fetchPanelOrder('purchase-requests', ['rfq-inbox', 'list', 'archive']),
   ]);
   const threshold = thresholdSetting.quote_threshold;
   // Archive split (mirrors the PO Archive): a PR is finished once it is Cancelled, or Approved/OrderPlaced with every ACTIVE
@@ -240,7 +240,6 @@ PAGES['purchase-requests'] = async (el) => {
   window.__PR_THRESHOLD = threshold;
   window.__PR_ITEMS = items; window.__PR_PROJECTS = projects;
   window.__RFQ_INBOX = rfqInbox; window.__UNIT_OPTS = unitOpts;
-  PR_LINES = [{ item_id: '', item_text: '', quantity: 1, estimated_value: 0 }];
   const prPanels = {
     'rfq-inbox': collapsiblePanel('rfq-inbox-panel', `Vendor Quote Responses (Email) (${rfqInbox.length})`, `
       <p class="muted">Parsed from the Purchase inbox - nothing here is a real quote yet. Review the details below and either confirm it into a real quote (editable first) or dismiss it.</p>
@@ -256,20 +255,6 @@ PAGES['purchase-requests'] = async (el) => {
           <div style="margin-top:8px;"><button class="btn small" onclick="openConfirmRfqResponse(${i.id})">Confirm as Quote</button> <button class="btn small outline" onclick="dismissRfqResponse(${i.id})">Dismiss</button></div>
           <div id="rfq-inbox-confirm-${i.id}"></div>
         </div>`).join('') : '<div class="empty">No pending vendor responses.</div>'}
-    `),
-    'new-request': collapsiblePanel('new-purchase-request', 'New Purchase Request', `
-      <div class="form-grid">
-        <div class="stock-input-group"><label>Project (optional)</label>${projectPickerHTML('pr-project', projects, '')}</div>
-      </div>
-      <div id="pr-lines"></div>
-      <button class="btn small outline" type="button" onclick="addPRLine()">+ Add Line Item</button>
-      <div id="pr-vendor-suggestions" class="panel" style="display:none;"></div>
-      <div class="hig-savebar"><button class="btn" onclick="addPR()">Save as Draft</button></div>
-      <div id="pr-err" class="msg err" style="display:none;"></div>
-      <p class="muted">Picking from the master is optional — type a new item name if it isn't there yet. It goes to Store & Inventory → Item Master as <b>Pending</b> for review, and becomes a permanent master item once Store approves it (usually while receiving the goods).<br>
-      Project is optional too — leave it as "General / Not Project-Specific" for stock replenishment, consumables, or any other purchase that isn't tied to a particular project.<br>
-      This saves the request as a <b>Draft</b> below, not submitted yet — review or edit it there, then click <b>Submit for Approval</b> when it's ready. It then goes to the Purchase HOD/Supervisor first; above the configured threshold it also needs Management sign-off (see Admin → Approval Matrix).<br>
-      Requests with a combined value of ₹${fmt(threshold)} or above will need at least 2 vendor quotes on file before they can be submitted for approval.</p>
     `),
     'list': collapsiblePanel('purchase-requests-list', `<span id="pr-count">Purchase Requests (${activeReqs.length})</span>`, `
       <p class="muted">A new request starts as a <b>Draft</b> — click Edit to review/change the items, project, quantities or values, then <b>Submit for Approval</b> when ready. A Pending request can still be edited up to the point it's approved.</p>
@@ -302,10 +287,10 @@ PAGES['purchase-requests'] = async (el) => {
       <div id="pr-archive-table-wrap">${renderPRRows(archivedReqs)}</div>
     `),
   };
-  const prLabels = { 'rfq-inbox': 'Vendor Quote Responses (Email)', 'new-request': 'New Purchase Request', 'list': 'Purchase Requests List', 'archive': 'Archive' };
-  el.innerHTML = reorderablePanelsHTML('purchase-requests', prPanels, prOrder, prLabels);
+  const prLabels = { 'rfq-inbox': 'Vendor Quote Responses (Email)', 'list': 'Purchase Requests List', 'archive': 'Archive' };
+  el.innerHTML = `<div style="margin-bottom:8px;"><button type="button" class="btn small" onclick="openNewPR()">+ New Purchase Request</button></div>`
+    + reorderablePanelsHTML('purchase-requests', prPanels, prOrder, prLabels);
   if (items.length === 0) el.querySelector('.panel').insertAdjacentHTML('afterbegin', `<div class="msg err">No items defined yet — add items via Store page first.</div>`);
-  renderPRLines();
   window.__PR_CACHE = reqs;
 };
 window.scanRfqMailNow = async () => {
@@ -392,7 +377,7 @@ window.updatePRStockBadge = (badgeId, itemId) => {
 };
 // Shared by both New PR (here) and Edit PR (renderEditPRLines below) - same
 // 6 columns in both forms.
-const PR_LINES_GRID_COLS = 'minmax(220px,1.6fr) minmax(140px,1.2fr) minmax(160px,1.3fr) 80px 100px 120px 44px';
+const PR_LINES_GRID_COLS = 'minmax(180px,1.6fr) minmax(110px,1.2fr) minmax(120px,1.3fr) 70px 96px 100px 44px';
 // Unit of Measurement per PR line: the Admin-managed 'unit' Offer Field Options when this user can read
 // them, else the PO presets. A line's own unit wins; picking a master item pre-fills that item's unit.
 function prUnitSelectHTML(arr, i, current, disabled) {
@@ -417,7 +402,7 @@ function renderPRLines() {
   const total = PR_LINES.reduce((s, l) => s + (Number(l.estimated_value) || 0), 0);
   el.innerHTML = gridLineTableHTML(PR_LINES_GRID_COLS, ['Item (pick from master)', 'Additional Details', 'Or type a new item', 'Qty', 'Unit', 'Est. Value (₹)', ''], PR_LINES, (l, i) => `
       <div><div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;">
-        <div style="flex:0 0 auto;">${itemPickerHTML(`pr-item-${i}`, window.__PR_ITEMS || [], l.item_id, prItemOptions,
+        <div style="flex:1 1 100%;min-width:0;">${itemPickerHTML(`pr-item-${i}`, window.__PR_ITEMS || [], l.item_id, prItemOptions,
           `onchange="PR_LINES[${i}].item_id=this.value?Number(this.value):'';prAutoFillUnit('PR_LINES',${i},this.value);updatePRStockBadge('pr-stock-${i}',this.value);showVendorsForPRLine(${i})"`)}</div>
         <button class="btn small outline" type="button" style="white-space:nowrap;" onclick="showItemPriceHistory(PR_LINES[${i}].item_id)">Price History</button>
         ${prStockBadgeHTML(`pr-stock-${i}`, window.__PR_ITEMS || [], l.item_id)}
@@ -534,24 +519,17 @@ window.cancelPR = async (id, isDraft) => {
 };
 // "Repeat" an already-approved/ordered PR (only shown once it's actually
 // Approved or OrderPlaced - reordering something never yet approved doesn't
-// make sense) by pre-filling the New Purchase Request form above with its
-// same lines and project. Nothing is submitted here - it's a starting point
-// the user reviews/adjusts like any other new request, reusing the existing
-// create flow rather than a separate clone endpoint.
+// make sense) by opening the New PR overlay pre-filled with its same lines and
+// project. Nothing is saved here - it's a starting point the user
+// reviews/adjusts like any other new request.
 window.repeatPR = async (id) => {
   const r = (window.__PR_CACHE || []).find(x => x.id === id);
   if (!r) return;
   try {
     const lines = await api('/purchase/requests/' + id + '/items').catch(() => []);
-    PR_LINES = lines.length
+    openNewPR(lines.length
       ? lines.map(l => ({ item_id: l.item_id || '', item_text: l.item_text || '', quantity: l.quantity, estimated_value: l.estimated_value || 0, details: l.details || '', unit: l.unit || l.item_unit || '' }))
-      : [{ item_id: r.item_id || '', item_text: '', quantity: r.quantity, estimated_value: r.estimated_value || 0, details: '' }];
-    renderPRLines();
-    const projectSel = document.getElementById('pr-project');
-    if (projectSel) projectSel.value = r.project_id || '';
-    const errEl = document.getElementById('pr-err');
-    if (errEl) errEl.style.display = 'none';
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+      : [{ item_id: r.item_id || '', item_text: '', quantity: r.quantity, estimated_value: r.estimated_value || 0, details: '' }], r.project_id);
   } catch (e) { alert(e.message); }
 };
 window.showVendorsForPRLine = async (i) => {
@@ -824,19 +802,6 @@ window.submitPRForApproval = async (prId) => {
     navigate('purchase-requests');
   } catch (e) { alert(e.message); }
 };
-window.addPR = async () => {
-  const errEl = document.getElementById('pr-err');
-  errEl.style.display = 'none';
-  try {
-    const lines = PR_LINES.filter(l => (l.item_id || (l.item_text||'').trim()) && Number(l.quantity) > 0)
-      .map(l => ({ item_id: l.item_id || null, item_text: l.item_text || null, quantity: Number(l.quantity), estimated_value: Number(l.estimated_value) || 0, details: l.details || null, unit: l.unit || null }));
-    if (!lines.length) throw new Error('Add at least one item line with a quantity.');
-    await api('/purchase/requests', { method: 'POST', body: JSON.stringify({
-      project_id: val('pr-project') || null, items: lines
-    })});
-    navigate('purchase-requests');
-  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
-};
 let EDIT_PR_LINES = [];
 // Once a PR has actually cleared approval (Approved/OrderPlaced), only an
 // approver can even open this form (see canEditPR()) - and even then, line
@@ -846,32 +811,249 @@ let EDIT_PR_LINES = [];
 // This flag drives the read-only rendering below and tells saveEditPR() to
 // leave `items` out of the request entirely rather than send a doomed call.
 let EDIT_PR_ITEMS_LOCKED = false;
-// Edit Purchase Request (2026-10-13: converted from a bottom-of-page
-// scroll-to panel to the generic popup - see openEditVendor's own comment
-// for why).
-window.openEditPR = async (id) => {
-  const r = (window.__PR_CACHE || []).find(x => x.id === id);
-  if (!r) return;
-  const projects = window.__PR_PROJECTS || [];
-  const lines = await api('/purchase/requests/' + id + '/items').catch(() => []);
+// ---- New PR + Edit PR: full-screen overlays with Minimize / Restore; only X closes them (shared plumbing in sales.js) ----
+// Unsaved input is "what the form fields differ from since the last render", plus a chosen file not yet uploaded.
+let NEW_PR_CLEAN = '';
+let PR_EDIT = null; // { id, row, key (server state last drawn), clean (form state last drawn) }
+function prFormState(name) {
+  const root = document.querySelector(`#${name}-overlay .pr-form`);
+  return root ? JSON.stringify([...root.querySelectorAll('input, select, textarea')].filter(f => !f.id.endsWith('-search')).map(f => f.value)) : '';
+}
+const newPrDirty = () => !!document.getElementById('new-pr-overlay') && prFormState('new-pr') !== NEW_PR_CLEAN;
+const prFilePending = () => [...document.querySelectorAll('#pr-edit-overlay input[type=file]')].some(f => f.files.length);
+const prEditFormDirty = () => !!PR_EDIT && !!PR_EDIT.key && prFormState('pr-edit') !== PR_EDIT.clean;
+const prEditDirty = () => prEditFormDirty() || prFilePending();
+const prStatusLabel = s => PR_STATUS_LABELS[s] || s;
+const prRefreshPage = () => { if (CURRENT_PAGE === 'purchase-requests') return navigate('purchase-requests'); };
+function mountPROverlay(name, title, minimize, restore, close) {
+  const overlay = document.createElement('div');
+  overlay.innerHTML = `
+    <div class="no-bar no-head"><h3 id="${name}-title">${esc(title)}</h3>
+      <button type="button" class="btn small outline" onclick="${minimize}()">Minimize</button>
+      <button type="button" class="btn small outline" aria-label="Close" onclick="${close}()">&times;</button>
+    </div>
+    <div class="no-body"><div class="no-col"><div class="pr-form"></div><div class="pr-extra"></div></div></div>
+    <div class="pr-msg" id="${name}-msg" role="alert"></div>
+    <div class="no-bar no-foot"><div class="no-col"></div></div>`;
+  mountOfferOverlay(name, overlay, `<span id="${name}-dock-label">${esc(title)}</span>
+    <button type="button" class="btn small" onclick="${restore}()">Restore</button>
+    <button type="button" class="btn small outline" aria-label="Close ${esc(title)}" onclick="${close}()">&times;</button>`, 'purchase');
+}
+function prMsg(name, text, ok) {
+  const box = document.getElementById(name + '-msg');
+  if (box) box.innerHTML = text ? `<div class="msg ${ok ? 'ok' : 'err'}">${esc(text)}</div>` : '';
+}
+function prBusy(name, on) {
+  document.querySelectorAll(`#${name}-overlay .no-bar .btn, #${name}-dock .btn`).forEach(b => { b.disabled = on; });
+}
+// Items / stock, projects and units may have changed while an overlay sat minimized; what was entered is kept.
+async function prRefreshLookups(name) {
+  const [items, projects, units] = await Promise.all([api('/masters/items'), api('/projects'), api('/offers/field-options/unit').catch(() => window.__UNIT_OPTS || [])]);
+  window.__PR_ITEMS = items; window.__PR_PROJECTS = projects; window.__UNIT_OPTS = units;
+  const form = document.querySelector(`#${name}-overlay .pr-form`);
+  if (!form || form.contains(document.activeElement)) return; // never redraw under someone's cursor
+  if (name === 'new-pr') {
+    SEARCH_PICKER_STATE['pr-project'].records = projects;
+    resetSearchPicker('pr-project');
+    renderPRLines();
+  } else {
+    const sel = document.getElementById('pre-project');
+    if (!sel) return;
+    const v = sel.value;
+    sel.innerHTML = projectOptions(v, projects);
+    sel.value = v;
+    renderEditPRLines();
+  }
+}
+
+window.openNewPR = (lines, projectId) => {
+  if (document.getElementById('new-pr-overlay')) {
+    if (!lines || (newPrDirty() && !confirm('Replace the New PR draft you have open? What you have entered in it will be lost.'))) return restoreNewPR();
+    discardNewPRDraft();
+  }
+  const threshold = window.__PR_THRESHOLD;
+  PR_LINES = [{ item_id: '', item_text: '', quantity: 1, estimated_value: 0 }];
+  mountPROverlay('new-pr', 'New Purchase Request', 'minimizeNewPR', 'restoreNewPR', 'closeNewPR');
+  document.getElementById('new-pr-dock-label').textContent = 'Draft: New PR';
+  const overlay = document.getElementById('new-pr-overlay');
+  overlay.querySelector('.pr-form').innerHTML = `
+    ${(window.__PR_ITEMS || []).length ? '' : '<div class="msg err">No items defined yet — add items via Store page first.</div>'}
+    <div class="form-grid">
+      <div class="stock-input-group"><label>Project (optional)</label>${projectPickerHTML('pr-project', window.__PR_PROJECTS || [], '')}</div>
+    </div>
+    <div id="pr-lines"></div>
+    <button class="btn small outline" type="button" onclick="addPRLine()">+ Add Line Item</button>
+    <div id="pr-vendor-suggestions" class="panel" style="display:none;"></div>
+    <p class="muted">Picking from the master is optional — type a new item name if it isn't there yet. It goes to Store & Inventory → Item Master as <b>Pending</b> for review, and becomes a permanent master item once Store approves it (usually while receiving the goods).<br>
+    Project is optional too — leave it as "General / Not Project-Specific" for stock replenishment, consumables, or any other purchase that isn't tied to a particular project.<br>
+    This saves the request as a <b>Draft</b>, not submitted yet — it reopens straight away so you can attach files and <b>Submit for Approval</b>. It then goes to the Purchase HOD/Supervisor first; above the configured threshold it also needs Management sign-off (see Admin → Approval Matrix).<br>
+    Requests with a combined value of ₹${fmt(threshold)} or above will need at least 2 vendor quotes on file before they can be submitted for approval.</p>`;
+  overlay.querySelector('.no-foot .no-col').innerHTML = '<button type="button" class="btn" onclick="addPR()">Save as Draft</button>';
+  renderPRLines();
+  NEW_PR_CLEAN = prFormState('new-pr'); // the blank form: anything a Repeat pre-fills counts as unsaved
+  if (lines) {
+    PR_LINES = lines;
+    renderPRLines();
+    document.getElementById('pr-project').value = projectId || '';
+  }
+  showOfferOverlay('new-pr', true);
+};
+window.minimizeNewPR = () => showOfferOverlay('new-pr', false);
+window.restoreNewPR = () => { showOfferOverlay('new-pr', true); return prRefreshLookups('new-pr').catch(() => {}); };
+window.discardNewPRDraft = () => unmountOfferOverlay('new-pr');
+window.closeNewPR = () => {
+  if (newPrDirty() && !confirm('Discard this New PR draft? What you have entered will be lost.')) return;
+  discardNewPRDraft();
+  return prRefreshPage();
+};
+window.addPR = async () => {
+  prMsg('new-pr', '');
+  const lines = PR_LINES.filter(l => (l.item_id || (l.item_text||'').trim()) && Number(l.quantity) > 0)
+    .map(l => ({ item_id: l.item_id || null, item_text: l.item_text || null, quantity: Number(l.quantity), estimated_value: Number(l.estimated_value) || 0, details: l.details || null, unit: l.unit || null }));
+  if (!lines.length) return prMsg('new-pr', 'Add at least one item line with a quantity.');
+  prBusy('new-pr', true);
+  let r;
+  try { r = await api('/purchase/requests', { method: 'POST', body: JSON.stringify({ project_id: val('pr-project') || null, items: lines }) }); }
+  catch (e) { prBusy('new-pr', false); return prMsg('new-pr', e.message); }
+  if (!document.getElementById('new-pr-overlay')) return; // logged out while saving
+  discardNewPRDraft();
+  await navigate('purchase-requests');
+  await openEditPR(r.id);
+};
+
+async function prFetch(id) {
+  const [reqs, lines] = await Promise.all([api('/purchase/requests'), api(`/purchase/requests/${id}/items`)]);
+  const row = reqs.find(x => x.id === id);
+  if (!row) throw new Error('This request no longer exists.');
+  const key = JSON.stringify([row.status, row.project_id, lines.map(l => [l.id, l.item_id, l.item_text, l.quantity, l.estimated_value, l.details, l.unit])]);
+  return { row, lines, key };
+}
+// Draws the server's copy into the Edit overlay. The attachments widget is drawn once, so a chosen file survives a redraw.
+function drawPREdit(job, { row: r, lines, key }) {
+  const overlay = document.getElementById('pr-edit-overlay');
+  if (!canEditPR(r)) {
+    alert(`${r.pr_no} is now ${prStatusLabel(r.status)} and can no longer be edited here.`);
+    discardPREdit();
+    return;
+  }
+  job.row = r; job.key = key;
   EDIT_PR_LINES = lines.length ? lines.map(l => ({ item_id: l.item_id || '', item_text: l.item_text || '', quantity: l.quantity, estimated_value: l.estimated_value || 0, details: l.details || '', unit: l.unit || l.item_unit || '' }))
     : [{ item_id: r.item_id || '', item_text: '', quantity: r.quantity, estimated_value: r.estimated_value || 0, details: '' }];
   EDIT_PR_ITEMS_LOCKED = ['Approved', 'OrderPlaced'].includes(r.status);
-  openAppModal('Edit PR — ' + esc(r.pr_no), `
+  document.getElementById('pr-edit-title').innerHTML = `${esc(r.pr_no)} ${badge(r.status)}`;
+  document.getElementById('pr-edit-dock-label').textContent = `${r.pr_no} (${prStatusLabel(r.status)})`;
+  overlay.querySelector('.pr-form').innerHTML = `
     <div class="form-grid">
-      <div><label>Project (optional)</label><select id="pre-project">${projectOptions(r.project_id, projects)}</select></div>
+      <div><label>Project (optional)</label><select id="pre-project">${projectOptions(r.project_id, window.__PR_PROJECTS || [])}</select></div>
     </div>
     ${EDIT_PR_ITEMS_LOCKED ? `<p class="muted">This request has already been approved - line items are locked. Only the project assignment above can still be changed.</p>` : ''}
     <div id="pre-lines"></div>
-    ${EDIT_PR_ITEMS_LOCKED ? '' : `<button class="btn small outline" type="button" onclick="addEditPRLine()">+ Add Line Item</button>`}
-    <div class="hig-savebar">
-      <button class="btn" id="pre-save-btn-${id}" onclick="saveEditPR(${id})">Save Changes</button>
-    </div>
-    <div id="pre-err" class="msg err" style="display:none;margin-top:10px;"></div>
-    <div id="pr-attachments-${id}"></div>`);
+    ${EDIT_PR_ITEMS_LOCKED ? '' : `<button class="btn small outline" type="button" onclick="addEditPRLine()">+ Add Line Item</button>`}`;
+  // same people the submit / resubmit routes accept
+  const maySubmit = (r.raised_by === ME.id || ['Admin', 'Management'].includes(ME.role)) && (r.status !== 'Draft' || has('purchase_request.create', 'purchase_order.manage'));
+  overlay.querySelector('.no-foot .no-col').innerHTML = `<button type="button" class="btn${maySubmit && ['Draft', 'Rejected'].includes(r.status) ? ' outline' : ''}" onclick="saveEditPR()">Save Changes</button>
+    ${maySubmit && r.status === 'Draft' ? '<button type="button" class="btn" onclick="submitOpenPR(\'submit-for-approval\')">Submit for Approval</button>' : ''}
+    ${maySubmit && r.status === 'Rejected' ? '<button type="button" class="btn" onclick="submitOpenPR(\'resubmit\')">Resubmit</button>' : ''}`;
   renderEditPRLines();
-  renderAttachmentsWidget('purchase_request', id, document.getElementById(`pr-attachments-${id}`));
+  job.clean = prFormState('pr-edit');
+  const extra = overlay.querySelector('.pr-extra');
+  if (!extra.firstElementChild) {
+    extra.innerHTML = '<div></div>';
+    renderAttachmentsWidget('purchase_request', r.id, extra.firstElementChild);
+  }
+}
+// False (and nothing to save) when the PR changed on the server since it was drawn: saving old lines over it would
+// undo that change, e.g. bring back a line an Admin cancelled.
+async function prStillCurrent(job) {
+  const fresh = await prFetch(job.id);
+  if (PR_EDIT !== job) return false;
+  if (fresh.key === job.key) return true;
+  if (canEditPR(fresh.row) && prEditFormDirty() &&
+      !confirm(`${fresh.row.pr_no} was changed since you opened it (now ${prStatusLabel(fresh.row.status)}). Reload it? Your unsaved changes will be lost.`)) {
+    prMsg('pr-edit', 'Not saved: this request changed since you opened it. Reload it before saving.');
+    return false;
+  }
+  drawPREdit(job, fresh);
+  prMsg('pr-edit', 'This request had changed, so it was reloaded.');
+  return false;
+}
+// Every "edit this PR" action comes through here: list Edit and a just-saved New PR.
+window.openEditPR = async (id) => {
+  if (PR_EDIT) {
+    if (PR_EDIT.id === id) return restorePREdit();
+    if (prEditDirty() && !confirm('The open request has unsaved changes. Discard them and open the other request?')) return;
+    discardPREdit();
+  }
+  const job = PR_EDIT = { id, row: null, key: '', clean: '' };
+  mountPROverlay('pr-edit', 'Purchase Request', 'minimizePREdit', 'restorePREdit', 'closePREdit');
+  const form = document.querySelector('#pr-edit-overlay .pr-form');
+  form.innerHTML = '<div class="empty">Loading...</div>';
+  showOfferOverlay('pr-edit', true);
+  try {
+    const fresh = await prFetch(id);
+    if (PR_EDIT === job) drawPREdit(job, fresh);
+  } catch (e) { if (PR_EDIT === job) form.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };
+window.minimizePREdit = () => showOfferOverlay('pr-edit', false);
+window.restorePREdit = async () => {
+  showOfferOverlay('pr-edit', true);
+  const job = PR_EDIT;
+  if (!job.key) return; // still loading, or it failed to load
+  prMsg('pr-edit', '');
+  try {
+    await prRefreshLookups('pr-edit');
+    if (PR_EDIT === job) await prStillCurrent(job);
+  } catch (e) { prMsg('pr-edit', e.message); }
+};
+window.discardPREdit = () => { PR_EDIT = null; unmountOfferOverlay('pr-edit'); };
+window.closePREdit = () => {
+  if (prEditDirty() && !confirm('Close this request? Unsaved changes will be lost.')) return;
+  discardPREdit();
+  return prRefreshPage();
+};
+window.discardPROverlays = () => { discardNewPRDraft(); discardPREdit(); };
+window.addEventListener('beforeunload', (e) => { if (newPrDirty() || prEditDirty()) { e.preventDefault(); e.returnValue = ''; } });
+// Saves the open form; false if it was not saved.
+async function persistPREdit(job) {
+  if (!await prStillCurrent(job)) return false;
+  const payload = { project_id: val('pre-project') || null };
+  if (!EDIT_PR_ITEMS_LOCKED) {
+    const lines = EDIT_PR_LINES.filter(l => (l.item_id || (l.item_text||'').trim()) && Number(l.quantity) > 0)
+      .map(l => ({ item_id: l.item_id || null, item_text: l.item_text || null, quantity: Number(l.quantity), estimated_value: Number(l.estimated_value) || 0, details: l.details || null, unit: l.unit || null }));
+    if (!lines.length) throw new Error('Add at least one item line with a quantity.');
+    payload.items = lines;
+  }
+  await api('/purchase/requests/' + job.id, { method: 'PUT', body: JSON.stringify(payload) });
+  // redraw from the server: a typed item is now a master item, and saving the old fields again would create it twice
+  const fresh = await prFetch(job.id);
+  if (PR_EDIT !== job) return false;
+  drawPREdit(job, fresh);
+  return true;
+}
+async function withPREdit(action) {
+  const job = PR_EDIT;
+  if (!job || !job.key) return;
+  prMsg('pr-edit', '');
+  prBusy('pr-edit', true);
+  try { await action(job); }
+  catch (e) { if (PR_EDIT === job) prMsg('pr-edit', e.message); }
+  finally { if (PR_EDIT === job) prBusy('pr-edit', false); }
+}
+window.saveEditPR = () => withPREdit(async (job) => {
+  if (!await persistPREdit(job)) return;
+  await prRefreshPage();
+  prMsg('pr-edit', 'Saved ✓', true);
+});
+window.submitOpenPR = (route) => withPREdit(async (job) => {
+  if (prFilePending() && !confirm('The chosen file has not been attached and will be dropped. Continue?')) return;
+  if (!await (prEditFormDirty() ? persistPREdit(job) : prStillCurrent(job))) return;
+  const r = await api(`/purchase/requests/${job.id}/${route}`, { method: 'POST' });
+  if (PR_EDIT !== job) return;
+  discardPREdit();
+  await prRefreshPage();
+  if (r.quotes_required) alert('This request needs at least 2 vendor quotes before it can go to approval - add them via the Quotes / RFQ button, then Submit for Approval again.');
+});
+
 function renderEditPRLines() {
   const el = document.getElementById('pre-lines');
   if (!el) return;
@@ -892,22 +1074,6 @@ function renderEditPRLines() {
     `<div style="grid-column:span 5;text-align:right;"><b>Total Est. Value</b></div><div><b>₹${fmt(total)}</b></div><div></div>`);
 }
 window.addEditPRLine = () => { EDIT_PR_LINES.push({ item_id: '', item_text: '', quantity: 1, estimated_value: 0, details: '', unit: '' }); renderEditPRLines(); };
-window.saveEditPR = async (id) => {
-  const errEl = document.getElementById('pre-err');
-  errEl.style.display = 'none';
-  try {
-    const payload = { project_id: val('pre-project') || null };
-    if (!EDIT_PR_ITEMS_LOCKED) {
-      const lines = EDIT_PR_LINES.filter(l => (l.item_id || (l.item_text||'').trim()) && Number(l.quantity) > 0)
-        .map(l => ({ item_id: l.item_id || null, item_text: l.item_text || null, quantity: Number(l.quantity), estimated_value: Number(l.estimated_value) || 0, details: l.details || null, unit: l.unit || null }));
-      if (!lines.length) throw new Error('Add at least one item line with a quantity.');
-      payload.items = lines;
-    }
-    await api('/purchase/requests/' + id, { method: 'PUT', body: JSON.stringify(payload) });
-    confirmSavedThenClose(`pre-save-btn-${id}`, 'purchase-requests');
-  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
-};
-
 // ---- Purchase Orders ----
 // Unit of Measurement picker: a dropdown of the 3 common presets plus
 // "Other..." which reveals a free-text box for anything else - used on both
