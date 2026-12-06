@@ -128,6 +128,7 @@ function doLogout() {
   TOKEN = null; localStorage.removeItem('erp_token');
   if (window.discardNewOfferDraft) discardNewOfferDraft(); // the next user must not see this one's draft
   if (window.discardOfferBuilder) discardOfferBuilder();
+  if (window.discardPROverlays) discardPROverlays();
   document.getElementById('app').style.display = 'none';
   document.getElementById('login-screen').style.display = 'flex';
   showLoginBox();
