@@ -990,13 +990,26 @@ router.put('/requests/:id', requirePermission('purchase_request.create', 'job_ca
     }
     // Editing a PR that is already in approval voids that sign-off (same rule as POs): restart it,
     // or send it back for quotes if the new total crosses the threshold. Unchanged saves do nothing.
-    if (existing.status === 'Pending') {
+    if (existing.status === 'Pending' || existing.status === 'InfoRequested') {
       const newSig = lineSig(db.prepare('SELECT item_id, quantity, estimated_value, item_text, details, unit FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL ORDER BY sort_order, id').all(existing.id));
       const newProject = project_id !== undefined ? (project_id || null) : existing.project_id;
       if (newSig !== oldSig || newProject !== existing.project_id) {
         const totalValue = db.prepare('SELECT COALESCE(SUM(estimated_value), 0) as t FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL').get(existing.id).t;
+        const overQuote = totalValue >= getPurchaseSettings().quote_threshold;
+        if (existing.status === 'InfoRequested' && !overQuote) {
+          // Save only: the paused approval stays paused (Provide Info resumes it), but its amount must follow the
+          // edit or the Management step could be skipped / wrongly required. Keep the step valid for the new amount.
+          db.prepare('UPDATE approvals SET amount = ? WHERE id = ?').run(totalValue, existing.approval_id);
+          const ap = db.prepare('SELECT * FROM approvals WHERE id = ?').get(existing.approval_id);
+          const steps = approvals.qualifyingSteps(ap);
+          if (steps.length && !steps.some(st => st.step_order === ap.current_step)) {
+            db.prepare('UPDATE approvals SET current_step = ? WHERE id = ?').run(steps[steps.length - 1].step_order, ap.id);
+          }
+          db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`).run(req.user.id, 'pr_edit_info_requested', 'purchase_request', existing.id, 'Edited while info requested - approval amount updated, not restarted');
+          return;
+        }
         db.prepare(`UPDATE approvals SET status = 'Superseded' WHERE id = ? AND status IN ('Pending', 'InfoRequested')`).run(existing.approval_id);
-        if (totalValue >= getPurchaseSettings().quote_threshold) {
+        if (overQuote) {
           db.prepare(`UPDATE purchase_requests SET status = 'PendingQuotes', quotes_required = 1, approval_id = NULL WHERE id = ?`).run(existing.id);
         } else {
           const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', existing.id, totalValue, existing.raised_by || req.user.id);
