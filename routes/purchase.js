@@ -965,6 +965,8 @@ router.put('/requests/:id', requirePermission('purchase_request.create', 'job_ca
       });
     } catch (e) { return res.status(400).json({ error: e.message }); }
   }
+  const lineSig = rows => JSON.stringify(rows.map(l => [l.item_id, Number(l.quantity), Number(l.estimated_value) || 0, l.details || null, l.unit || null]));
+  const oldSig = lineSig(db.prepare('SELECT item_id, quantity, estimated_value, item_text, details, unit FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL ORDER BY sort_order, id').all(existing.id));
   const tx = db.transaction(() => {
     if (resolved) {
       db.prepare('DELETE FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL').run(existing.id);
@@ -985,6 +987,23 @@ router.put('/requests/:id', requirePermission('purchase_request.create', 'job_ca
         first.quantity, totalValue, existing.id);
     } else if (project_id !== undefined) {
       db.prepare(`UPDATE purchase_requests SET project_id=? WHERE id=?`).run(project_id || null, existing.id);
+    }
+    // Editing a PR that is already in approval voids that sign-off (same rule as POs): restart it,
+    // or send it back for quotes if the new total crosses the threshold. Unchanged saves do nothing.
+    if (existing.status === 'Pending') {
+      const newSig = lineSig(db.prepare('SELECT item_id, quantity, estimated_value, item_text, details, unit FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL ORDER BY sort_order, id').all(existing.id));
+      const newProject = project_id !== undefined ? (project_id || null) : existing.project_id;
+      if (newSig !== oldSig || newProject !== existing.project_id) {
+        const totalValue = db.prepare('SELECT COALESCE(SUM(estimated_value), 0) as t FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL').get(existing.id).t;
+        db.prepare(`UPDATE approvals SET status = 'Superseded' WHERE id = ? AND status IN ('Pending', 'InfoRequested')`).run(existing.approval_id);
+        if (totalValue >= getPurchaseSettings().quote_threshold) {
+          db.prepare(`UPDATE purchase_requests SET status = 'PendingQuotes', quotes_required = 1, approval_id = NULL WHERE id = ?`).run(existing.id);
+        } else {
+          const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', existing.id, totalValue, existing.raised_by || req.user.id);
+          db.prepare(`UPDATE purchase_requests SET approval_id = ? WHERE id = ?`).run(approvalId, existing.id);
+        }
+        db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`).run(req.user.id, 'pr_edit_resubmit', 'purchase_request', existing.id, 'Edited while pending - approval restarted');
+      }
     }
   });
   tx();
