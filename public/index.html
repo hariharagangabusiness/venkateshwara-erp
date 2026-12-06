@@ -49,14 +49,34 @@
 
   #app{display:none;height:100vh;}
   .shell{display:flex;height:100vh;}
-  .sidebar{width:230px;background:var(--primary);color:#fff;flex-shrink:0;display:flex;flex-direction:column;overflow-y:auto;}
-  .sidebar .brand{padding:18px 16px;border-bottom:1px solid rgba(255,255,255,.15);}
-  .sidebar .brand strong{font-size:var(--fs-md);display:block;}
-  .sidebar .brand span{font-size:var(--fs-xs);opacity:.7;}
+  /* Light frosted sidebar (Apple-style). .sidebar is the layout box; .sb-panel is the visible panel so an unpinned rail can widen over the page without shifting it. */
+  .sidebar{width:230px;flex-shrink:0;position:relative;color:#1c1c1e;}
+  .sb-panel{position:absolute;inset:0 auto 0 0;width:100%;display:flex;flex-direction:column;background:#f5f5f7;border-right:1px solid #e5e5ea;overflow:hidden;}
+  .sidebar .nav-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;}
+  .sidebar .nav-pinned{flex:0 0 auto;max-height:45%;overflow-y:auto;border-top:1px solid #e5e5ea;}
+  .sidebar .nav-pinned .nav-group{padding:4px 0;}
+  .sidebar .brand{padding:14px 12px 12px 14px;border-bottom:1px solid #e5e5ea;display:flex;align-items:center;gap:10px;flex-shrink:0;}
+  .brand-mark{width:32px;height:32px;border-radius:8px;background:var(--primary);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;letter-spacing:.02em;}
+  .brand-text{flex:1;min-width:0;}
+  .sidebar .brand strong{font-size:13px;display:block;line-height:1.25;color:#1c1c1e;}
+  .sidebar .brand-text span{font-size:var(--fs-xs);color:#6e6e73;}
+  .pin-btn{display:none;width:28px;height:28px;border:none;background:transparent;color:#8e8e93;border-radius:6px;cursor:pointer;align-items:center;justify-content:center;flex-shrink:0;padding:0;}
+  .pin-btn:hover{background:rgba(0,0,0,.06);}
+  .pin-btn.on{color:#007aff;background:rgba(0,122,255,.10);}
+  .sb-footer{display:flex;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid #e5e5ea;flex-shrink:0;}
+  .sb-avatar{width:30px;height:30px;border-radius:50%;background:rgba(0,122,255,.10);color:#007aff;font-weight:600;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+  .sb-who{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.25;}
+  .sb-who b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sb-who small{font-size:11px;color:#6e6e73;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sb-logout{width:30px;height:30px;border:none;background:transparent;color:#6e6e73;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;padding:0;}
+  .sb-logout:hover{background:rgba(0,0,0,.06);color:#1c1c1e;}
   .nav-group{padding:8px 0;}
-  .nav-group h4{font-size:10px;text-transform:uppercase;letter-spacing:.05em;opacity:.55;padding:8px 16px 4px;margin:0;cursor:pointer;display:flex;align-items:center;justify-content:space-between;user-select:none;}
-  .nav-group h4:hover{opacity:.85;}
+  .nav-group h4{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#6e6e73;padding:8px 16px 4px;margin:0;cursor:pointer;display:flex;align-items:center;gap:10px;user-select:none;position:relative;}
+  .nav-group h4:hover{color:#1c1c1e;}
+  .nav-group h4 > span:first-child{flex:1;min-width:0;}
+  .nav-group h4 .gicon{order:-1;display:flex;flex-shrink:0;width:18px;}
   .nav-group h4 .chev{font-size:9px;transition:transform .15s ease;opacity:.8;}
+  .nav-group h4 .gdot{display:none;position:absolute;top:6px;right:12px;width:7px;height:7px;border-radius:50%;background:#ff3b30;}
   .nav-group.collapsed h4 .chev{transform:rotate(-90deg);}
   .nav-group.collapsed .nav-items{display:none;}
   .panel.collapsible .panel-head{cursor:pointer;display:flex;align-items:center;justify-content:space-between;user-select:none;}
@@ -72,9 +92,26 @@
   .panel-sub.collapsed .panel-head{margin-bottom:0;}
   .panel-sub.collapsed .panel-head .chev{transform:rotate(-90deg);}
   .panel-sub.collapsed .panel-body{display:none;}
-  .nav-item{display:block;padding:9px 16px;font-size:var(--fs-base);line-height:var(--lh-tight);color:#e2e8f0;text-decoration:none;cursor:pointer;border-left:3px solid transparent;}
-  .nav-item:hover{background:rgba(255,255,255,.08);}
-  .nav-item.active{background:rgba(255,255,255,.14);border-left-color:var(--accent);font-weight:600;}
+  .nav-item{display:block;padding:9px 16px;font-size:var(--fs-base);line-height:var(--lh-tight);color:#1c1c1e;text-decoration:none;cursor:pointer;}
+  .sidebar .nav-item{margin:1px 8px;padding:8px 12px 8px 44px;border-radius:8px;}
+  .sidebar .nav-item:hover{background:rgba(0,0,0,.05);}
+  .sidebar .nav-item.active{background:rgba(0,122,255,.10);color:#007aff;font-weight:600;}
+  .sidebar .nav-badge{background:#ff3b30;}
+  @media (min-width:769px){
+    .pin-btn{display:flex;}
+    .sidebar{z-index:45;}
+    .sidebar.unpinned{width:60px;}
+    .sidebar.unpinned .sb-panel{width:60px;transition:width .16s ease,box-shadow .16s ease;}
+    .sidebar.unpinned:hover .sb-panel{width:252px;background:rgba(245,245,247,.86);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);box-shadow:6px 0 24px rgba(0,0,0,.14);}
+    .sidebar.unpinned:not(:hover) .brand{justify-content:center;padding:14px 0 12px;}
+    .sidebar.unpinned:not(:hover) :is(.brand-text,.pin-btn,.sb-who,.sb-logout,.nav-items,.nav-group h4 > span:first-child,.nav-group h4 .chev){display:none;}
+    .sidebar.unpinned:not(:hover) .sb-footer{justify-content:center;padding:10px 0;}
+    .sidebar.unpinned:not(:hover) .nav-group{padding:0;border-top:1px solid rgba(0,0,0,.07);}
+    .sidebar.unpinned:not(:hover) .nav-scroll .nav-group:first-child{border-top:none;}
+    .sidebar.unpinned:not(:hover) .nav-group h4{padding:0;height:42px;justify-content:center;margin:2px 8px;border-radius:8px;}
+    .sidebar.unpinned:not(:hover) .nav-group:has(.nav-item.active) h4{background:rgba(0,122,255,.10);color:#007aff;}
+    .sidebar.unpinned:not(:hover) .nav-group h4 .gdot{display:block;top:7px;right:8px;}
+  }
   /* Pending-items count on the "To-Do List" nav item - see
      refreshTodoPendingCount() in app.js. */
   .nav-badge{display:inline-block;min-width:16px;padding:1px 6px;border-radius:9px;background:var(--accent);color:#fff;font-size:10px;font-weight:700;line-height:1.5;text-align:center;}

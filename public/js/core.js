@@ -709,9 +709,50 @@ function orderSidebarGroups(groups) {
     .sort((a, b) => a.key - b.key)
     .map(x => x.g);
 }
+// SF Symbols-style line icons (18px, 1.6 stroke), one per sidebar group; per-login department groups get the folder.
+const sfIcon = d => `<svg class="sfi" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const NAV_GROUP_ICONS = {
+  'Asset Management': '<path d="M3 21V10l6 3V10l6 3V6l6 3v12z"/><path d="M3 21h18"/>',
+  'Electrical & Service': '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  'Finance': '<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/>',
+  'Overview': '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+  'Payroll & HR': '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.6 3.2-5.5 6.5-5.5s6 1.9 6.5 5.5"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.8c1.9.6 3.2 2.3 3.5 5.2"/>',
+  'Projects Management': '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v2.5H9z"/><path d="M8.5 11h7M8.5 14.5h7M8.5 18h4"/>',
+  'Purchase': '<path d="M3 4h2.5l2.2 11h10.6l2-8H6.2"/><circle cx="9.5" cy="19.5" r="1.3"/><circle cx="17" cy="19.5" r="1.3"/>',
+  'Sales & Marketing': '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  'Settings': '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  'Store & Inventory': '<path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7z"/><path d="M3.8 7.2 12 12l8.2-4.8M12 12v9.3"/>',
+  'Tickets': '<path d="M3 9a2 2 0 0 0 0 6v3h18v-3a2 2 0 0 1 0-6V6H3z"/><path d="M14 6v12" stroke-dasharray="2 2.4"/>',
+  'Unused': '<rect x="3" y="4" width="18" height="4.5" rx="1"/><path d="M5 8.5V19h14V8.5M10 12.5h4"/>',
+};
+// Department groups are named by pipeline stage ('Laser & Bending Processing', ...), so match by keyword, case-insensitively.
+const NAV_DEPT_ICONS = [
+  ['design', '<path d="M12 21.5 5.5 13 8 3h8l2.5 10z"/><path d="M12 21.5v-8"/><circle cx="12" cy="12" r="1.5"/>'],
+  ['laser', '<rect x="8" y="2.5" width="8" height="6" rx="1.5"/><path d="M10 8.5l1 2h2l1-2"/><path d="M12 11.5V18"/><path d="M8 14.5l2.4 1.7M16 14.5l-2.4 1.7"/><path d="M3 19h18"/>'],
+  ['manufactur', '<circle cx="8.5" cy="8.5" r="3.2"/><path d="M11.70 8.50L13.40 8.50M10.76 10.76L11.96 11.96M8.50 11.70L8.50 13.40M6.24 10.76L5.04 11.96M5.30 8.50L3.60 8.50M6.24 6.24L5.04 5.04M8.50 5.30L8.50 3.60M10.76 6.24L11.96 5.04"/><circle cx="15.5" cy="15.5" r="2.4"/><path d="M17.90 15.50L19.40 15.50M16.70 17.58L17.45 18.88M14.30 17.58L13.55 18.88M13.10 15.50L11.60 15.50M14.30 13.42L13.55 12.12M16.70 13.42L17.45 12.12"/>'],
+];
+function navGroupIcon(name) {
+  const k = String(name || '').toLowerCase();
+  if (NAV_GROUP_ICONS[name]) return NAV_GROUP_ICONS[name];
+  const hit = NAV_DEPT_ICONS.find(([kw]) => k.includes(kw));
+  return hit ? hit[1] : NAV_ICON_DEFAULT;
+}
+const NAV_ICON_DEFAULT = '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>';
+// Pinned (default) = full 230px sidebar. Unpinned (>768px only) = 60px icon rail that widens over the page on hover. The mobile drawer ignores both.
+const sidebarPinned = () => localStorage.getItem('sidebarPinned') !== '0';
+function applySidebarPin() {
+  const el = document.getElementById('sidebar'), pinned = sidebarPinned();
+  el.classList.toggle('unpinned', !pinned);
+  const b = el.querySelector('.pin-btn');
+  if (b) { b.classList.toggle('on', pinned); b.title = pinned ? 'Unpin sidebar (collapse to icons)' : 'Pin sidebar open'; b.setAttribute('aria-pressed', pinned); }
+}
+window.toggleSidebarPin = () => { localStorage.setItem('sidebarPinned', sidebarPinned() ? '0' : '1'); applySidebarPin(); };
 function renderSidebar() {
   const el = document.getElementById('sidebar');
-  el.innerHTML = `<div class="brand"><strong>Venkateshwara Engineers</strong><span>ERP System</span></div>`;
+  const who = (typeof ME !== 'undefined' && ME) || {};
+  el.innerHTML = `<div class="sb-panel"><div class="brand"><span class="brand-mark">VE</span><div class="brand-text"><strong>Venkateshwara Engineers</strong><span>ERP System</span></div><button class="pin-btn" onclick="toggleSidebarPin()" aria-label="Pin or unpin sidebar">${sfIcon('<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>')}</button></div><div class="nav-scroll"></div><div class="nav-pinned"></div><div class="sb-footer"><span class="sb-avatar">${esc((who.full_name || '?').charAt(0).toUpperCase())}</span><span class="sb-who"><b>${esc(who.full_name || '')}</b><small>${esc(who.role || '')}</small></span><button class="sb-logout" onclick="doLogout()" title="Log out" aria-label="Log out">${sfIcon('<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4M19 12H9"/>')}</button></div></div>`;
+  const scrollEl = el.querySelector('.nav-scroll'), pinnedEl = el.querySelector('.nav-pinned');
+  applySidebarPin();
   let groups = [...NAV];
   // These per-user/per-login groups (a department's own Job Cards tab, and
   // Admin/PM's per-department tabs) used to be unconditionally pinned to
@@ -732,7 +773,9 @@ function renderSidebar() {
     const div = document.createElement('div');
     div.className = 'nav-group' + (isCollapsed ? ' collapsed' : '');
     const h4 = document.createElement('h4');
-    h4.innerHTML = `<span>${esc(g.group)}</span><span class="chev">&#9660;</span>`;
+    const groupBadges = items.reduce((n, it) => n + ((it.id === 'todos' ? TODO_PENDING_COUNT : PAGE_PENDING_COUNTS[it.id]) || 0), 0);
+    h4.innerHTML = `<span>${esc(g.group)}</span><span class="chev">&#9660;</span><span class="gicon">${sfIcon(navGroupIcon(g.group))}</span>${groupBadges > 0 ? '<span class="gdot"></span>' : ''}`;
+    h4.title = g.group;
     h4.onclick = () => toggleNavGroup(g.group);
     div.appendChild(h4);
     const itemsWrap = document.createElement('div');
@@ -746,7 +789,8 @@ function renderSidebar() {
       itemsWrap.appendChild(a);
     });
     div.appendChild(itemsWrap);
-    el.appendChild(div);
+    // Settings is pinned just above the profile footer; every other group scrolls above it.
+    (g.group === 'Settings' ? pinnedEl : scrollEl).appendChild(div);
   });
 }
 
