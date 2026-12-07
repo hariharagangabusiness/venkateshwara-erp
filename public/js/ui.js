@@ -851,3 +851,38 @@ window.resetPanelOrder = async (pageKey) => {
     navigate(pageKey);
   } catch (e) { alert(e.message); }
 };
+
+// ---- Email address chip input (Send Email windows) ----
+// emailChipsHTML(id, list) renders an editable chip field; emailChipsValue(id) returns the addresses as one comma-separated
+// string (including text typed but not yet committed). Enter, comma, semicolon, space, paste and blur commit an address;
+// x removes one; a malformed address shows red (the server rejects it too).
+const EMAIL_CHIP_RE = /^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/;
+function emailChipHTML(v) {
+  return `<span class="email-chip${EMAIL_CHIP_RE.test(v) ? '' : ' bad'}" data-v="${esc(v)}">${esc(v)}<b title="Remove" onclick="event.stopPropagation();this.parentNode.remove()">&times;</b></span>`;
+}
+window.emailChipsHTML = (id, list) => {
+  if (!document.getElementById('email-chip-css')) {
+    const st = document.createElement('style'); st.id = 'email-chip-css';
+    st.textContent = '.email-chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center;border:1px solid var(--border);border-radius:8px;padding:4px 6px;background:#fff;cursor:text;min-height:36px;box-sizing:border-box;width:100%;}'
+      + '.email-chips input{flex:1 1 140px;min-width:100px;border:0!important;outline:0;box-shadow:none!important;padding:4px 2px!important;background:transparent;width:auto!important;}'
+      + '.email-chip{display:inline-flex;align-items:center;gap:4px;background:#eaf1fb;color:#1c3a63;border-radius:12px;padding:2px 8px;font-size:12.5px;max-width:100%;word-break:break-all;}'
+      + '.email-chip.bad{background:#fde8e8;color:#a11;}.email-chip b{cursor:pointer;font-weight:600;}';
+    document.head.appendChild(st);
+  }
+  return `<div class="email-chips" id="${id}" onclick="this.querySelector('input').focus()">${(list || []).map(emailChipHTML).join('')}<input type="text" autocomplete="off" onkeydown="emailChipKey(event)" onblur="emailChipCommit(this)" onpaste="setTimeout(()=>emailChipCommit(this),0)"></div>`;
+};
+window.emailChipCommit = (input) => {
+  const parts = input.value.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
+  if (!parts.length) { input.value = ''; return; }
+  const have = new Set([...input.parentNode.querySelectorAll('.email-chip')].map(c => c.dataset.v.toLowerCase()));
+  parts.forEach(v => { if (!have.has(v.toLowerCase())) { have.add(v.toLowerCase()); input.insertAdjacentHTML('beforebegin', emailChipHTML(v)); } });
+  input.value = '';
+};
+window.emailChipKey = (ev) => {
+  if (['Enter', ',', ';', ' '].includes(ev.key) && ev.target.value.trim()) { ev.preventDefault(); emailChipCommit(ev.target); }
+  else if (ev.key === 'Backspace' && !ev.target.value) { const c = ev.target.parentNode.querySelectorAll('.email-chip'); if (c.length) c[c.length - 1].remove(); }
+};
+window.emailChipsValue = (id) => {
+  const box = document.getElementById(id); emailChipCommit(box.querySelector('input'));
+  return [...box.querySelectorAll('.email-chip')].map(c => c.dataset.v).join(', ');
+};
