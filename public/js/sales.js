@@ -214,10 +214,9 @@ async function renderClientAddressesPanel(clientId, targetId) {
       <td>${esc(a.label)||'-'}</td>
       <td>${[a.line1, a.line2, a.city, a.state, a.pincode].filter(Boolean).map(esc).join(', ')}</td>
       <td>${esc(a.gstin)||'-'}</td>
-      <td class="row-actions">
+      <td>${actionButtonsCell(`
         <button type="button" class="btn small outline" onclick="editClientAddress(${clientId}, ${a.id}, '${targetId}')">Edit</button>
-        <button type="button" class="btn small outline" onclick="deleteClientAddress(${clientId}, ${a.id}, '${targetId}')">Delete</button>
-      </td>
+        <button type="button" class="btn small outline" onclick="deleteClientAddress(${clientId}, ${a.id}, '${targetId}')">Delete</button>`)}</td>
     </tr>`;
   const hasBilling = addresses.some(a => a.address_type === 'Billing');
   CLIENT_ADDR_EDITING[targetId] = null;
@@ -363,7 +362,7 @@ window.openClient360 = async (clientId) => {
     </div>
     ${d.group ? `<h4>Sibling Companies in "${esc(d.group.name)}" (${d.groupSiblings.length})</h4>
     ${d.groupSiblings.length ? tableHTML(['Client ID', 'Name', ''], d.groupSiblings, s => `
-      <tr><td>${esc(s.client_code)||'-'}</td><td>${esc(s.name)}</td><td><button class="btn small outline" type="button" onclick="openClient360(${s.id})">View 360</button></td></tr>`)
+      <tr><td>${esc(s.client_code)||'-'}</td><td>${esc(s.name)}</td><td>${actionButtonsCell(`<button class="btn small outline" type="button" onclick="openClient360(${s.id})">View 360</button>`)}</td></tr>`)
       : '<p class="muted">No other companies in this group yet.</p>'}` : ''}
     <h4>Leads (${d.leads.length})</h4>
     ${tableHTML(['Product', 'Value', 'Stage', 'Owner'], d.leads, l => `
@@ -482,7 +481,7 @@ function renderLeadsView(leads) {
     <td>${esc(l.product_interest)}</td><td>${esc(l.lead_source) || '-'}</td><td>₹${fmt(l.expected_value)}</td>
     <td>${badge(l.stage)}${l.stage === 'Lost' && l.lost_reason ? ` <span class="muted" style="font-size:11px;">(${esc(l.lost_reason)})</span>` : ''}</td>
     <td>${esc(l.owner_name)}</td><td>${l.days_in_stage ?? '-'}</td>
-    <td>${leadStageActions(l)} <button type="button" class="btn small outline" onclick="openLeadDetail(${l.id})">Activities</button></td></tr>`);
+    <td>${actionButtonsCell(`${leadStageActions(l)} <button type="button" class="btn small outline" onclick="openLeadDetail(${l.id})">Activities</button>`)}</td></tr>`);
 }
 
 function renderLeadsKanban(container, leads) {
@@ -651,7 +650,7 @@ function followupsTableHTML(items) {
     <tr class="${a.due_date < today() ? 'followup-overdue' : ''}">
       <td>${esc(fmtDMY(a.due_date))}</td><td><a href="#" onclick="openLeadDetail(${a.lead_id});return false;">${esc(a.client_name)}</a></td>
       <td>${esc(a.activity_type)}</td><td>${esc(a.notes) || '-'}</td><td>${esc(a.owner_name) || '-'}</td>
-      <td><button type="button" class="btn small outline" onclick="completeLeadActivity(${a.lead_id}, ${a.id})">Mark Done</button></td></tr>`);
+      <td>${actionButtonsCell(`<button type="button" class="btn small outline" onclick="completeLeadActivity(${a.lead_id}, ${a.id})">Mark Done</button>`)}</td></tr>`);
 }
 
 // ---- Sales Orders ----
@@ -689,7 +688,7 @@ function orderRowHTML(o) {
   return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>₹${fmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${fmtDMY(o.order_date)}</td>
     <td>${soDeliveryBadge(o.promised_delivery_date)}</td>
     <td>${poTermsBadge(o)}</td>
-    <td>${o.annexure_path ? `<a class="btn small outline" href="/api/sales/orders/${o.id}/annexure" onclick="return downloadAnnexure(event, ${o.id})">Annex- Word</a> <a class="btn small outline" href="#" onclick="return downloadAnnexure(event, ${o.id}, 'pdf')">Annex- PDF</a>` : `<a class="btn small outline" href="#" onclick="return generateAnnexure(event, ${o.id})">Generate</a>`}</td>
+    <td>${actionButtonsCell(o.annexure_path ? `<a class="btn small outline" href="/api/sales/orders/${o.id}/annexure" onclick="return downloadAnnexure(event, ${o.id})">Annex- Word</a> <a class="btn small outline" href="#" onclick="return downloadAnnexure(event, ${o.id}, 'pdf')">Annex- PDF</a>` : `<a class="btn small outline" href="#" onclick="return generateAnnexure(event, ${o.id})">Generate</a>`)}</td>
     <td>${actionButtonsCell(`
     ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openEditSalesOrder(${o.id})">Edit</button>` : ''}
     ${has('sales_order.manage') ? `<button class="btn small outline" type="button" onclick="setOrderType(${o.id}, '${o.order_type === 'Spares' ? 'Standard' : 'Spares'}')">Make ${o.order_type === 'Spares' ? 'Standard' : 'Spares'}</button>` : ''}
@@ -1320,7 +1319,7 @@ PAGES['sales-credit-notes'] = async (el) => {
       ${tableHTML(['Credit Note No', 'Client', 'From MRN', 'Taxable (₹)', 'GST (₹)', 'Total (₹)', 'Status', ''], notes, c => `
         <tr><td>${esc(c.credit_note_no)}</td><td>${esc(c.client_name)}</td><td>${esc(c.mrn_no)||'-'}</td><td>₹${fmt(c.taxable_value)}</td>
         <td>₹${fmt(c.cgst + c.sgst + c.igst)}</td><td>₹${fmt(c.total_value)}</td><td>${badge(c.status)}</td>
-        <td>${c.status !== 'Cancelled' ? `<button class="btn small red" type="button" onclick="cancelSalesCreditNote(${c.id})">Cancel</button>` : ''}</td></tr>`)}
+        <td>${c.status !== 'Cancelled' ? actionButtonsCell(`<button class="btn small red" type="button" onclick="cancelSalesCreditNote(${c.id})">Cancel</button>`) : ''}</td></tr>`)}
     </div>`;
 };
 window.cancelSalesCreditNote = async (id) => {
@@ -3691,7 +3690,7 @@ PAGES['sales-targets'] = async (el) => {
     ${collapsiblePanel('sales-targets-list', `All Targets (${targets.length})`, `
       ${tableHTML(['Period', 'Owner', 'Target Value', ''], targets, t => `
         <tr><td>${esc(t.period)}</td><td>${esc(t.owner_name) || 'Company-wide'}</td><td>₹${fmt(t.target_value)}</td>
-        <td><button type="button" class="btn small red" onclick="deleteSalesTarget(${t.id})">Delete</button></td></tr>`)}
+        <td>${actionButtonsCell(`<button type="button" class="btn small red" onclick="deleteSalesTarget(${t.id})">Delete</button>`)}</td></tr>`)}
     `)}`;
 };
 window.addSalesTarget = async () => {

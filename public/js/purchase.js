@@ -498,7 +498,7 @@ window.togglePRLines = async (id) => {
         ? `${badge('Cancelled')}<br><span class="muted" style="font-size:12px;">${l.cancelled_by_name ? 'by ' + esc(l.cancelled_by_name) + ' ' : ''}on ${esc(String(l.cancelled_at).slice(0, 16))}${l.cancel_reason ? ': ' + esc(l.cancel_reason) : ''}</span>`
         : (l.ordered ? badge('Ordered') : (l.has_po ? badge('PO in progress') : badge('Awaiting PO')))}</td>
       <td>${l.cancelled_at || !canCancel ? '' : (l.has_po ? '<span class="muted" style="font-size:12px;">PO live - cancel the PO first</span>'
-        : (active.length > 1 ? `<button class="btn small red" type="button" onclick="cancelPRLine(${id}, ${l.id}, '${esc(String(l.item_name || l.item_text || 'Item').replace(/'/g, ''))}')">Cancel Line</button>`
+        : (active.length > 1 ? actionButtonsCell(`<button class="btn small red" type="button" onclick="cancelPRLine(${id}, ${l.id}, '${esc(String(l.item_name || l.item_text || 'Item').replace(/'/g, ''))}')">Cancel Line</button>`)
           : `<span class="muted" style="font-size:12px;">Last line - ${pr.status === 'Approved' ? 'use Cancel PR' : 'withdraw the PR'}</span>`))}</td>
     </tr>`);
 };
@@ -1285,7 +1285,8 @@ function summarizePOGroupStatus(lines) {
 // class. Used for both the Documents cell and the action-buttons cell, in
 // both the single-line row and the multi-line group header.
 function poActionsCell(buttonsHtml) {
-  return `<div class="po-actions">${buttonsHtml}</div>`;
+  const ic = iconizeActions(buttonsHtml);
+  return `<div class="po-actions${ic.n ? ' has-icons' : ''}">${ic.html}</div>`;
 }
 function poAddLineForm(poId) {
   const items = window.__PO_ITEMS || [];
@@ -1790,7 +1791,7 @@ window.loadItemPriceHistory = async (itemId, from, to) => {
             <td>${r.quantity}</td>
             <td>₹${fmt(r.rate)}</td>
             <td>${badge(r.status)}</td>
-            ${opts.vendorSelectId ? `<td>${r.vendor_id ? `<button class="btn small outline" type="button" onclick="useVendorFromHistory(${r.vendor_id})">Use this vendor</button>` : ''}</td>` : ''}
+            ${opts.vendorSelectId ? `<td>${r.vendor_id ? actionButtonsCell(`<button class="btn small outline" type="button" onclick="useVendorFromHistory(${r.vendor_id})">Use this vendor</button>`) : ''}</td>` : ''}
           </tr>`)}
       ` : '<p class="muted">No purchase history for this item in the selected range.</p>'}
     `;
