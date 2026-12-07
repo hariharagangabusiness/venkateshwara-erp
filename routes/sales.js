@@ -1459,6 +1459,7 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
         || db.prepare(`SELECT MIN(created_at) AS t FROM approvals WHERE id IN (${approvalIds.map(() => '?').join(',')})`).get(...approvalIds).t)
       : null;
     db.prepare('DELETE FROM fg_dispatch_items WHERE dispatch_id = ?').run(d.id);
+    db.prepare('DELETE FROM fg_dispatch_emails WHERE dispatch_id = ?').run(d.id);
     db.prepare(`DELETE FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ?`).run(d.id);
     db.prepare('DELETE FROM fg_dispatches WHERE id = ?').run(d.id);
     approvalIds.forEach(id => {
@@ -1569,30 +1570,35 @@ const BUNDLE_SLOTS = [
   ['E-Way Bill', 'eway_bill_file'], ['Invoice', 'invoice_file'], ['Transporter Receipt', 'transporter_receipt_file'],
   ['Insurance Copy', 'insurance_file'], ['Packing List', 'packing_list_file'],
 ];
-router.get('/dispatches/:id/customer-bundle', async (req, res) => {
-  const bundle = dispatchBundle(req.params.id);
-  if (!bundle) return res.status(404).json({ error: 'Not found' });
+// Covering letter + the uploaded slot documents as ONE PDF buffer (shared by the download route and Send Email).
+function dispatchBundleSlots(id) {
+  return BUNDLE_SLOTS.map(([label, tag]) => {
+    const row = db.prepare(`SELECT file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ? ORDER BY id DESC LIMIT 1`).get(id, tag);
+    return { label, file: row ? resolveUploadPath(row.file_path) : null };
+  });
+}
+function dispatchFilenameBase(bundle, client) {
+  return { reference: bundle.dispatch.dispatch_no, partyName: client && (client.legal_name || client.name),
+    date: bundle.dispatch.dispatch_date ? localDateFromValue(bundle.dispatch.dispatch_date) : null };
+}
+async function buildCustomerBundle(bundle) {
   const { client, shipTo } = dispatchParty(bundle.dispatch);
   let gen;
   try {
     gen = await generateCustomerCoveringLetterPdf({ dispatch: bundle.dispatch, items: bundle.items, client, shipTo, company: getCompanySettings() });
-    const cover = fs.readFileSync(gen.outPath);
-    const slots = BUNDLE_SLOTS.map(([label, tag]) => {
-      const row = db.prepare(`SELECT file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ? ORDER BY id DESC LIMIT 1`).get(bundle.dispatch.id, tag);
-      return { label, file: row ? resolveUploadPath(row.file_path) : null };
-    });
-    const out = await assembleCustomerBundle(cover, slots);
-    // Filename names the customer, dispatch date, and Customer PO No
-    // alongside the dispatch no - per the owner's ask, the same information
-    // this document's own covering-letter page (page 1 of the bundle) now
-    // also prints in its grid, above.
-    const filename = buildDownloadFilename({
-      docType: 'FG_Dispatch_Bundle',
-      reference: bundle.dispatch.dispatch_no,
-      partyName: client && (client.legal_name || client.name),
-      date: bundle.dispatch.dispatch_date ? localDateFromValue(bundle.dispatch.dispatch_date) : null,
-      version: bundle.dispatch.po_number || undefined,
-    });
+    const out = await assembleCustomerBundle(fs.readFileSync(gen.outPath), dispatchBundleSlots(bundle.dispatch.id));
+    // Filename names the customer, dispatch date, and Customer PO No alongside the dispatch no.
+    const filename = buildDownloadFilename({ docType: 'FG_Dispatch_Bundle', ...dispatchFilenameBase(bundle, client), version: bundle.dispatch.po_number || undefined });
+    return { out, filename };
+  } finally {
+    if (gen) fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {});
+  }
+}
+router.get('/dispatches/:id/customer-bundle', async (req, res) => {
+  const bundle = dispatchBundle(req.params.id);
+  if (!bundle) return res.status(404).json({ error: 'Not found' });
+  try {
+    const { out, filename } = await buildCustomerBundle(bundle);
     res.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${filename}"`,
@@ -1604,8 +1610,103 @@ router.get('/dispatches/:id/customer-bundle', async (req, res) => {
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: e.message });
+  }
+});
+
+// ---- Send Email (fg_dispatch_send workflow) ----
+const DISPATCH_EMAIL_RE = /^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/;
+const splitDispatchEmails = (v) => String(Array.isArray(v) ? v.join(',') : v || '').split(/[,;\s]+/).map(x => x.trim()).filter(Boolean);
+function loadEmailableDispatch(req, res) {
+  const bundle = dispatchBundle(req.params.id);
+  if (!bundle) { res.status(404).json({ error: 'Not found' }); return null; }
+  if (['Cancelled', 'Rejected'].includes(bundle.dispatch.status)) { res.status(400).json({ error: `This dispatch is ${bundle.dispatch.status}; it cannot be emailed.` }); return null; }
+  return bundle;
+}
+// Templates the Send Email window can offer: the Admin-assigned one for this workflow, plus every custom template that only
+// uses placeholders this workflow fills in.
+function dispatchEmailTemplateChoices() {
+  const { getEmailTemplateCatalog, validateTemplateAssignment } = require('../lib/emailTemplates');
+  return getEmailTemplateCatalog().filter(t => t.is_custom && !validateTemplateAssignment('fg_dispatch_send', 'fg_dispatch_send', t.key)).map(t => ({ key: t.key, label: t.label }));
+}
+function dispatchEmailContext(bundle, user) {
+  const d = bundle.dispatch;
+  const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(d.client_id) || {};
+  const proj = d.project_id ? db.prepare('SELECT title FROM projects WHERE id = ?').get(d.project_id) : null;
+  const so = db.prepare('SELECT description FROM sales_orders WHERE id = ?').get(d.sales_order_id) || {};
+  const offer = db.prepare('SELECT contact_person, contact_email FROM offers WHERE sales_order_id = ? ORDER BY id DESC LIMIT 1').get(d.sales_order_id) || {};
+  return {
+    client, contactEmail: offer.contact_email || client.email || '',
+    vars: { dispatch_no: d.dispatch_no || '', so_no: d.order_no || '', client_name: client.name || '',
+      contact_name: offer.contact_person || client.contact_person || client.name || 'Sir / Madam',
+      project_name: (proj && proj.title) || so.description || '', dispatch_date: d.dispatch_date ? formatDate(d.dispatch_date) : '',
+      transporter_name: d.transporter_name || '-', vehicle_no: d.vehicle_no || '-', eway_bill_no: d.eway_bill_no || '-',
+      invoice_number: d.invoice_number || '-', sender_name: user.full_name || user.username || '' },
+  };
+}
+router.get('/dispatches/:id/email-draft', requirePermission('sales_order.manage'), (req, res) => {
+  const bundle = loadEmailableDispatch(req, res); if (!bundle) return;
+  const choices = dispatchEmailTemplateChoices();
+  const want = String(req.query.template || '');
+  const { getEmailTemplate } = require('../lib/emailTemplates');
+  const tpl = want && choices.some(c => c.key === want) ? getEmailTemplate(want) : getWorkflowTemplate('fg_dispatch_send', 'fg_dispatch_send');
+  const ctx = dispatchEmailContext(bundle, req.user);
+  const t = renderTemplate(tpl, ctx.vars);
+  // Channel defaults (Company Settings > System Outbound Channels): extras ride in Cc, or are the only recipients when the
+  // channel's "include default recipients" is off. Same rule sendMail({workflow}) applies, shown here so the sender can edit it.
+  const chan = getEmailChannel(getWorkflowChannel('fg_dispatch_send')) || {};
+  const extras = chan.extra_recipients || [];
+  const onlyExtras = chan.include_default_recipients === false && extras.length;
+  const contact = splitDispatchEmails(ctx.contactEmail);
+  const last = db.prepare('SELECT e.sent_at, u.full_name AS sent_by FROM fg_dispatch_emails e LEFT JOIN users u ON u.id = e.sent_by WHERE e.dispatch_id = ? ORDER BY e.id DESC LIMIT 1').get(bundle.dispatch.id);
+  const slots = dispatchBundleSlots(bundle.dispatch.id).filter(x => x.file);
+  const base = dispatchFilenameBase(bundle, ctx.client);
+  res.json({
+    to: onlyExtras ? extras : contact, cc: onlyExtras ? [] : extras.filter(a => !contact.some(c => c.toLowerCase() === a.toLowerCase())), bcc: [],
+    subject: t.subject, body: t.body, status: bundle.dispatch.status, last_emailed: last || null,
+    templates: choices, template: want && choices.some(c => c.key === want) ? want : '',
+    challan_name: buildDownloadFilename(base), bundle_name: buildDownloadFilename({ docType: 'FG_Dispatch_Bundle', ...base, version: bundle.dispatch.po_number || undefined }),
+    bundle_documents: slots.map(x => x.label),
+  });
+});
+router.post('/dispatches/:id/send-email', requirePermission('sales_order.manage'), async (req, res) => {
+  const bundle = loadEmailableDispatch(req, res); if (!bundle) return;
+  const to = splitDispatchEmails(req.body.to), cc = splitDispatchEmails(req.body.cc), bcc = splitDispatchEmails(req.body.bcc);
+  const subject = String(req.body.subject || '').trim(), body = String(req.body.body || '').trim();
+  if (!to.length) return res.status(400).json({ error: 'Enter at least one recipient in To.' });
+  const bad = [...to, ...cc, ...bcc].filter(a => !DISPATCH_EMAIL_RE.test(a));
+  if (bad.length) return res.status(400).json({ error: 'Invalid email address: ' + bad.join(', ') });
+  if (!subject || !body) return res.status(400).json({ error: 'Subject and message are required.' });
+  const on = (v) => v === true || v === 1 || v === 'true';
+  const wantChallan = on(req.body.attach_challan), wantBundle = on(req.body.attach_bundle);
+  const client = dispatchParty(bundle.dispatch).client;
+  let gen = null;
+  try {
+    const attachments = [], names = [];
+    if (wantChallan) {
+      gen = await generateFgDispatchPdf(bundle.dispatch, bundle.items, client, getCompanySettings());
+      const name = buildDownloadFilename(dispatchFilenameBase(bundle, client));
+      attachments.push({ filename: name, content: fs.readFileSync(gen.outPath), contentType: 'application/pdf' }); names.push(name);
+    }
+    if (wantBundle) {
+      const { out, filename } = await buildCustomerBundle(bundle);
+      attachments.push({ filename, content: out.buffer, contentType: 'application/pdf' }); names.push(filename);
+    }
+    // The window is authoritative (it was pre-filled with the channel defaults), so send through the channel directly.
+    const r = await sendMail({ channel: getWorkflowChannel('fg_dispatch_send'), to: to.join(', '), cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc.join(', ') : undefined,
+      subject, text: body, attachments, skipDefaultCc: true });
+    if (!r.sent) return res.status(502).json({ error: r.reason || 'Email is not configured or failed to send.' });
+    db.transaction(() => {
+      db.prepare('INSERT INTO fg_dispatch_emails (dispatch_id, sent_by, to_addrs, cc_addrs, bcc_addrs, subject, attachments) VALUES (?,?,?,?,?,?,?)')
+        .run(bundle.dispatch.id, req.user.id, to.join(', '), cc.join(', '), bcc.join(', '), subject, names.join('; '));
+      db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+        .run(req.user.id, 'dispatch_emailed', 'fg_dispatch', bundle.dispatch.id, `${localDateTimeStr()} - to ${to.join(', ')}${cc.length ? '; cc ' + cc.join(', ') : ''}; subject "${subject}"; attached: ${names.join('; ') || 'none'}`);
+    })();
+    res.json({ ok: true });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
   } finally {
-    if (gen) fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {});
+    if (gen && gen.tmpDir) fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {});
   }
 });
 router.get('/dispatches/:id/envelope', streamDispatchDoc(generateEnvelopePdf, 'envelope'));

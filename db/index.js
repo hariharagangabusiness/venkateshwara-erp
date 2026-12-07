@@ -1262,6 +1262,14 @@ const MIGRATIONS = [
     created_by INTEGER REFERENCES users(id),
     created_at TEXT DEFAULT (datetime('now','localtime'))
   )`,
+  // Log of every FG Dispatch emailed from the ERP (Send Email); deleted with the dispatch.
+  `CREATE TABLE IF NOT EXISTS fg_dispatch_emails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dispatch_id INTEGER NOT NULL REFERENCES fg_dispatches(id),
+    sent_by INTEGER REFERENCES users(id),
+    sent_at TEXT DEFAULT (datetime('now','localtime')),
+    to_addrs TEXT, cc_addrs TEXT, bcc_addrs TEXT, subject TEXT, attachments TEXT
+  )`,
   `CREATE TABLE IF NOT EXISTS fg_dispatch_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     dispatch_id INTEGER NOT NULL REFERENCES fg_dispatches(id),

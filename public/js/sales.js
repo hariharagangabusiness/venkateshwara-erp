@@ -909,6 +909,7 @@ function renderDispatchRows(dispatches) {
           <a class="btn small green" href="#" onclick="return downloadDispatchDoc(event, ${d.id}, 'customer-bundle')">3. Customer Bundle PDF</a>` : ''}
           <a class="btn small dark-outline" href="#" onclick="return downloadDispatchDoc(event, ${d.id}, 'envelope')">4. Print Envelope</a>
           <a class="btn small outline" href="/api/sales/dispatches/${d.id}/pdf" onclick="return downloadDispatchPdf(event, ${d.id})">Challan</a>
+          ${!['Cancelled', 'Rejected'].includes(d.status) ? `<button class="btn small outline" type="button" onclick="openSendDispatchEmail(${d.id})">Send Email</button>` : ''}
           <button class="btn small outline" type="button" onclick="toggleDispatchDetail(${d.id})">Details</button>
           ${['PendingApproval','InfoRequested'].includes(d.status) ? `<button class="btn small red" type="button" onclick="cancelDispatch(${d.id})">Cancel</button>` : ''}
           ${ME.role === 'Admin' ? `<button class="btn small red" type="button" onclick="openDeleteDispatch(${d.id})">Delete</button>` : ''}
@@ -938,9 +939,52 @@ window.toggleDispatchDetail = async (id) => {
   box.innerHTML = `
     <div class="panel">
       ${dispatch.payment_override_note ? `<p class="msg err">${esc(dispatch.payment_override_note)}</p>` : ''}
+      ${!['Cancelled', 'Rejected'].includes(dispatch.status) ? `<p><button class="btn small" type="button" onclick="openSendDispatchEmail(${id})">Send Email</button></p>` : ''}
       <p><b>Vehicle:</b> ${esc(dispatch.vehicle_no)||'-'} &nbsp; <b>Transporter:</b> ${esc(dispatch.transporter_name)||'-'} &nbsp; <b>E-Way Bill:</b> ${esc(dispatch.eway_bill_no)||'-'} &nbsp; <b>Invoice:</b> ${esc(dispatch.invoice_number)||'-'} &nbsp; <b>Insurance:</b> ${esc(dispatch.insurance_number)||'-'}</p>
       ${tableHTML(['Description', 'Qty', 'Unit', 'HSN'], items, it => `<tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td></tr>`)}
     </div>`;
+};
+// Send Email window (fg_dispatch_send workflow): chip inputs for To / CC / BCC, template picker, attachment choices.
+window.openSendDispatchEmail = async (id) => {
+  try {
+    const d = await api(`/sales/dispatches/${id}/email-draft`);
+    const hasDocs = d.bundle_documents.length > 0;
+    openAppModal('Send Dispatch by Email', `
+      ${['PendingApproval', 'InfoRequested'].includes(d.status) ? `<div class="msg err" style="margin-bottom:8px;">This dispatch is not approved yet (${esc(d.status)}). Check it before sending it to the client.</div>` : ''}
+      ${d.last_emailed ? `<div class="muted" style="margin-bottom:8px;">Last emailed ${esc(fmtDMY(d.last_emailed.sent_at, true))} by ${esc(d.last_emailed.sent_by || '-')}</div>` : ''}
+      <label>To</label>${emailChipsHTML('de-to', d.to)}
+      <label>CC</label>${emailChipsHTML('de-cc', d.cc)}
+      <label>BCC</label>${emailChipsHTML('de-bcc', d.bcc)}
+      ${d.templates.length ? `<label>Template</label><select id="de-tpl" style="width:100%;" onchange="changeDispatchEmailTemplate(${id})"><option value="">Default</option>${d.templates.map(t => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('')}</select>` : ''}
+      <label>Subject</label><input id="de-subject" type="text" style="width:100%;" value="${esc(d.subject)}">
+      <label>Message</label><textarea id="de-body" rows="8" style="width:100%;">${esc(d.body)}</textarea>
+      <label style="display:flex;gap:6px;align-items:center;margin-top:6px;"><input id="de-challan" type="checkbox" checked style="width:auto;"> Attach Dispatch Challan <b>${esc(d.challan_name)}</b></label>
+      <label style="display:flex;gap:6px;align-items:flex-start;margin-top:4px;"><input id="de-bundle" type="checkbox" ${hasDocs ? 'checked' : ''} style="width:auto;margin-top:3px;"> <span>Attach Customer Bundle <b>${esc(d.bundle_name)}</b><br><span class="muted">${hasDocs ? 'Includes: covering letter, ' + esc(d.bundle_documents.join(', ')) : 'Covering letter only - no E-Way Bill, Invoice, Transporter Receipt, Insurance or Packing List uploaded yet'}</span></span></label>
+      <div id="de-err" class="msg err" style="display:none;margin-top:8px;"></div>
+      <div style="margin-top:10px;display:flex;gap:8px;">
+        <button id="de-send" class="btn" type="button" onclick="sendDispatchEmail(${id})">Send</button>
+        <button class="btn outline" type="button" onclick="closeAppModal()">Cancel</button>
+      </div>`);
+  } catch (e) { alert(e.message); }
+};
+window.changeDispatchEmailTemplate = async (id) => {
+  try {
+    const d = await api(`/sales/dispatches/${id}/email-draft?template=${encodeURIComponent(document.getElementById('de-tpl').value)}`);
+    document.getElementById('de-subject').value = d.subject; document.getElementById('de-body').value = d.body;
+  } catch (e) { alert(e.message); }
+};
+window.sendDispatchEmail = async (id) => {
+  const btn = document.getElementById('de-send'), err = document.getElementById('de-err');
+  btn.disabled = true; btn.textContent = 'Generating PDF & sending...'; err.style.display = 'none';
+  try {
+    await api(`/sales/dispatches/${id}/send-email`, { method: 'POST', body: JSON.stringify({
+      to: emailChipsValue('de-to'), cc: emailChipsValue('de-cc'), bcc: emailChipsValue('de-bcc'),
+      subject: document.getElementById('de-subject').value, body: document.getElementById('de-body').value,
+      attach_challan: document.getElementById('de-challan').checked, attach_bundle: document.getElementById('de-bundle').checked }) });
+    closeAppModal();
+    alert('Email sent.');
+    if (document.getElementById('fg-dispatches-rows') && typeof PAGES !== 'undefined') navigate('fg-dispatches');
+  } catch (e) { err.textContent = e.message; err.style.display = ''; btn.disabled = false; btn.textContent = 'Send'; }
 };
 window.downloadDispatchPdf = async (ev, id) => {
   ev.preventDefault();
