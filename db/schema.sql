@@ -702,6 +702,16 @@ BEGIN
   SELECT RAISE(ABORT, 'OFFER_LOCKED: this offer is locked and cannot be deleted');
 END;
 
+-- Log of every Offer emailed from the ERP (Send Email). A separate table, not columns on offers, because the
+-- trg_offers_locked_update trigger above would block stamping a locked offer.
+CREATE TABLE IF NOT EXISTS offer_emails (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  offer_id INTEGER NOT NULL REFERENCES offers(id),
+  sent_by INTEGER REFERENCES users(id),
+  sent_at TEXT DEFAULT (datetime('now','localtime')),
+  to_addrs TEXT, cc_addrs TEXT, bcc_addrs TEXT, subject TEXT, attached_pdf INTEGER DEFAULT 1
+);
+
 -- ===================== USER ACCESS CONTROL =====================
 -- Which sidebar pages a role is allowed to see. Empty for a role = that
 -- role is unrestricted (sees everything it always did) until an Admin

@@ -24,6 +24,8 @@ router.use(authRequired);
 
 const { getUploadsSubdir, resolveUploadPath } = require('../lib/paths');
 const { buildDownloadFilename } = require('../lib/downloadFilename');
+const { sendMail } = require('../lib/mailer');
+const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
 const uploadDir = getUploadsSubdir('offers');
 const upload = makeUpload('offers', 8);
 
@@ -1222,6 +1224,71 @@ router.get('/:id/pdf', async (req, res) => {
   }
 });
 
+// ---- Send Email (offer_send workflow) ----
+// Two-segment paths, so GET /:id cannot shadow them.
+const EMAIL_RE = /^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/;
+const splitEmails = (v) => String(v || '').split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
+function offerEmailContext(full) {
+  const o = full.offer;
+  const total = full.items.reduce((a, b) => a + Number(b.total_price || 0), 0);
+  const [y, m, d] = String(o.offer_date || '').slice(0, 10).split('-');
+  return { offer_no: o.offer_no || '', revision: o.version || 1, client_name: (full.client && full.client.name) || '',
+    contact_name: o.contact_person || (full.client && full.client.name) || 'Sir / Madam', project_name: o.subject || '',
+    total_amount: total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    valid_until: '' /* offers carry no validity date column */, sender_name: '' };
+}
+function loadEmailableOffer(req, res) {
+  const full = getFullOffer(req.params.id);
+  if (!full) { res.status(404).json({ error: 'Not found' }); return null; }
+  if (full.offer.is_template || !canSeeOffer(req.user, full.offer)) { res.status(403).json({ error: 'Access denied' }); return null; }
+  return full;
+}
+router.get('/:id/email-draft', offerPerm(), (req, res) => {
+  const full = loadEmailableOffer(req, res); if (!full) return;
+  const ctx = { ...offerEmailContext(full), sender_name: req.user.full_name || req.user.username || '' };
+  const t = renderTemplate(getWorkflowTemplate('offer_send', 'offer_send'), ctx);
+  const last = db.prepare(`SELECT e.sent_at, u.full_name AS sent_by FROM offer_emails e LEFT JOIN users u ON u.id = e.sent_by WHERE e.offer_id = ? ORDER BY e.id DESC LIMIT 1`).get(full.offer.id);
+  res.json({ to: full.offer.contact_email || (full.client && full.client.email) || '', subject: t.subject, body: t.body,
+    status: full.offer.status, pdf_name: emailPdfName(full), last_emailed: last || null });
+});
+function emailPdfName(full) {
+  return buildDownloadFilename({ docType: 'Offer', reference: full.offer.offer_no, partyName: full.client && full.client.name,
+    date: localDateFromValue(full.offer.offer_date), version: full.offer.version ? 'v' + full.offer.version : undefined });
+}
+router.post('/:id/send-email', offerPerm(), async (req, res) => {
+  const full = loadEmailableOffer(req, res); if (!full) return;
+  const to = splitEmails(req.body.to), cc = splitEmails(req.body.cc), bcc = splitEmails(req.body.bcc);
+  const subject = String(req.body.subject || '').trim(), body = String(req.body.body || '').trim();
+  if (!to.length) return res.status(400).json({ error: 'Enter at least one recipient in To.' });
+  const bad = [...to, ...cc, ...bcc].filter(a => !EMAIL_RE.test(a));
+  if (bad.length) return res.status(400).json({ error: 'Invalid email address: ' + bad.join(', ') });
+  if (!subject || !body) return res.status(400).json({ error: 'Subject and message are required.' });
+  const attach = req.body.attach_pdf !== false && req.body.attach_pdf !== 0 && req.body.attach_pdf !== 'false';
+  let gen = null;
+  try {
+    const attachments = [];
+    if (attach) {
+      gen = await renderOfferPdf(full);
+      attachments.push({ filename: emailPdfName(full), content: fs.readFileSync(gen.outPath), contentType: 'application/pdf' });
+    }
+    const r = await sendMail({ workflow: 'offer_send', to: to.join(', '), cc: cc.length ? cc : undefined, bcc: bcc.length ? bcc.join(', ') : undefined,
+      subject, text: body, attachments, skipDefaultCc: true });
+    if (!r.sent) return res.status(502).json({ error: r.reason || (r.skipped ? 'Not sent: no recipients.' : 'Email is not configured or failed to send.') });
+    db.transaction(() => {
+      db.prepare('INSERT INTO offer_emails (offer_id, sent_by, to_addrs, cc_addrs, bcc_addrs, subject, attached_pdf) VALUES (?,?,?,?,?,?,?)')
+        .run(full.offer.id, req.user.id, to.join(', '), cc.join(', '), bcc.join(', '), subject, attach ? 1 : 0);
+      db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+        .run(req.user.id, 'offer_emailed', 'offer', full.offer.id, `${localDateTimeStr()} - to ${to.join(', ')}${cc.length ? '; cc ' + cc.join(', ') : ''}; subject "${subject}"; PDF ${attach ? 'attached' : 'not attached'}`);
+    })();
+    res.json({ ok: true });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  } finally {
+    if (gen && gen.tmpDir) fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {});
+  }
+});
+
 // Preview of the Sales Order Annexure document, before this Offer has even
 // been confirmed into a Sales Order - genAnnexurePdf()/generateAnnexureDocx()
 // (routes/sales.js's loadAnnexureData()) are both hard-wired to a real
@@ -1497,7 +1564,7 @@ router.delete('/:id', requireRole('Admin'), (req, res) => {
     // over, so it goes with the offer rather than orphaning the FK.
     db.prepare('DELETE FROM section_title_suggestions WHERE offer_id = ? OR offer_item_id IN (SELECT id FROM offer_items WHERE offer_id = ?)').run(existing.id, existing.id);
     // every table with a foreign key to offers.id belongs in this list
-    ['offer_items', 'offer_tech_specs', 'offer_bought_out_items', 'offer_terms', 'offer_annexures', 'offer_equipment_references']
+    ['offer_emails', 'offer_items', 'offer_tech_specs', 'offer_bought_out_items', 'offer_terms', 'offer_annexures', 'offer_equipment_references']
       .forEach(t => db.prepare(`DELETE FROM ${t} WHERE offer_id = ?`).run(existing.id));
     // no foreign keys on these, and an offer id can be reused: nothing may carry over to a later offer (uploaded files stay)
     db.prepare("DELETE FROM attachments WHERE entity_type = 'offer' AND entity_id = ?").run(existing.id);

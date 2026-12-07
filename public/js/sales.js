@@ -2192,6 +2192,7 @@ function offerRowHTML(o) {
   return `<tr><td>${esc(o.offer_no)}</td><td>${esc(o.client_name)}</td><td>${esc(o.lead_enquiry_details) || '-'}</td><td>${esc(o.subject)}</td><td>${fmtDMY(o.offer_date)}</td><td>${badge(o.status)}</td>
     <td>${actionButtonsCell(`
       <button type="button" class="btn small outline" onclick="openOfferBuilder(${o.id})">Open</button>
+      <button type="button" class="btn small outline" onclick="openSendOfferEmail(${o.id})">Send Email</button>
       <button type="button" class="btn small outline" onclick="openCopyOfferPanel(${o.id})">Copy to...</button>
       ${driveLinkHTML(o.workdrive_folder_url)}
       ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small red" onclick="deleteOfferRow(${o.id})">Delete</button>` : ''}
@@ -2665,6 +2666,7 @@ async function renderOfferBuilder(panel) {
       <button type="button" class="btn" onclick="saveOfferHeader()">Save Header</button>
       ${!o.is_template && o.status === 'Draft' ? `<button type="button" class="btn outline" onclick="markOfferSent()">Mark as Sent</button>` : ''}
       <button type="button" class="btn outline" onclick="downloadOfferPdf()">Download PDF</button>
+      ${o.is_template ? '' : `<button type="button" class="btn outline" onclick="openSendOfferEmail(${o.id})">Send Email</button>`}
       ${!o.is_template && o.status !== 'Won' ? `<button type="button" class="btn outline" onclick="downloadOfferAnnexurePreview()">Preview Annexure (PDF)</button>` : ''}
       ${o.is_template ? '' : (o.status !== 'Won' ? `<button type="button" class="btn green" onclick="confirmOffer()">Confirm Order &rarr; Create Sales Order &amp; Queue for Execution</button>` : `<span class="muted">Confirmed as Sales Order #${o.sales_order_id}</span>`)}
       ${!o.is_template && ME.role === 'Admin' ? `<button type="button" class="btn outline" onclick="saveOfferAsTemplate()">Save as Template</button>` : ''}
@@ -2722,6 +2724,36 @@ window.downloadOfferVersionPdf = async (offerId) => {
     const blob = await res.blob();
     openOrDownloadBlob(blob, match ? match[1] : 'offer-v' + offerId + '.pdf');
   } catch (e) { alert(e.message); }
+};
+// Send Email modal (offer_send workflow): To / CC / BCC / Subject / Message pre-filled from the Admin-editable template.
+window.openSendOfferEmail = async (id) => {
+  try {
+    const d = await api(`/offers/${id}/email-draft`);
+    openAppModal('Send Offer by Email', `
+      ${d.status === 'Draft' ? `<div class="msg err" style="margin-bottom:8px;">This offer is still a Draft. Check it before sending it to the client.</div>` : ''}
+      ${d.last_emailed ? `<div class="muted" style="margin-bottom:8px;">Last emailed ${esc(fmtDMY(d.last_emailed.sent_at))} by ${esc(d.last_emailed.sent_by || '-')}</div>` : ''}
+      <label>To (comma-separated)</label><input id="oe-to" type="text" style="width:100%;" value="${esc(d.to)}">
+      <label>CC</label><input id="oe-cc" type="text" style="width:100%;">
+      <label>BCC</label><input id="oe-bcc" type="text" style="width:100%;">
+      <label>Subject</label><input id="oe-subject" type="text" style="width:100%;" value="${esc(d.subject)}">
+      <label>Message</label><textarea id="oe-body" rows="9" style="width:100%;">${esc(d.body)}</textarea>
+      <label style="display:flex;gap:6px;align-items:center;margin-top:6px;"><input id="oe-attach" type="checkbox" checked style="width:auto;"> Attach <b>${esc(d.pdf_name)}</b></label>
+      <div id="oe-err" class="msg err" style="display:none;margin-top:8px;"></div>
+      <div style="margin-top:10px;display:flex;gap:8px;">
+        <button id="oe-send" class="btn" type="button" onclick="sendOfferEmail(${id})">Send</button>
+        <button class="btn outline" type="button" onclick="closeAppModal()">Cancel</button>
+      </div>`);
+  } catch (e) { alert(e.message); }
+};
+window.sendOfferEmail = async (id) => {
+  const btn = document.getElementById('oe-send'), err = document.getElementById('oe-err');
+  const v = (k) => document.getElementById(k).value;
+  btn.disabled = true; btn.textContent = 'Generating PDF & sending...'; err.style.display = 'none';
+  try {
+    await api(`/offers/${id}/send-email`, { method: 'POST', body: JSON.stringify({ to: v('oe-to'), cc: v('oe-cc'), bcc: v('oe-bcc'), subject: v('oe-subject'), body: v('oe-body'), attach_pdf: document.getElementById('oe-attach').checked }) });
+    closeAppModal();
+    alert('Email sent.');
+  } catch (e) { err.textContent = e.message; err.style.display = ''; btn.disabled = false; btn.textContent = 'Send'; }
 };
 window.downloadOfferPdf = async () => {
   try {
