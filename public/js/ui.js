@@ -907,24 +907,64 @@ const ICO = {
   truck: '<path d="M1.5 4h8v6.5h-8zM9.5 6.5h3l2 2.2v1.8h-5"/><circle cx="4.5" cy="12" r="1.3"/><circle cx="11.5" cy="12" r="1.3"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   chev: '<path d="M6 3.5L10.5 8 6 12.5"/>',
+  paperclip: '<path d="M12.5 7.5l-4.6 4.6a2.6 2.6 0 0 1-3.7-3.7l5-5a1.8 1.8 0 0 1 2.6 2.6l-5 5a.9.9 0 0 1-1.3-1.3l4.3-4.3"/>',
+  clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.3 1.5"/>',
+  trend: '<path d="M2 12l4-4.5 3 2.5 5-6M10.5 4H14v3.5"/>',
+  ledger: '<path d="M3 2.5h8a2 2 0 0 1 2 2v9H5a2 2 0 0 1-2-2zM3 11.5a2 2 0 0 1 2-2h8M6 5.5h4"/>',
+  fileWord: '<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3M5.8 8l1 4 1.2-3 1.2 3 1-4"/>',
+  filePdf: '<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3M6 12.5v-4h1.2a1 1 0 0 1 0 2H6M9.2 8.5v4"/>',
+  filePlus: '<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3M8 7.5v4M6 9.5h4"/>',
+  docText: '<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3M6 8h4M6 10.5h4"/>',
+  list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.1M2.5 8h.1M2.5 12h.1"/>',
+  activity: '<path d="M1.5 8h3l2-5 3 10 2-5h3"/>',
+  send: '<path d="M14 2L7 9M14 2l-4.5 12-2.5-5.5L1.5 6z"/>',
+  undo: '<path d="M5 3L2 6l3 3"/><path d="M2.5 6H10a3.5 3.5 0 0 1 0 7H6"/>',
+  info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.5V11M8 5.2h.01"/>',
+  inbox: '<path d="M2 9l1.8-5.5h8.4L14 9v4H2zM2 9h3.5l.5 1.5h4L10.5 9H14M8 2.5v4M6.3 5l1.7 1.7L9.7 5"/>',
+  outbox: '<path d="M2 9l1.8-5.5h8.4L14 9v4H2zM2 9h3.5l.5 1.5h4L10.5 9H14M8 7V2.5M6.3 4.2L8 2.5l1.7 1.7"/>',
+  quote: '<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/><path d="M5.5 6h5M5.5 8h3"/>',
+  rotate: '<path d="M2.5 8a5.5 5.5 0 1 0 1.8-4M2.5 2.5V5H5"/>',
+  minus: '<circle cx="8" cy="8" r="6"/><path d="M5.5 8h5"/>',
   refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5"/>',
   filter: '<path d="M2 3.5h12l-4.5 5.5v4l-3-1.5V9z"/>',
   upload: '<path d="M8 10V2.5M4.5 5.5L8 2l3.5 3.5M2.5 9v4.5h11V9"/>',
 };
 const icoSvg = (k) => `<svg viewBox="0 0 16 16" aria-hidden="true">${ICO[k]}</svg>`;
 const ICON_RULES = [
+  // flow:false = a document / info / state shortcut, not a step in a workflow: no sequence chevrons next to it
   { re: /e-?mail|send mail/i, ico: 'mail', tone: 'blue' },
   { re: /print|envelope/i, ico: 'printer', tone: 'blue' },
   { re: /bundle/i, ico: 'stack', tone: 'blue' },
   { re: /challan/i, ico: 'doc', tone: 'blue' },
-  { re: /pdf|download|covering/i, ico: 'download', tone: 'blue' },
+  { re: /price history/i, ico: 'trend', flow: false },
+  { re: /history/i, ico: 'clock', flow: false },
+  { re: /\bpdf\b/i, ico: 'filePdf', tone: 'blue', flow: false },
+  { re: /\bword\b/i, ico: 'fileWord', tone: 'blue', flow: false },
+  { re: /download|covering/i, ico: 'download', tone: 'blue' },
+  { re: /annexure/i, ico: 'filePlus', flow: false },
+  { re: /^attach/i, ico: 'paperclip', flow: false },
+  { re: /ledger/i, ico: 'ledger', flow: false },
+  { re: /^(commercial )?terms$|^lines$|^items$/i, ico: 'list', flow: false },
+  { re: /customer po/i, ico: 'docText', flow: false },
+  { re: /^activities$/i, ico: 'activity', flow: false },
   { re: /^(edit|update|modify|amend)\b/i, ico: 'edit', tone: 'blue' },
   { re: /^(view|open|details?|show)\b/i, ico: 'eye' },
   { re: /^(copy|repeat|duplicate|clone)\b/i, ico: 'copy' },
   { re: /^(delete|remove)\b/i, ico: 'trash', tone: 'red' },
-  { re: /^(cancel|reject|decline)\b/i, ico: 'x', tone: 'red' },
-  { re: /^(approve|accept|mark received)\b/i, ico: 'check', tone: 'green' },
+  { re: /^(revoke|cancel|reject|decline)\b/i, ico: 'x', tone: 'red' },
+  { re: /^(short ship|close)\b/i, ico: 'minus', tone: 'red' },
+  { re: /^(approve|accept|mark received|mark done|use this vendor|save)\b/i, ico: 'check', tone: 'green' },
   { re: /request vehicle/i, ico: 'truck', tone: 'blue' },
+  { re: /^(withdraw|send back)\b/i, ico: 'undo' },
+  { re: /^provide info/i, ico: 'info', tone: 'blue' },
+  { re: /^(re)?submit\b/i, ico: 'send', tone: 'blue' },
+  { re: /quotes \/ rfq|^rfq/i, ico: 'quote', tone: 'blue' },
+  { re: /record receipt|^receive|grn/i, ico: 'inbox', tone: 'blue' },
+  { re: /^issue\b/i, ico: 'outbox', tone: 'blue' },
+  { re: /^(generate|create)\b/i, ico: 'filePlus', tone: 'blue' },
+  { re: /^make\b/i, ico: 'rotate' },
+  { re: /^mark (paid|sent|received)/i, ico: 'check', tone: 'green' },
+  { re: /^(reopen|reactivate)\b/i, ico: 'rotate', tone: 'green' },
 ];
 function iconizeActions(html) {
   const t = document.createElement('template'); t.innerHTML = html; let n = 0;
@@ -937,6 +977,7 @@ function iconizeActions(html) {
     if (!r) return;
     b.classList.add('icon-btn'); b.dataset.ic = '1'; b.dataset.tip = label; b.setAttribute('aria-label', label);
     if (r.tone) b.dataset.tone = r.tone;
+    if (r.flow === false) b.dataset.flow = '0';
     // both faces live in the button; the Icons | Buttons style (html[data-as]) decides which one shows
     b.innerHTML = `<span class="ic-svg">${icoSvg(r.ico)}</span><span class="ic-text">${esc(raw)}</span>`;
     n++; made.push(b);
@@ -945,11 +986,12 @@ function iconizeActions(html) {
     // destructive actions go last behind a hairline; consecutive workflow icons get a forward chevron between them
     const top = made.filter(b => b.parentNode === t.content);
     const danger = top.filter(b => b.dataset.tone === 'red');
-    const flow = top.filter(b => b.dataset.tone !== 'red');
+    const flow = top.filter(b => b.dataset.tone !== 'red' && b.dataset.flow !== '0');
+    const quiet = top.filter(b => b.dataset.tone !== 'red' && b.dataset.flow === '0');
     const chev = () => { const i = document.createElement('i'); i.className = 'seq-arrow'; i.setAttribute('aria-hidden', 'true'); i.innerHTML = icoSvg('chev'); return i; };
     flow.forEach(b => { const prev = b.previousElementSibling; if (prev && flow.includes(prev)) b.before(chev()); });
     if (danger.length) {
-      if (flow.length) { const d = document.createElement('i'); d.className = 'seq-div'; d.setAttribute('aria-hidden', 'true'); t.content.appendChild(d); }
+      if (flow.length || quiet.length) { const d = document.createElement('i'); d.className = 'seq-div'; d.setAttribute('aria-hidden', 'true'); t.content.appendChild(d); }
       danger.forEach(b => t.content.appendChild(b));
     }
   }
@@ -957,7 +999,7 @@ function iconizeActions(html) {
 }
 // A chevron or divider that lands at the end (or start) of a wrapped line is hidden, so wrapping never leaves an orphan.
 function fixSeqMarks() {
-  document.querySelectorAll('.row-actions.has-icons').forEach(row => {
+  document.querySelectorAll('.row-actions.has-icons,.po-actions.has-icons').forEach(row => {
     if (!row.offsetParent) return;
     row.querySelectorAll('.seq-arrow,.seq-div').forEach(m => m.classList.remove('eol'));
     row.querySelectorAll('.seq-arrow,.seq-div').forEach(m => {
@@ -1017,6 +1059,12 @@ window.addEventListener('resize', () => requestAnimationFrame(fixSeqMarks));
   let queued = false;
   const run = () => { queued = false; scan(document.body); fixSeqMarks(); };
   new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(run); } }).observe(document.documentElement, { childList: true, subtree: true });
+  // panels / tabs that are shown by toggling a class only change layout, so arrows are re-checked then too (our own .eol toggles are ignored)
+  let seqQueued = false;
+  new MutationObserver((ms) => {
+    if (seqQueued || ms.every(m => m.target.classList && (m.target.classList.contains('seq-arrow') || m.target.classList.contains('seq-div')))) return;
+    seqQueued = true; requestAnimationFrame(() => { seqQueued = false; fixSeqMarks(); });
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'hidden'], subtree: true });
 })();
 
 document.addEventListener('DOMContentLoaded', () => setActionStyle(document.documentElement.dataset.as));

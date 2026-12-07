@@ -1783,7 +1783,7 @@ PAGES['purchase-invoices'] = async (el) => {
         <tr><td>${esc(g.po_no)}</td><td>${esc(g.item_name)||'-'}</td><td>${esc(g.vendor_name)||'-'}</td><td>${fmt(g.billable_qty)}</td>
         <td>${esc(g.vendor_invoice_no)||'-'}${g.vendor_invoice_date ? ' (' + esc(g.vendor_invoice_date) + ')' : ''}</td>
         <td>${g.vendor_invoiced_rate != null ? '₹' + fmt(g.vendor_invoiced_rate) : '-'}</td>
-        <td><button class="btn small" type="button" onclick='prefillFromReadyToBill(${JSON.stringify(g)})'>Create Invoice</button></td></tr>`)}
+        <td>${actionButtonsCell(`<button class="btn small" type="button" onclick='prefillFromReadyToBill(${JSON.stringify(g)})'>Create Invoice</button>`)}</td></tr>`)}
     `)}
     ${collapsiblePanel('purchase-invoices-list', `Purchase Invoices (${invoices.length})`, `
       ${tableHTML(['Invoice No', 'Vendor', 'Vendor Bill No', 'PO', 'Taxable', 'GST', 'TDS', 'Net Payable', 'Paid', 'Due', 'Status', ''], invoices, i => `
@@ -1802,7 +1802,7 @@ PAGES['purchase-invoices'] = async (el) => {
       ${tableHTML(['Credit Note No', "Vendor's CN No", 'Vendor', 'Against Invoice', 'Taxable', 'GST', 'Total', 'Status', ''], creditNotes, c => `
         <tr><td>${esc(c.credit_note_no)}</td><td>${esc(c.vendor_credit_note_no)||'-'}</td><td>${esc(c.vendor_name)}</td><td>${esc(c.purchase_invoice_no)}</td>
         <td>₹${fmt(c.taxable_value)}</td><td>₹${fmt(c.cgst + c.sgst + c.igst)}</td><td>₹${fmt(c.total_value)}</td><td>${badge(c.status)}</td>
-        <td>${c.status === 'Active' ? `<button class="btn small outline" type="button" onclick="cancelCreditNote(${c.id})">Cancel</button>` : ''}</td></tr>`)}
+        <td>${c.status === 'Active' ? actionButtonsCell(`<button class="btn small outline" type="button" onclick="cancelCreditNote(${c.id})">Cancel</button>`) : ''}</td></tr>`)}
     `)}
     ${collapsiblePanel('pending-purchase-bills', `Pending Purchase Bills (${pendingBills.length})`, `
       <p class="muted">Booked-but-unpaid vendor bills, with how overdue each is against that vendor's own payment-terms days.</p>

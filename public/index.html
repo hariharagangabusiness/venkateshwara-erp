@@ -198,8 +198,8 @@
   .ic-text{display:none;}
   html[data-as=buttons] .ic-text{display:inline;}
   html[data-as=buttons] .ic-svg,html[data-as=buttons] .seq-arrow,html[data-as=buttons] .seq-div{display:none!important;}
-  html[data-as=icons] .row-actions.has-icons{display:flex!important;flex-wrap:wrap;gap:6px;align-items:center;min-width:0!important;grid-template-columns:none!important;}
-  html[data-as=icons] .row-actions.has-icons .btn.small:not(.icon-btn){width:auto!important;}
+  html[data-as=icons] .row-actions.has-icons,html[data-as=icons] .po-actions.has-icons{display:flex!important;flex-wrap:wrap;gap:6px;align-items:center;min-width:0!important;grid-template-columns:none!important;}
+  html[data-as=icons] .row-actions.has-icons .btn.small:not(.icon-btn),html[data-as=icons] .po-actions.has-icons .btn.small:not(.icon-btn){width:auto!important;}
   html[data-as=icons] .btn.icon-btn{width:30px!important;height:30px!important;min-height:0!important;padding:0!important;border-radius:7px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;
     background:#fff!important;border:1px solid #d9dee6!important;color:#5b6676!important;box-shadow:none;cursor:pointer;text-decoration:none;flex:0 0 30px;transition:background .12s,color .12s,border-color .12s;}
   html[data-as=icons] .btn.icon-btn .ic-text{display:none;}
@@ -226,7 +226,7 @@
   .as-toggle{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#fff;}
   .as-toggle button{border:0;background:none;padding:5px 10px;font-size:12.5px;color:var(--muted);cursor:pointer;font-family:inherit;}
   .as-toggle button.on{background:#007AFF;color:#fff;}
-  @media (max-width:768px){html[data-as=icons] .btn.icon-btn{width:34px!important;height:34px!important;flex-basis:34px;}html[data-as=icons] .row-actions.has-icons{gap:8px;}.as-toggle button{padding:4px 7px;font-size:11.5px;}.userinfo{flex-wrap:wrap;justify-content:flex-end;row-gap:6px;}.as-toggle{order:5;}}
+  @media (max-width:768px){html[data-as=icons] .btn.icon-btn{width:34px!important;height:34px!important;flex-basis:34px;}html[data-as=icons] .row-actions.has-icons,html[data-as=icons] .po-actions.has-icons{gap:8px;}.as-toggle button{padding:4px 7px;font-size:11.5px;}.userinfo{flex-wrap:wrap;justify-content:flex-end;row-gap:6px;}.as-toggle{order:5;}}
   /* Anchor styled as a button (2026-10-20, multi-action table cells) -
      some row actions are real links (a document download, a PDF preview)
      that must keep their href, so they can't become <button>s. Giving
