@@ -832,6 +832,7 @@ PAGES['service-reports-dashboard'] = async (el) => {
       ${statCard('sr_total', d.total, 'Total Requests')}
     </div>
     <div id="stat-detail"></div>
+    ${collapsiblePanel('service-tech-metrics', 'Technician Monthly &amp; Quarterly Summary', '<div id="tech-metrics-body"><div class="muted">Loading...</div></div>')}
     <div class="panel"><h3>Trend by Month</h3>
       ${tableHTML(['Month', 'Count'], Object.entries(d.byMonth).sort(), ([m,c]) => `<tr><td>${esc(m)}</td><td>${c}</td></tr>`)}
     </div>
@@ -841,6 +842,59 @@ PAGES['service-reports-dashboard'] = async (el) => {
     <div class="panel"><h3>Trend by Year</h3>
       ${tableHTML(['Year', 'Count'], Object.entries(d.byYear).sort(), ([y,c]) => `<tr><td>${esc(y)}</td><td>${c}</td></tr>`)}
     </div>`;
+  loadTechMetrics();
+};
+
+// ---- Technician Monthly & Quarterly Summary (panel on Service Reports Dashboard) ----
+// Indian FY quarters (Q1 Apr-Jun ... Q4 Jan-Mar); the quarter key is "<FY start year>-Q<n>".
+let TECH_PERIOD = 'monthly', TECH_KEY = null;
+function techQuarterOptions() {
+  const t = new Date(), y = t.getFullYear(), mo = t.getMonth() + 1;
+  let fy = mo >= 4 ? y : y - 1, q = Math.floor((mo >= 4 ? mo - 4 : mo + 8) / 3) + 1;
+  const out = [];
+  for (let i = 0; i < 8; i++) { out.push([`${fy}-Q${q}`, `FY${fy}-${String(fy + 1).slice(2)} Q${q}`]); if (--q === 0) { q = 4; fy--; } }
+  return out;
+}
+function fmtMinutes(m) {
+  if (m === null || m === undefined) return '-';
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+const techRupees = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+window.loadTechMetrics = async (period, key) => {
+  const box = document.getElementById('tech-metrics-body'); if (!box) return;
+  if (period) { if (period !== TECH_PERIOD) TECH_KEY = null; TECH_PERIOD = period; }
+  if (key) TECH_KEY = key;
+  try {
+    const qs = TECH_KEY ? `&${TECH_PERIOD === 'quarterly' ? 'quarter' : 'month'}=${encodeURIComponent(TECH_KEY)}` : '';
+    const d = await api(`/service/technician-metrics?period=${TECH_PERIOD}${qs}`);
+    TECH_KEY = d.key;
+    const picker = TECH_PERIOD === 'quarterly'
+      ? `<select onchange="loadTechMetrics(null, this.value)">${techQuarterOptions().map(([v, l]) => `<option value="${v}" ${v === d.key ? 'selected' : ''}>${l}</option>`).join('')}</select>`
+      : `<input type="month" value="${esc(d.key)}" onchange="if(this.value)loadTechMetrics(null, this.value)">`;
+    const cols = [{ label: 'Technician', field: 'name' }, { label: 'Schedules Attended', field: 'schedules', type: 'number' },
+      { label: 'Avg Time at Site (Start → Complete)', field: 'avg_minutes', type: 'number' }, { label: 'Amount Collected (₹)', field: 'collected', type: 'number' }];
+    const row = r => `<tr><td data-label="Technician">${esc(r.name)}</td><td data-label="Schedules Attended">${r.schedules}</td>
+      <td data-label="Avg Time at Site">${fmtMinutes(r.avg_minutes)}${r.timed_visits ? ` <span class="muted">(n=${r.timed_visits})</span>` : ''}</td><td data-label="Amount Collected">${techRupees(r.collected)}</td></tr>`;
+    box.innerHTML = `
+      <style>@media (max-width:600px){#tech-metrics-body table th,#tech-metrics-body table td{padding:8px 5px;font-size:12px;white-space:normal;}#tech-metrics-body .cards .card{flex:1 1 40%;}}</style>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <button type="button" class="btn small ${TECH_PERIOD === 'monthly' ? '' : 'outline'}" onclick="loadTechMetrics('monthly')">Monthly</button>
+        <button type="button" class="btn small ${TECH_PERIOD === 'quarterly' ? '' : 'outline'}" onclick="loadTechMetrics('quarterly')">Quarterly</button>
+        ${picker}
+        <span class="muted">${esc(d.label)}: ${fmtDMY(d.from)} - ${fmtDMY(d.to_inclusive)}</span>
+      </div>
+      <div class="cards">
+        <div class="card"><div class="num">${d.totals.schedules}</div><div class="label">Schedules Attended</div></div>
+        <div class="card"><div class="num">${techRupees(d.totals.collected)}</div><div class="label">Amount Collected</div></div>
+        <div class="card"><div class="num">${fmtMinutes(d.totals.avg_minutes)}</div><div class="label">Avg Time at Site${d.totals.timed_visits ? ` (n=${d.totals.timed_visits})` : ''}</div></div>
+      </div>
+      <div id="tech-table">${sortableTableHTML('tech-metrics', cols, d.technicians, row, h => { document.getElementById('tech-table').innerHTML = h; })}</div>
+      <p class="muted" style="margin:8px 0 14px;font-size:12px;">Collections are based on approved service reports (Approved or Submitted to Accounts), dated by approval. Avg site duration is the elapsed time from the first site start to completion across the n timed visits in the period; visits without a start and completion record are left out of the average.</p>
+      <h4 style="margin:0 0 6px;">${TECH_PERIOD === 'quarterly' ? 'Last 4 quarters' : 'Last 6 months'}</h4>
+      ${tableHTML(['Period', 'Schedules', 'Avg Time at Site', 'Amount Collected (₹)'], d.trend, t => `<tr><td data-label="Period">${esc(t.label)}</td><td data-label="Schedules">${t.schedules}</td><td data-label="Avg Time at Site">${fmtMinutes(t.avg_minutes)}${t.timed_visits ? ` <span class="muted">(n=${t.timed_visits})</span>` : ''}</td><td data-label="Amount Collected">${techRupees(t.collected)}</td></tr>`)}`;
+  } catch (e) { box.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };
 
 // ===================== Service Centers (Round 7) =====================
