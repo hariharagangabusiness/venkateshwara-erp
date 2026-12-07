@@ -192,6 +192,41 @@
      every row in the column resolves to the same track list. */
   .po-actions, .row-actions{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:8px;align-items:center;}
   .po-actions .btn.small, .row-actions .btn.small{width:100%;text-align:center;white-space:normal;line-height:1.3;}
+  /* Apple-style icon actions (iconizeActions in ui.js). html[data-as] = "icons" (default) | "buttons", set from
+     localStorage erp_action_style. Each converted button holds BOTH a .ic-svg and the original .ic-text, so switching style is
+     pure CSS and every click handler stays attached. In buttons mode none of the rules below apply. */
+  .ic-text{display:none;}
+  html[data-as=buttons] .ic-text{display:inline;}
+  html[data-as=buttons] .ic-svg,html[data-as=buttons] .seq-arrow,html[data-as=buttons] .seq-div{display:none!important;}
+  html[data-as=icons] .row-actions.has-icons{display:flex!important;flex-wrap:wrap;gap:6px;align-items:center;min-width:0!important;grid-template-columns:none!important;}
+  html[data-as=icons] .row-actions.has-icons .btn.small:not(.icon-btn){width:auto!important;}
+  html[data-as=icons] .btn.icon-btn{width:30px!important;height:30px!important;min-height:0!important;padding:0!important;border-radius:7px;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;
+    background:#fff!important;border:1px solid #d9dee6!important;color:#5b6676!important;box-shadow:none;cursor:pointer;text-decoration:none;flex:0 0 30px;transition:background .12s,color .12s,border-color .12s;}
+  html[data-as=icons] .btn.icon-btn .ic-text{display:none;}
+  .ic-svg{display:inline-flex;}
+  .ic-svg svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;}
+  html[data-as=icons] .btn.icon-btn:hover,html[data-as=icons] .btn.icon-btn:focus-visible{background:#f2f4f7!important;}
+  html[data-as=icons] .btn.icon-btn[data-tone=blue]:hover,html[data-as=icons] .btn.icon-btn[data-tone=blue]:focus-visible{color:#007AFF!important;border-color:#b3d4ff!important;background:#eef6ff!important;}
+  html[data-as=icons] .btn.icon-btn[data-tone=green]:hover,html[data-as=icons] .btn.icon-btn[data-tone=green]:focus-visible{color:#1f9d55!important;border-color:#b7e4c7!important;background:#eefaf2!important;}
+  html[data-as=icons] .btn.icon-btn[data-tone=red]:hover,html[data-as=icons] .btn.icon-btn[data-tone=red]:focus-visible{color:#d9342b!important;border-color:#f5c2be!important;background:#fff0ef!important;}
+  html[data-as=icons] .btn.icon-btn:focus-visible{outline:2px solid #007AFF;outline-offset:1px;}
+  /* sequence arrows between workflow icons; a hairline divider before the destructive ones */
+  .seq-arrow{display:inline-flex;flex:0 0 12px;width:12px;height:12px;color:#aab2bf;pointer-events:none;margin:0 -2px;}
+  .seq-arrow svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
+  .seq-div{display:inline-block;flex:0 0 1px;width:1px;height:18px;background:#d9dee6;margin:0 3px;pointer-events:none;}
+  .seq-arrow.eol,.seq-div.eol{visibility:hidden;}
+  .btn.cta-pill .ic-svg svg{width:14px;height:14px;stroke-width:1.8;}
+  .btn.cta-pill .ic-svg{vertical-align:-2px;margin-right:4px;}
+  .icon-overlay-tip{position:fixed;z-index:400;pointer-events:none;background:rgba(28,30,36,.92);color:#fff;font:500 13px/1 -apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;
+    padding:7px 10px;border-radius:8px;white-space:nowrap;opacity:0;transition:opacity 60ms linear;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);box-shadow:0 4px 14px rgba(0,0,0,.22);}
+  .icon-overlay-tip.show{opacity:1;}
+  .icon-overlay-tip::after{content:'';position:absolute;width:8px;height:8px;background:inherit;transform:rotate(45deg);left:var(--ax,50%);margin-left:-4px;}
+  .icon-overlay-tip[data-side=top]::after{bottom:-3px;}.icon-overlay-tip[data-side=bottom]::after{top:-3px;}
+  /* Icons | Buttons segmented toggle (top bar) */
+  .as-toggle{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#fff;}
+  .as-toggle button{border:0;background:none;padding:5px 10px;font-size:12.5px;color:var(--muted);cursor:pointer;font-family:inherit;}
+  .as-toggle button.on{background:#007AFF;color:#fff;}
+  @media (max-width:768px){html[data-as=icons] .btn.icon-btn{width:34px!important;height:34px!important;flex-basis:34px;}html[data-as=icons] .row-actions.has-icons{gap:8px;}.as-toggle button{padding:4px 7px;font-size:11.5px;}.userinfo{flex-wrap:wrap;justify-content:flex-end;row-gap:6px;}.as-toggle{order:5;}}
   /* Anchor styled as a button (2026-10-20, multi-action table cells) -
      some row actions are real links (a document download, a PDF preview)
      that must keep their href, so they can't become <button>s. Giving
@@ -501,6 +536,7 @@
   .pdfd-token-btn:hover{background:var(--bg);}
   .pdfd-gjs-wrap{border:1px solid var(--border);border-radius:6px;overflow:hidden;}
 </style>
+<script>document.documentElement.dataset.as = localStorage.getItem('erp_action_style') === 'buttons' ? 'buttons' : 'icons';</script>
 </head>
 <body>
 
@@ -550,6 +586,7 @@
         <button class="hamburger-btn" id="hamburger-btn" onclick="toggleSidebarDrawer()" aria-label="Toggle navigation"><span></span></button>
         <h2 id="page-title" style="flex:1">Dashboard</h2>
         <div class="userinfo">
+          <div class="as-toggle" role="group" aria-label="Action button style"><button type="button" data-as-btn="icons" onclick="setActionStyle('icons')">Icons</button><button type="button" data-as-btn="buttons" onclick="setActionStyle('buttons')">Buttons</button></div>
           <button class="logout-btn" id="bell-btn" onclick="openNotifications()" aria-label="Notifications" title="Notifications">&#128276;<span class="nav-badge" id="bell-count" style="display:none;"></span></button>
           <span><b id="user-name"></b> &middot; <span id="user-role"></span></span>
           <button class="logout-btn" onclick="openChangePasswordModal()">Change Password</button>
