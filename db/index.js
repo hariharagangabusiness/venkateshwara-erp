@@ -49,6 +49,7 @@ const MIGRATIONS = [
   // approval_chain_steps.requires_supervisor keeps its historical meaning "HOD only" (every bootstrap
   // writes it); requires_team_supervisor = "Supervisor only" (falls back to HOD). See lib/approvals.js.
   `ALTER TABLE users ADD COLUMN is_hod INTEGER DEFAULT 0`,
+  `ALTER TABLE users ADD COLUMN default_delegate_id INTEGER REFERENCES users(id)`,
   `ALTER TABLE approval_chain_steps ADD COLUMN requires_team_supervisor INTEGER DEFAULT 0`,
   `ALTER TABLE employees ADD COLUMN employment_type TEXT DEFAULT 'Full-time'`,
   `ALTER TABLE employees ADD COLUMN permanent_address TEXT`,
@@ -2146,6 +2147,29 @@ function migrateCopySupervisorToHod() {
   raw.prepare(`INSERT INTO settings (key, value) VALUES ('hod_split_backfilled', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
 }
 migrateCopySupervisorToHod();
+
+// Who is acting for which HOD TODAY (lib/hodDelegation.js is the only reader).
+// Rebuilt every boot so a definition change always lands. 'localtime' = IST
+// (server.js sets TZ first). Only an active Supervisor of the HOD's current
+// department counts, so stale rows go inert without a scheduler.
+raw.exec(`DROP VIEW IF EXISTS active_hod_delegations`);
+raw.exec(`
+  CREATE VIEW active_hod_delegations AS
+  SELECT x.hod_user_id, x.delegate_user_id, x.source, x.ref_id, x.to_date
+  FROM (
+    SELECT hod_user_id, delegate_user_id, 'manual' AS source, id AS ref_id, to_date FROM hod_delegations
+    WHERE ended_at IS NULL AND from_date <= date('now','localtime')
+      AND (to_date IS NULL OR to_date = '' OR to_date >= date('now','localtime'))
+    UNION ALL
+    SELECT u.id, u.default_delegate_id, 'leave', lr.id, lr.to_date
+    FROM users u JOIN leave_requests lr ON lr.employee_id = u.employee_id
+    WHERE u.default_delegate_id IS NOT NULL AND lr.status = 'Approved'
+      AND lr.from_date <= date('now','localtime') AND lr.to_date >= date('now','localtime')
+  ) x
+  JOIN users h ON h.id = x.hod_user_id AND h.is_hod = 1 AND h.is_active = 1
+  JOIN users d ON d.id = x.delegate_user_id AND d.is_supervisor = 1 AND d.is_active = 1
+    AND d.department_id = h.department_id AND d.id != h.id
+`);
 
 // ---- Round 40: Offer immutability - child-table triggers ----
 // offers' own two triggers live in schema.sql; these four child tables all

@@ -1077,6 +1077,22 @@ CREATE TABLE IF NOT EXISTS backup_runs (
 
 -- ===================== AUDIT LOG =====================
 
+-- HOD out-of-office delegation (2026-12-07): an HOD (or Admin) hands HOD
+-- authority to a Supervisor of the same department for a date range
+-- (to_date NULL = until ended). Live state = the active_hod_delegations view
+-- built in db/index.js (also covers approved leave via users.default_delegate_id).
+CREATE TABLE IF NOT EXISTS hod_delegations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hod_user_id INTEGER NOT NULL REFERENCES users(id),
+  delegate_user_id INTEGER NOT NULL REFERENCES users(id),
+  from_date TEXT NOT NULL,
+  to_date TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now','localtime')),
+  ended_at TEXT,
+  ended_by INTEGER REFERENCES users(id)
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER REFERENCES users(id),

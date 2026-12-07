@@ -744,6 +744,7 @@ PAGES.users = async (el) => {
   const roles = await api('/masters/roles');
   const depts = await api('/masters/departments');
   const freeEmployees = await api('/masters/employees-without-login');
+  const dlg = await api('/approvals/delegations');
   window.__FREE_EMPLOYEES = freeEmployees;
   window.__USER_ROLES = roles; window.__USER_DEPTS = depts; window.__USER_CACHE = users;
   el.innerHTML = `
@@ -781,8 +782,19 @@ PAGES.users = async (el) => {
           <button class="btn small outline" onclick="linkUserEmployee(${u.id})">${u.employee_id ? 'Change Link' : 'Link Employee'}</button>
         `)}</td></tr>`)}
     `)}
+    ${hodDelegationsPanelHTML(dlg)}
     <div class="panel" id="user-edit-panel" style="display:none;"><h3>Edit User</h3><div id="user-edit-body"></div></div>`;
 };
+// Admin view of HOD out-of-office delegations (collapsed by default); Manage
+// opens the same modal HODs use from My Approvals (openDelegationModal).
+function hodDelegationsPanelHTML(dlg) {
+  const live = dlg.active.map(a => `<tr><td>${esc(a.hod_name)}</td><td>${esc(a.delegate_name)}</td><td>${a.source === 'leave' ? 'Approved leave' : 'Manual'}</td><td>${a.to_date ? fmtDMY(a.to_date) : 'Until ended'}</td></tr>`).join('');
+  const upcoming = dlg.rows.filter(r => r.from_date > dlg.today).map(r => `<tr><td>${esc(r.hod_name)}</td><td>${esc(r.delegate_name)}</td><td>Starts ${fmtDMY(r.from_date)}</td><td>${r.to_date ? fmtDMY(r.to_date) : 'Until ended'}</td></tr>`).join('');
+  return collapsiblePanel('hod-delegations', `HOD Delegations <span class="muted" style="font-weight:normal;">(${dlg.active.length} active)</span>`, `
+    <p class="muted" style="margin-top:0;">An HOD on leave or out of office hands HOD authority to a Supervisor of their department. Both can act while it is active.</p>
+    <button class="btn small" type="button" onclick="openDelegationModal()">Manage Delegations</button>
+    ${live || upcoming ? `<div style="overflow-x:auto;margin-top:10px;"><table><thead><tr><th>HOD</th><th>Delegate</th><th>Type</th><th>Until</th></tr></thead><tbody>${live}${upcoming}</tbody></table></div>` : '<div class="empty">No active or upcoming delegations.</div>'}`);
+}
 // A role like Design/Purchase/LaserBending/etc. only gets its own "Job
 // Cards" sidebar tab and workbench if the account ALSO has a Department set
 // (see boot()'s DEPT_OWN_GROUP logic) - the role decides WHICH cards show,

@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { db } = require('../db');
 const { oversightRoleIds } = require('../lib/roleOversight');
+const { applyDelegation, actingNote } = require('../lib/hodDelegation');
 const SECRET = process.env.JWT_SECRET || 'venkateshwara-erp-dev-secret';
 
 function authRequired(req, res, next) {
@@ -15,7 +16,16 @@ function authRequired(req, res, next) {
       WHERE u.id = ? AND u.is_active = 1
     `).get(payload.id);
     if (!user) return res.status(401).json({ error: 'Invalid session' });
-    req.user = user;
+    req.user = applyDelegation(user);
+    // A Supervisor acting as HOD delegate: every change they make is
+    // attributed to them with the HOD named (approvals add their own note).
+    const note = actingNote(user);
+    if (note && req.method !== 'GET') {
+      try {
+        db.prepare(`INSERT INTO audit_log (user_id, action, details) VALUES (?, 'delegate_action', ?)`)
+          .run(user.id, `${note}: ${req.method} ${req.originalUrl}`);
+      } catch (e) { /* audit is best-effort; never log the user out over it */ }
+    }
     next();
   } catch (e) {
     return res.status(401).json({ error: 'Invalid or expired token' });

@@ -174,9 +174,66 @@ PAGES.approvals = async (el) => {
     }).join('');
     return chainHeader + deptSections;
   }).join('');
-  el.innerHTML = `<div class="panel"><h3>Pending My Approval (${pending.length})</h3>
+  el.innerHTML = delegationBannersHTML() + `<div class="panel"><h3 style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">Pending My Approval (${pending.length})
+    ${ME.is_hod_own ? `<button class="btn small outline" type="button" onclick="openDelegationModal()">Out of Office / Delegate</button>` : ''}</h3>
     ${pending.length === 0 ? '<div class="empty">Nothing waiting on you right now.</div>' : ''}
   </div>` + (pending.length ? `<div class="panel"><div style="overflow-x:auto;"><table><thead><tr>${columns.map(c => `<th>${c}</th>`).join('')}</tr></thead>${bodyHtml}</table></div></div>` : '');
+};
+// ---- HOD out-of-office delegation (My Approvals header; Admin Users screen reuses the modal) ----
+function delegationBannersHTML() {
+  const out = (ME.acting_for || []).map(a => `<div class="msg warn" id="dlg-acting-banner">Acting as HOD Delegate for ${esc(a.hod_name)}${a.to_date ? ' until ' + fmtDMY(a.to_date) : ''}${a.source === 'leave' ? ' (HOD on leave)' : ''}</div>`);
+  if ((ME.my_delegates || []).length) out.push(`<div class="msg warn" id="dlg-out-banner">Out of Office: Delegated to ${ME.my_delegates.map(d => esc(d.full_name)).join(', ')}</div>`);
+  return out.join('');
+}
+window.openDelegationModal = async (hodId) => {
+  const data = await api('/approvals/delegations');
+  window.__DLG = data;
+  const isAdmin = ME.role === 'Admin';
+  const hod = data.hods.find(h => h.id === Number(hodId)) || (isAdmin ? data.hods[0] : data.hods.find(h => h.id === ME.id));
+  if (!hod) return alert('No active HOD to delegate for.');
+  const open = data.rows.filter(r => r.hod_user_id === hod.id);
+  const live = data.active.filter(a => a.hod_user_id === hod.id);
+  const sup = hod.supervisors;
+  const opts = sel => sup.map(u => `<option value="${u.id}" ${u.id === sel ? 'selected' : ''}>${esc(u.full_name)}</option>`).join('');
+  openAppModal('Out of Office / Delegate', `<div class="stg-modal">
+    ${isAdmin ? `<label style="display:block;">HOD</label><select id="dlg-hod" style="width:100%;" onchange="openDelegationModal(this.value)">${data.hods.map(h => `<option value="${h.id}" ${h.id === hod.id ? 'selected' : ''}>${esc(h.full_name)} (${esc(h.department || '-')})</option>`).join('')}</select>` : ''}
+    ${live.length ? `<div class="msg warn" style="margin-top:8px;">Delegated now to ${live.map(a => esc(a.delegate_name) + (a.source === 'leave' ? ' (approved leave)' : '')).join(', ')}</div>` : ''}
+    ${sup.length ? `<div class="form-grid" style="margin-top:8px;">
+      <div><label>Delegate to (Supervisor, ${esc(hod.department || 'department')})</label><select id="dlg-delegate">${opts(null)}</select></div>
+      <div><label>From</label><input id="dlg-from" type="date" value="${data.today}"></div>
+      <div><label>To (blank = until I end it)</label><input id="dlg-to" type="date"></div>
+    </div>
+    <button class="btn small" type="button" onclick="startDelegation(${hod.id})">Start Delegation</button>`
+    : `<div class="msg err" style="margin-top:8px;">No active Supervisor in ${esc(hod.department || 'this department')}. Tick Supervisor on a user first.</div>`}
+    ${open.length ? `<h4 style="margin:14px 0 6px;">Open delegations</h4>${open.map(r => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;flex-wrap:wrap;">
+      <span>${esc(r.delegate_name)}: ${r.to_date ? `${fmtDMY(r.from_date)} to ${fmtDMY(r.to_date)}` : `from ${fmtDMY(r.from_date)}, until ended`}</span>
+      <button class="btn small red" type="button" onclick="endDelegation(${r.id}, ${hod.id})">End</button></div>`).join('')}` : ''}
+    <h4 style="margin:14px 0 6px;">During approved leave</h4>
+    <label>Default delegate (covers automatically on approved leave dates)</label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;"><select id="dlg-default" style="flex:1;min-width:160px;"><option value="">None</option>${opts(hod.default_delegate_id)}</select>
+    <button class="btn small outline" type="button" onclick="saveDefaultDelegate(${hod.id})">Save</button></div>
+    <div id="dlg-msg" class="msg" style="display:none;margin-top:8px;"></div></div>`);
+};
+async function delegationDone(hodId, text) {
+  ME = await api('/auth/me');
+  await openDelegationModal(hodId);
+  const m = document.getElementById('dlg-msg'); m.className = 'msg ok'; m.textContent = text; m.style.display = '';
+}
+function delegationErr(e) { const m = document.getElementById('dlg-msg'); m.className = 'msg err'; m.textContent = e.message; m.style.display = ''; }
+window.startDelegation = async (hodId) => {
+  try {
+    await api('/approvals/delegations', { method: 'POST', body: JSON.stringify({ hod_user_id: hodId, delegate_user_id: document.getElementById('dlg-delegate').value, from_date: document.getElementById('dlg-from').value, to_date: document.getElementById('dlg-to').value }) });
+    await delegationDone(hodId, 'Delegation saved ✓');
+  } catch (e) { delegationErr(e); }
+};
+window.endDelegation = async (id, hodId) => {
+  try { await api(`/approvals/delegations/${id}/end`, { method: 'POST' }); await delegationDone(hodId, 'Delegation ended ✓'); } catch (e) { delegationErr(e); }
+};
+window.saveDefaultDelegate = async (hodId) => {
+  try {
+    await api('/approvals/delegations/default', { method: 'PUT', body: JSON.stringify({ hod_user_id: hodId, default_delegate_id: document.getElementById('dlg-default').value || null }) });
+    await delegationDone(hodId, 'Leave delegate saved ✓');
+  } catch (e) { delegationErr(e); }
 };
 window.actOnApproval = async (id, action, entityType) => {
   let comment = null;

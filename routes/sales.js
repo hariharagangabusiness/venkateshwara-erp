@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const { db } = require('../db');
+const { EFFECTIVE_HOD_SQL } = require('../lib/hodDelegation');
 const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
 const { generateAnnexureDocx } = require('../lib/annexureDocx');
 const { generateAnnexurePdf, pickGaDrawing } = require('../lib/annexurePdf');
@@ -1165,7 +1166,7 @@ router.post('/orders/:id/email-annexure', requirePermission('sales_order.manage'
   const hods = db.prepare(`
     SELECT u.full_name, u.email FROM users u JOIN roles r ON r.id = u.role_id
     WHERE u.is_active = 1 AND u.email IS NOT NULL AND TRIM(u.email) != ''
-      AND (u.is_hod = 1 OR LOWER(r.name) LIKE '%hod%')
+      AND (${EFFECTIVE_HOD_SQL('u')} OR LOWER(r.name) LIKE '%hod%')
     ORDER BY u.id
   `).all();
   const seen = new Set();

@@ -376,6 +376,90 @@ function unifiedQueueForUser(user) {
   return items;
 }
 
+// ---- HOD out-of-office delegation (literal routes, before any /:id) ----
+// An HOD manages their own; Admin manages anyone's. Today's live state is the
+// active_hod_delegations view (lib/hodDelegation.js).
+const isAdmin = u => u.role_name === 'Admin';
+function hodFor(req, hodUserId) {
+  const id = isAdmin(req.user) ? Number(hodUserId || 0) : req.user.id;
+  const hod = db.prepare(`SELECT id, full_name, department_id FROM users WHERE id = ? AND is_hod = 1 AND is_active = 1`).get(id);
+  if (!hod) return { error: isAdmin(req.user) ? 'Pick an active HOD.' : 'Only an HOD can delegate.' };
+  return { hod };
+}
+const supervisorsOf = hod => db.prepare(`
+  SELECT id, full_name FROM users WHERE department_id = ? AND is_supervisor = 1 AND is_active = 1 AND id != ? ORDER BY full_name
+`).all(hod.department_id, hod.id);
+
+router.get('/delegations', (req, res) => {
+  if (!isAdmin(req.user) && !req.user.is_hod_own) return res.json({ hods: [], rows: [], active: [] });
+  const today = localDateStr();
+  const hods = db.prepare(`
+    SELECT u.id, u.full_name, u.department_id, u.default_delegate_id, d.name AS department
+    FROM users u LEFT JOIN departments d ON d.id = u.department_id
+    WHERE u.is_hod = 1 AND u.is_active = 1 ${isAdmin(req.user) ? '' : 'AND u.id = ?'} ORDER BY d.name, u.full_name
+  `).all(...(isAdmin(req.user) ? [] : [req.user.id])).map(h => ({ ...h, supervisors: supervisorsOf(h) }));
+  const ids = hods.map(h => h.id);
+  const inIds = `(${ids.map(() => '?').join(',') || 'NULL'})`;
+  // open manual rows (current + upcoming), and everything live today (incl. leave)
+  const rows = db.prepare(`
+    SELECT g.*, h.full_name AS hod_name, d.full_name AS delegate_name
+    FROM hod_delegations g JOIN users h ON h.id = g.hod_user_id JOIN users d ON d.id = g.delegate_user_id
+    WHERE g.ended_at IS NULL AND (g.to_date IS NULL OR g.to_date = '' OR g.to_date >= ?) AND g.hod_user_id IN ${inIds}
+    ORDER BY g.from_date
+  `).all(today, ...ids);
+  const active = db.prepare(`
+    SELECT a.*, h.full_name AS hod_name, d.full_name AS delegate_name
+    FROM active_hod_delegations a JOIN users h ON h.id = a.hod_user_id JOIN users d ON d.id = a.delegate_user_id
+    WHERE a.hod_user_id IN ${inIds}
+  `).all(...ids);
+  res.json({ hods, rows, active, today });
+});
+
+router.post('/delegations', (req, res) => {
+  const { hod, error } = hodFor(req, req.body.hod_user_id);
+  if (error) return res.status(400).json({ error });
+  const delegate = supervisorsOf(hod).find(u => u.id === Number(req.body.delegate_user_id));
+  if (!delegate) return res.status(400).json({ error: "Pick an active Supervisor from the HOD's department." });
+  const today = localDateStr();
+  const from = String(req.body.from_date || '').trim() || today;
+  const to = String(req.body.to_date || '').trim() || null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) return res.status(400).json({ error: 'Dates must be YYYY-MM-DD.' });
+  if (to && to < from) return res.status(400).json({ error: 'End date is before the start date.' });
+  if (to && to < today) return res.status(400).json({ error: 'End date is already past.' });
+  const now = localDateTimeStr();
+  db.transaction(() => {
+    // one open manual delegation per HOD: a new one replaces the old
+    db.prepare(`UPDATE hod_delegations SET ended_at = ?, ended_by = ? WHERE hod_user_id = ? AND ended_at IS NULL`).run(now, req.user.id, hod.id);
+    const info = db.prepare(`INSERT INTO hod_delegations (hod_user_id, delegate_user_id, from_date, to_date, created_by) VALUES (?,?,?,?,?)`)
+      .run(hod.id, delegate.id, from, to, req.user.id);
+    db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'hod_delegation_started', 'hod_delegation', ?, ?)`)
+      .run(req.user.id, info.lastInsertRowid, `${hod.full_name} -> ${delegate.full_name}, ${from} to ${to || 'until ended'}`);
+  })();
+  res.json({ ok: true });
+});
+
+router.post('/delegations/:id/end', (req, res) => {
+  const row = db.prepare(`SELECT g.*, h.full_name AS hod_name FROM hod_delegations g JOIN users h ON h.id = g.hod_user_id WHERE g.id = ?`).get(req.params.id);
+  if (!row || row.ended_at) return res.status(404).json({ error: 'No open delegation with that id.' });
+  if (!isAdmin(req.user) && row.hod_user_id !== req.user.id) return res.status(403).json({ error: 'Only the HOD or Admin can end this delegation.' });
+  db.prepare(`UPDATE hod_delegations SET ended_at = ?, ended_by = ? WHERE id = ?`).run(localDateTimeStr(), req.user.id, row.id);
+  db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'hod_delegation_ended', 'hod_delegation', ?, ?)`)
+    .run(req.user.id, row.id, `Delegation for ${row.hod_name} ended`);
+  res.json({ ok: true });
+});
+
+// Default delegate = who covers the HOD automatically during Approved leave.
+router.put('/delegations/default', (req, res) => {
+  const { hod, error } = hodFor(req, req.body.hod_user_id);
+  if (error) return res.status(400).json({ error });
+  const id = req.body.default_delegate_id ? Number(req.body.default_delegate_id) : null;
+  if (id && !supervisorsOf(hod).some(u => u.id === id)) return res.status(400).json({ error: "Pick an active Supervisor from the HOD's department." });
+  db.prepare(`UPDATE users SET default_delegate_id = ? WHERE id = ?`).run(id, hod.id);
+  db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'hod_default_delegate_set', 'user', ?, ?)`)
+    .run(req.user.id, hod.id, `Leave delegate for ${hod.full_name}: ${id ? supervisorsOf(hod).find(u => u.id === id).full_name : 'none'}`);
+  res.json({ ok: true });
+});
+
 // List everything pending on the current user, across every module that
 // gates on approval - optionally scoped to one part of the org hierarchy.
 // Items with no natural department (salary_advance/salary_schedule, BG
