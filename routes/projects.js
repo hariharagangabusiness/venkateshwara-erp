@@ -29,11 +29,11 @@ const upload = makeUpload('job-cards', 15);
 // authority over that other stage too, without their own role changing.
 function isSupervisorOf(user, stage) {
   if (user.role_name === 'Admin') return true;
-  if (user.role_name === stage) return !!user.is_supervisor;
+  if (user.role_name === stage) return !!(user.is_supervisor || user.is_hod);
   // The Manufacturing HOD supervises every sub-process card too (Fitting,
   // Tacking, Welding, BuffingSandblast, Painting) - the combined queue is
   // meant to put them in charge of the whole chain, not just the parent card.
-  if (user.role_name === 'Manufacturing' && user.is_supervisor && combinedStagesForRole('Manufacturing').includes(stage)) return true;
+  if (user.role_name === 'Manufacturing' && (user.is_supervisor || user.is_hod) && combinedStagesForRole('Manufacturing').includes(stage)) return true;
   if (oversightRoleNames(db, user.id).includes(stage)) return true;
   return false;
 }
@@ -770,10 +770,10 @@ router.get('/department-users/:stage', requirePermission('job_card.manage'), (re
     return res.status(403).json({ error: `Only the ${req.params.stage} HOD/Supervisor can see its team list.` });
   }
   res.json(db.prepare(`
-    SELECT u.id, u.full_name, u.is_supervisor FROM users u
+    SELECT u.id, u.full_name, u.is_supervisor, u.is_hod FROM users u
     JOIN roles r ON r.id = u.role_id
     WHERE r.name = ? AND u.is_active = 1
-    ORDER BY u.is_supervisor DESC, u.full_name
+    ORDER BY u.is_hod DESC, u.is_supervisor DESC, u.full_name
   `).all(req.params.stage));
 });
 
@@ -1084,7 +1084,7 @@ router.post('/job-cards/:id/recall', requirePermission('job_card.recall'), (req,
 // there's no fixed rule for which departments matter for a given
 // communication, so it's a manual pick each time. Each pick resolves to
 // that department's HOD/Supervisor (same role_name-equals-department-name +
-// is_supervisor convention used everywhere else in this app - see
+// is_hod (Head of Department) convention used everywhere else in this app - see
 // isDeptSupervisor in routes/reports.js), and gets a todos row that must be
 // marked done as the acknowledgment record, plus a notification for
 // immediate visibility. A department with no HOD/Supervisor configured is
@@ -1109,7 +1109,7 @@ router.post('/:id/communications', requirePermission('project.manage'), (req, re
     departments.forEach(dept => {
       const hod = db.prepare(`
         SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
-        WHERE r.name = ? AND u.is_supervisor = 1 AND u.is_active = 1 ORDER BY u.id LIMIT 1
+        WHERE r.name = ? AND u.is_hod = 1 AND u.is_active = 1 ORDER BY u.id LIMIT 1
       `).get(dept.name);
       if (!hod) {
         db.prepare(`INSERT INTO customer_communication_recipients (communication_id, department_id, user_id, todo_id) VALUES (?,?,?,?)`)

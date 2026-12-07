@@ -211,6 +211,9 @@ const demoUsers = [
   ['pm1', 'Project Manager', 'ProjectManager', 'Project Management', true],
   ['management1', 'Management (FOC Approver)', 'Management', 'Management', true],
 ];
+// Manufacturing sub-trade leads are floor Supervisors only; manufacturing1 is the department HOD.
+const FLOOR_SUPERVISORS = new Set(['fitting1', 'tacking1', 'welding1', 'buffing1', 'painting1']);
+const isHod = (uname, isSupervisor) => (isSupervisor && !FLOOR_SUPERVISORS.has(uname)) ? 1 : 0;
 demoUsers.forEach(([uname, fname, roleName, deptName, isSupervisor]) => {
   const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(uname);
   const deptId = db.prepare('SELECT id FROM departments WHERE name = ?').get(deptName).id;
@@ -228,9 +231,9 @@ demoUsers.forEach(([uname, fname, roleName, deptName, isSupervisor]) => {
   if (!exists) {
     const hash = bcrypt.hashSync('Demo@123', 10);
     db.prepare(`
-      INSERT INTO users (username, password_hash, full_name, role_id, department_id, is_active, is_supervisor, employee_id)
-      VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(uname, hash, fname, roleId(roleName), deptId, isSupervisor ? 1 : 0, employee.id);
+      INSERT INTO users (username, password_hash, full_name, role_id, department_id, is_active, is_supervisor, is_hod, employee_id)
+      VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+    `).run(uname, hash, fname, roleId(roleName), deptId, isSupervisor ? 1 : 0, isHod(uname, isSupervisor), employee.id);
   } else {
     // Self-healing: a demo user created by an older version of this seed
     // (before is_supervisor existed) got is_supervisor defaulted to 0 by
@@ -240,8 +243,8 @@ demoUsers.forEach(([uname, fname, roleName, deptName, isSupervisor]) => {
     // Start/Complete, no HOD tools) even after picking up a newer build.
     // Sync it (and role/department, in case those drifted too) every run.
     db.prepare(`
-      UPDATE users SET full_name = ?, role_id = ?, department_id = ?, is_supervisor = ?, employee_id = COALESCE(employee_id, ?) WHERE id = ?
-    `).run(fname, roleId(roleName), deptId, isSupervisor ? 1 : 0, employee.id, exists.id);
+      UPDATE users SET full_name = ?, role_id = ?, department_id = ?, is_supervisor = ?, is_hod = ?, employee_id = COALESCE(employee_id, ?) WHERE id = ?
+    `).run(fname, roleId(roleName), deptId, isSupervisor ? 1 : 0, isHod(uname, isSupervisor), employee.id, exists.id);
   }
 });
 

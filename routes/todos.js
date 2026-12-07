@@ -28,7 +28,7 @@ const STATUSES = ['Pending', 'InProgress', 'Completed', 'OnHold'];
 function isGlobal(user) {
   return user.role_name === 'Admin' || user.role_name === 'Management';
 }
-// A department HOD (is_supervisor), Admin, or Management can log a To-Do,
+// A department HOD (is_hod), Admin, or Management can log a To-Do,
 // hand it to someone, and act on one - same access-control convention
 // already used for supervisor-only actions elsewhere (routes/finance.js,
 // routes/tickets.js), extended to Management by role rather than the
@@ -38,12 +38,12 @@ function isGlobal(user) {
 // capability at all - canManageTodo() below decides it per To-Do, scoped to
 // their own department for anyone who isn't Admin/Management.
 function canLog(user) {
-  return isGlobal(user) || !!user.is_supervisor;
+  return isGlobal(user) || !!user.is_hod;
 }
 // Who may reach the oversight views (the "All To-Dos Logged" panel,
 // scoped to their own department unless isGlobal) at all.
 function canView(user) {
-  return isGlobal(user) || !!user.is_supervisor;
+  return isGlobal(user) || !!user.is_hod;
 }
 // Resolved live per row rather than a stored approval_id column - todos
 // predates per-entity approval_id columns (leave_request/salary_advance/etc.
@@ -111,7 +111,7 @@ router.get('/people', (req, res) => {
   const hods = db.prepare(`
     SELECT u.id, u.full_name, d.name as department
     FROM users u LEFT JOIN departments d ON d.id = u.department_id
-    WHERE u.is_active = 1 AND u.is_supervisor = 1 ${isGlobal(req.user) ? '' : `AND u.department_id IN (${deptIds.map(() => '?').join(',') || 'NULL'})`}
+    WHERE u.is_active = 1 AND u.is_hod = 1 ${isGlobal(req.user) ? '' : `AND u.department_id IN (${deptIds.map(() => '?').join(',') || 'NULL'})`}
     ORDER BY d.name, u.full_name
   `).all(...(isGlobal(req.user) ? [] : deptIds));
   const assignees = db.prepare(`
@@ -277,7 +277,7 @@ router.post('/', (req, res) => {
   const assignee = db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').get(assigned_to);
   if (!assignee) return res.status(400).json({ error: 'That person no longer has an active login.' });
   if (hod_id) {
-    const hod = db.prepare('SELECT id, department_id FROM users WHERE id = ? AND is_supervisor = 1').get(hod_id);
+    const hod = db.prepare('SELECT id, department_id FROM users WHERE id = ? AND is_hod = 1').get(hod_id);
     if (!hod) return res.status(400).json({ error: 'That user is not marked as a department HOD.' });
     if (!isGlobal(req.user) && !inOversightDept(db, req.user, hod.department_id)) {
       return res.status(400).json({ error: "You can only log a To-Do against your own department's HOD." });
@@ -335,7 +335,7 @@ router.patch('/:id', (req, res) => {
   }
   if (isManager) {
     if (hod_id !== undefined && hod_id && !isGlobal(req.user)) {
-      const hod = db.prepare('SELECT department_id FROM users WHERE id = ? AND is_supervisor = 1').get(hod_id);
+      const hod = db.prepare('SELECT department_id FROM users WHERE id = ? AND is_hod = 1').get(hod_id);
       if (!hod || !inOversightDept(db, req.user, hod.department_id)) {
         return res.status(400).json({ error: "You can only reassign a To-Do to your own department's HOD." });
       }

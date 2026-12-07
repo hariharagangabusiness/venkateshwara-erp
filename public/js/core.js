@@ -44,13 +44,13 @@ function has(...codes) { return ME && (ME.role === 'Admin' || codes.some(c => PE
 // Management, or the Purchase department's own HOD), used to decide Edit/
 // Add Line Item button visibility the same way the backend decides whether
 // to actually allow the call (2026-10-07: creator-vs-approver edit gating).
-function isPurchaseApprover() { return !!ME && (ME.role === 'Admin' || ME.role === 'Management' || (ME.role === 'Purchase' && ME.is_supervisor)); }
+function isPurchaseApprover() { return !!ME && (ME.role === 'Admin' || ME.role === 'Management' || (ME.role === 'Purchase' && ME.is_hod)); }
 // Mirrors routes/purchase.js's isStoreApprover() - who, besides the
 // original receiver, may edit+resubmit a Rejected GRN reconciliation.
-function isStoreApprover() { return !!ME && (ME.role === 'Admin' || ME.role === 'Management' || (ME.role === 'Store' && ME.is_supervisor)); }
+function isStoreApprover() { return !!ME && (ME.role === 'Admin' || ME.role === 'Management' || (ME.role === 'Store' && ME.is_hod)); }
 // Mirrors routes/service.js's isServiceHOD() - who may edit the inbound-
 // mail acknowledgement template (business content, not IMAP credentials).
-function isServiceHOD() { return !!ME && (ME.role === 'Admin' || (ME.role === 'Service' && ME.is_supervisor)); }
+function isServiceHOD() { return !!ME && (ME.role === 'Admin' || (ME.role === 'Service' && ME.is_hod)); }
 // Pre-approval: creator or an approver can edit/add lines. Post-approval
 // (live/Open): only an approver can still edit - the creator's own access is
 // withdrawn even though they still see the page. Terminal statuses are

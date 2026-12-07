@@ -134,7 +134,7 @@ PAGES['expenses-mine'] = async (el) => {
       <div class="muted">Status at each stage of your own submitted vouchers - Management approval, then Accounts approval, then Mark Paid with a payment reference.</div>
       ${tableHTML(['Voucher No', 'Dept', 'Category', 'Amount', 'Raised By', 'Status', 'Paid Ref / Date', 'Action'], own, rowHTML)}
     </div>
-    ${ME && ME.is_supervisor ? collapsiblePanel('expenses-mine-department', `My Department's Expense Vouchers (${department.length})`, `
+    ${ME && (ME.is_supervisor || ME.is_hod) ? collapsiblePanel('expenses-mine-department', `My Department's Expense Vouchers (${department.length})`, `
       <div class="muted">Every voucher raised against your own department (or any department you've been granted oversight of), submitted by anyone.</div>
       ${tableHTML(['Voucher No', 'Dept', 'Category', 'Amount', 'Raised By', 'Status', 'Paid Ref / Date', 'Action'], department, rowHTML)}
     `) : ''}`;
@@ -1107,7 +1107,7 @@ function renderFocLines() {
 window.addFocLine = () => { FOC_LINES.push({ item_description: '', quantity: 1, unit: 'Nos', estimated_value: 0 }); renderFocLines(); };
 PAGES.foc = async (el) => {
   const [reqs, orders, clients, departments] = await Promise.all([api('/finance/foc'), api('/sales/orders'), api('/masters/clients'), api('/masters/departments')]);
-  const canRequest = has('foc.request') && (ME.is_supervisor || ME.role === 'Admin');
+  const canRequest = has('foc.request') && (ME.is_supervisor || ME.is_hod || ME.role === 'Admin');
   const canApprove = has('foc.approve');
   window.FOC_DEPARTMENTS = departments;
   FOC_LINES = [{ item_description: '', quantity: 1, unit: 'Nos', estimated_value: 0 }];

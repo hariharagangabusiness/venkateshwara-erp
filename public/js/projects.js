@@ -844,7 +844,7 @@ window.openJobCardDetail = async (id) => {
   if (isSupervisor) {
     try {
       const team = await api(`/projects/department-users/${c.stage}`);
-      document.getElementById('jc-assignee').innerHTML = `<option value="">Select...</option>` + team.map(u => `<option value="${u.id}" ${u.id===c.assigned_to?'selected':''}>${esc(u.full_name)}${u.is_supervisor?' (HOD)':''}</option>`).join('');
+      document.getElementById('jc-assignee').innerHTML = `<option value="">Select...</option>` + team.map(u => `<option value="${u.id}" ${u.id===c.assigned_to?'selected':''}>${esc(u.full_name)}${u.is_hod?' (HOD)':u.is_supervisor?' (Supervisor)':''}</option>`).join('');
     } catch (e) { /* ignore - team list is a nice-to-have */ }
   }
 };

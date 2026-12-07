@@ -30,7 +30,7 @@ const upload = makeUpload('service-reports', 15);
 // request and create its schedule (assign an employee + date) - anyone with
 // service_request.manage can log step one, but scheduling is step two.
 function isServiceHOD(user) {
-  return user.role_name === 'Admin' || (user.role_name === 'Service' && !!user.is_supervisor);
+  return user.role_name === 'Admin' || (user.role_name === 'Service' && !!user.is_hod);
 }
 
 router.get('/', (req, res) => {
