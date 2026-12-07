@@ -42,6 +42,9 @@ const MIGRATIONS = [
   `ALTER TABLE items ADD COLUMN created_from_pr_id INTEGER`,
   `ALTER TABLE purchase_requests ADD COLUMN item_text TEXT`,
   `ALTER TABLE approval_chain_steps ADD COLUMN requires_supervisor INTEGER DEFAULT 0`,
+  // 'role' (approver_role_id [+ HOD]) or 'requester_hod' (the requester's own department HOD,
+  // walking up org_nodes; approver_role_id ignored). See lib/approvals.js stepApprovers().
+  `ALTER TABLE approval_chain_steps ADD COLUMN approver_type TEXT DEFAULT 'role'`,
   `ALTER TABLE employees ADD COLUMN employment_type TEXT DEFAULT 'Full-time'`,
   `ALTER TABLE employees ADD COLUMN permanent_address TEXT`,
   `ALTER TABLE employees ADD COLUMN temporary_address TEXT`,

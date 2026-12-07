@@ -278,15 +278,19 @@ router.put('/approval-matrix/:chainId', requireRole('Admin'), (req, res) => {
   if (!chain) return res.status(404).json({ error: 'Chain not found' });
   const steps = Array.isArray(req.body.steps) ? req.body.steps : [];
   if (steps.length === 0) return res.status(400).json({ error: 'A chain needs at least one approval step.' });
+  const adminRole = db.prepare("SELECT id FROM roles WHERE name = 'Admin'").get();
   for (const s of steps) {
+    s.approver_type = s.approver_type === 'requester_hod' ? 'requester_hod' : 'role';
+    // approver_role_id is NOT NULL; a requester-HOD step ignores it, so park it on Admin.
+    if (s.approver_type === 'requester_hod') { s.approver_role_id = adminRole.id; s.requires_supervisor = false; }
     if (!s.approver_role_id) return res.status(400).json({ error: 'Every step needs an approver role.' });
   }
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM approval_chain_steps WHERE chain_id = ?').run(chainId);
     const insert = db.prepare(`
-      INSERT INTO approval_chain_steps (chain_id, step_order, approver_role_id, min_amount, requires_supervisor) VALUES (?,?,?,?,?)
+      INSERT INTO approval_chain_steps (chain_id, step_order, approver_role_id, min_amount, requires_supervisor, approver_type) VALUES (?,?,?,?,?,?)
     `);
-    steps.forEach((s, i) => insert.run(chainId, i + 1, s.approver_role_id, s.min_amount || 0, s.requires_supervisor ? 1 : 0));
+    steps.forEach((s, i) => insert.run(chainId, i + 1, s.approver_role_id, s.min_amount || 0, s.requires_supervisor ? 1 : 0, s.approver_type));
   });
   tx();
   res.json({ ok: true });

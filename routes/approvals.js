@@ -292,8 +292,12 @@ function unifiedQueueForUser(user) {
     // role fixes that for every chain, single- or multi-step alike -
     // department_id itself is left untouched, so the org_node_id filter
     // further down keeps its existing (raiser-scoped) meaning.
-    const step = db.prepare('SELECT approver_role_id FROM approval_chain_steps WHERE chain_id = ? AND step_order = ?').get(a.chain_id, a.current_step);
-    const approverRole = step ? db.prepare('SELECT name FROM roles WHERE id = ?').get(step.approver_role_id) : null;
+    const step = db.prepare('SELECT approver_role_id, approver_type FROM approval_chain_steps WHERE chain_id = ? AND step_order = ?').get(a.chain_id, a.current_step);
+    let approverRole = null;
+    if (step && step.approver_type === 'requester_hod') {
+      const r = approvalsLib.resolveRequesterHods(a.requested_by);
+      approverRole = { name: (r.department ? r.department + ' ' : '') + "HOD (requester's team)" };
+    } else if (step) approverRole = db.prepare('SELECT name FROM roles WHERE id = ?').get(step.approver_role_id);
     items.push({
       source: 'ApprovalChain', id: a.id, entity_type: a.entity_type, entity_id: a.entity_id,
       chain_name: chain.name, chain_description: chain.description, amount: a.amount,
@@ -697,10 +701,7 @@ async function notifyApproversPending(approval) {
       SELECT * FROM approval_chain_steps WHERE chain_id = ? AND step_order = ?
     `).get(approval.chain_id, approval.current_step);
     if (!step) return;
-    let sql = `SELECT full_name, email FROM users WHERE role_id = ? AND is_active = 1 AND email IS NOT NULL AND email != ''`;
-    const params = [step.approver_role_id];
-    if (step.requires_supervisor) sql += ' AND is_supervisor = 1';
-    const approvers = db.prepare(sql).all(...params);
+    const approvers = approvalsLib.stepApprovers(step, approval.requested_by).users.filter(u => u.email);
     if (!approvers.length) return;
     const label = ENTITY_LABELS[approval.entity_type] || approval.entity_type;
     const info = describeEntity(approval.entity_type, approval.entity_id);

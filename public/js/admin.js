@@ -1287,7 +1287,7 @@ PAGES['approval-matrix'] = async (el) => {
   el.innerHTML = `
     <div class="panel">
       <h3>Approval Matrix</h3>
-      <p class="muted">Configure who approves each kind of request, in order, and at what value each step kicks in. "Requires HOD/Supervisor" means only the department head for that role can act on that step - not just anyone holding the role. Admin can always act at any step regardless of this matrix.</p>
+      <p class="muted">Configure who approves each kind of request, in order, and at what value each step kicks in. "Requires HOD/Supervisor" means only the department head for that role can act on that step - not just anyone holding the role. Admin can always act at any step regardless of this matrix. "Requester's Team / Department HOD" sends the step to the HOD of whoever raised the request (walking up the Org Hierarchy if their department has none, and never to the requester themselves); if nobody qualifies the step is skipped and logged, and a final step stays with Admin.</p>
     </div>
     <div id="matrix-body"></div>`;
   const body = document.getElementById('matrix-body');
@@ -1302,17 +1302,29 @@ PAGES['approval-matrix'] = async (el) => {
   window.__MATRIX_ROLES = data.roles;
   data.chains.forEach(c => renderMatrixSteps(c.id, c.steps));
 };
+// Approver dropdown: "Requester's Team / Department HOD" first, then fixed roles.
+function matrixApproverOptions(step) {
+  const roles = window.__MATRIX_ROLES || [];
+  const isHod = step && step.approver_type === 'requester_hod';
+  return `<option value="requester_hod" ${isHod ? 'selected' : ''}>Requester's Team / Department HOD</option>`
+    + roles.map(r => `<option value="${r.id}" ${!isHod && step && r.id === step.approver_role_id ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
+}
+window.matrixApproverChanged = (sel) => {
+  const box = sel.closest('tr').querySelector('.mx-hod');
+  const isHod = sel.value === 'requester_hod';
+  box.disabled = isHod;
+  if (isHod) box.checked = false;
+};
 function renderMatrixSteps(chainId, steps) {
   const el = document.getElementById('matrix-chain-' + chainId);
-  const roles = window.__MATRIX_ROLES || [];
-  el.innerHTML = `<table><thead><tr><th>Step</th><th>Approver Role</th><th>Min. Amount (₹)</th><th>Requires HOD/Supervisor</th><th></th></tr></thead>
+  el.innerHTML = `<table><thead><tr><th>Step</th><th>Approver</th><th>Min. Amount (₹)</th><th>Requires HOD/Supervisor</th><th></th></tr></thead>
     <tbody id="matrix-rows-${chainId}">
       ${steps.map((s, i) => `
         <tr>
           <td>${i + 1}</td>
-          <td><select class="mx-role">${roles.map(r => `<option value="${r.id}" ${r.id===s.approver_role_id?'selected':''}>${esc(r.name)}</option>`).join('')}</select></td>
+          <td><select class="mx-role" onchange="matrixApproverChanged(this)">${matrixApproverOptions(s)}</select></td>
           <td><input class="mx-amount" type="number" value="${s.min_amount||0}" style="width:110px;"></td>
-          <td style="text-align:center;"><input class="mx-hod" type="checkbox" ${s.requires_supervisor ? 'checked' : ''}></td>
+          <td style="text-align:center;"><input class="mx-hod" type="checkbox" ${s.requires_supervisor && s.approver_type !== 'requester_hod' ? 'checked' : ''} ${s.approver_type === 'requester_hod' ? 'disabled' : ''}></td>
           <td><button class="btn small outline" type="button" onclick="this.closest('tr').remove()">Remove</button></td>
         </tr>`).join('')}
     </tbody></table>`;
@@ -1323,7 +1335,7 @@ window.addMatrixStep = (chainId) => {
   const tr = document.createElement('tr');
   tr.innerHTML = `
     <td>${tbody.children.length + 1}</td>
-    <td><select class="mx-role">${roles.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></td>
+    <td><select class="mx-role" onchange="matrixApproverChanged(this)">${matrixApproverOptions(roles[0] ? { approver_type: 'role', approver_role_id: roles[0].id } : null)}</select></td>
     <td><input class="mx-amount" type="number" value="0" style="width:110px;"></td>
     <td style="text-align:center;"><input class="mx-hod" type="checkbox"></td>
     <td><button class="btn small outline" type="button" onclick="this.closest('tr').remove()">Remove</button></td>`;
@@ -1331,11 +1343,15 @@ window.addMatrixStep = (chainId) => {
 };
 window.saveMatrixChain = async (chainId) => {
   const rows = document.querySelectorAll(`#matrix-rows-${chainId} tr`);
-  const steps = Array.from(rows).map(tr => ({
-    approver_role_id: Number(tr.querySelector('.mx-role').value),
-    min_amount: Number(tr.querySelector('.mx-amount').value) || 0,
-    requires_supervisor: tr.querySelector('.mx-hod').checked,
-  }));
+  const steps = Array.from(rows).map(tr => {
+    const v = tr.querySelector('.mx-role').value;
+    return {
+      approver_type: v === 'requester_hod' ? 'requester_hod' : 'role',
+      approver_role_id: v === 'requester_hod' ? null : Number(v),
+      min_amount: Number(tr.querySelector('.mx-amount').value) || 0,
+      requires_supervisor: v !== 'requester_hod' && tr.querySelector('.mx-hod').checked,
+    };
+  });
   try {
     await api(`/admin/approval-matrix/${chainId}`, { method: 'PUT', body: JSON.stringify({ steps }) });
     navigate('approval-matrix');
