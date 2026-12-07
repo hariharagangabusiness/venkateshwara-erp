@@ -116,7 +116,9 @@ function esc(s) { return (s === null || s === undefined) ? '' : String(s).replac
 // applies it. Use for any <td> content that's more than 1-2 same-length
 // buttons - a single button needs no wrapper.
 function actionButtonsCell(buttonsHtml, extraClass) {
-  return `<div class="row-actions${extraClass ? ' ' + extraClass : ''}">${buttonsHtml}</div>`;
+  // Approval cells keep full text labels (Approve / Reject are decisions, not shortcuts).
+  const ic = /approval-actions/.test(extraClass || '') ? { html: buttonsHtml, n: 0 } : iconizeActions(buttonsHtml);
+  return `<div class="row-actions${ic.n ? ' has-icons' : ''}${extraClass ? ' ' + extraClass : ''}">${ic.html}</div>`;
 }
 // Customer Group rollup (2026-10-14) - shared by the Offers and Sales
 // Orders lists, since a business group commonly spans several separate
@@ -886,3 +888,135 @@ window.emailChipsValue = (id) => {
   const box = document.getElementById(id); emailChipCommit(box.querySelector('input'));
   return [...box.querySelectorAll('.email-chip')].map(c => c.dataset.v).join(', ');
 };
+
+// ---- Apple-style icon actions + instant overlay tip ----
+// iconizeActions(html) rewrites the text buttons / link-buttons of a row-action cell into 30px icon buttons when their label
+// matches a rule below (first match wins); anything unmatched stays a text button. The label becomes data-tip + aria-label.
+const ICO = {
+  edit: '<path d="M10.8 2.7l2.5 2.5L5.4 13.1l-3.2.7.7-3.2z"/>',
+  eye: '<path d="M1 8s2.5-4.5 7-4.5S15 8 15 8s-2.5 4.5-7 4.5S1 8 1 8z"/><circle cx="8" cy="8" r="2"/>',
+  download: '<path d="M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11"/>',
+  stack: '<path d="M8 2L1.5 5.2 8 8.4l6.5-3.2zM1.5 8.2L8 11.4l6.5-3.2M1.5 11L8 14.2 14.5 11"/>',
+  printer: '<path d="M4.5 6V2h7v4M4.5 11.5h-2v-5h11v5h-2M4.5 9.5h7v4h-7z"/>',
+  doc: '<path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3"/>',
+  mail: '<rect x="1.5" y="3" width="13" height="10" rx="2"/><path d="M2 4.5l6 4.5 6-4.5"/>',
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>',
+  trash: '<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4"/>',
+  x: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  check: '<path d="M3 8.5l3.2 3.2L13 4.5"/>',
+  truck: '<path d="M1.5 4h8v6.5h-8zM9.5 6.5h3l2 2.2v1.8h-5"/><circle cx="4.5" cy="12" r="1.3"/><circle cx="11.5" cy="12" r="1.3"/>',
+  plus: '<path d="M8 3v10M3 8h10"/>',
+  chev: '<path d="M6 3.5L10.5 8 6 12.5"/>',
+  refresh: '<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5"/>',
+  filter: '<path d="M2 3.5h12l-4.5 5.5v4l-3-1.5V9z"/>',
+  upload: '<path d="M8 10V2.5M4.5 5.5L8 2l3.5 3.5M2.5 9v4.5h11V9"/>',
+};
+const icoSvg = (k) => `<svg viewBox="0 0 16 16" aria-hidden="true">${ICO[k]}</svg>`;
+const ICON_RULES = [
+  { re: /e-?mail|send mail/i, ico: 'mail', tone: 'blue' },
+  { re: /print|envelope/i, ico: 'printer', tone: 'blue' },
+  { re: /bundle/i, ico: 'stack', tone: 'blue' },
+  { re: /challan/i, ico: 'doc', tone: 'blue' },
+  { re: /pdf|download|covering/i, ico: 'download', tone: 'blue' },
+  { re: /^(edit|update|modify|amend)\b/i, ico: 'edit', tone: 'blue' },
+  { re: /^(view|open|details?|show)\b/i, ico: 'eye' },
+  { re: /^(copy|repeat|duplicate|clone)\b/i, ico: 'copy' },
+  { re: /^(delete|remove)\b/i, ico: 'trash', tone: 'red' },
+  { re: /^(cancel|reject|decline)\b/i, ico: 'x', tone: 'red' },
+  { re: /^(approve|accept|mark received)\b/i, ico: 'check', tone: 'green' },
+  { re: /request vehicle/i, ico: 'truck', tone: 'blue' },
+];
+function iconizeActions(html) {
+  const t = document.createElement('template'); t.innerHTML = html; let n = 0;
+  const made = [];
+  t.content.querySelectorAll('button.btn,a.btn').forEach(b => {
+    if (b.children.length || b.dataset.ic) return;
+    const raw = b.textContent.replace(/\s+/g, ' ').trim();
+    const label = raw.replace(/…|\.\.\.$/, '').replace(/^\d+\.\s*/, '');
+    const r = ICON_RULES.find(x => x.re.test(label));
+    if (!r) return;
+    b.classList.add('icon-btn'); b.dataset.ic = '1'; b.dataset.tip = label; b.setAttribute('aria-label', label);
+    if (r.tone) b.dataset.tone = r.tone;
+    // both faces live in the button; the Icons | Buttons style (html[data-as]) decides which one shows
+    b.innerHTML = `<span class="ic-svg">${icoSvg(r.ico)}</span><span class="ic-text">${esc(raw)}</span>`;
+    n++; made.push(b);
+  });
+  if (n > 1) {
+    // destructive actions go last behind a hairline; consecutive workflow icons get a forward chevron between them
+    const top = made.filter(b => b.parentNode === t.content);
+    const danger = top.filter(b => b.dataset.tone === 'red');
+    const flow = top.filter(b => b.dataset.tone !== 'red');
+    const chev = () => { const i = document.createElement('i'); i.className = 'seq-arrow'; i.setAttribute('aria-hidden', 'true'); i.innerHTML = icoSvg('chev'); return i; };
+    flow.forEach(b => { const prev = b.previousElementSibling; if (prev && flow.includes(prev)) b.before(chev()); });
+    if (danger.length) {
+      if (flow.length) { const d = document.createElement('i'); d.className = 'seq-div'; d.setAttribute('aria-hidden', 'true'); t.content.appendChild(d); }
+      danger.forEach(b => t.content.appendChild(b));
+    }
+  }
+  return { html: t.innerHTML, n };
+}
+// A chevron or divider that lands at the end (or start) of a wrapped line is hidden, so wrapping never leaves an orphan.
+function fixSeqMarks() {
+  document.querySelectorAll('.row-actions.has-icons').forEach(row => {
+    if (!row.offsetParent) return;
+    row.querySelectorAll('.seq-arrow,.seq-div').forEach(m => m.classList.remove('eol'));
+    row.querySelectorAll('.seq-arrow,.seq-div').forEach(m => {
+      const prev = m.previousElementSibling, next = m.nextElementSibling, mid = (e) => e.offsetTop + e.offsetHeight / 2;
+      if ((prev && mid(m) > mid(prev) + 4) || (next && mid(next) > mid(m) + 4)) m.classList.add('eol');
+    });
+  });
+}
+window.setActionStyle = (mode) => {
+  mode = mode === 'buttons' ? 'buttons' : 'icons';
+  try { localStorage.setItem('erp_action_style', mode); } catch (e) { /* private mode: style just won't persist */ }
+  document.documentElement.dataset.as = mode;
+  document.querySelectorAll('[data-as-btn]').forEach(b => b.classList.toggle('on', b.dataset.asBtn === mode));
+  const tip = document.querySelector('.icon-overlay-tip'); if (tip) tip.classList.remove('show');
+  requestAnimationFrame(fixSeqMarks);
+};
+window.addEventListener('resize', () => requestAnimationFrame(fixSeqMarks));
+// Instant floating label: one fixed pill for every [data-tip], flips top/bottom and clamps to the viewport so scroll containers
+// never clip it. Mouse hover only on hover-capable devices (a tap must not leave a sticky label); keyboard focus always.
+(function initOverlayTip() {
+  let tip = null, cur = null;
+  const hide = () => { if (tip) tip.classList.remove('show'); cur = null; };
+  const show = (el) => {
+    if (!el || el === cur || document.documentElement.dataset.as === 'buttons') return;
+    cur = el;
+    if (!tip) { tip = document.createElement('div'); tip.className = 'icon-overlay-tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip); }
+    tip.textContent = el.dataset.tip;
+    const r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight, vw = document.documentElement.clientWidth;
+    const top = r.top - th - 10 >= 4;
+    const left = Math.max(6, Math.min(vw - tw - 6, r.left + r.width / 2 - tw / 2));
+    tip.dataset.side = top ? 'top' : 'bottom';
+    tip.style.left = left + 'px'; tip.style.top = (top ? r.top - th - 8 : r.bottom + 8) + 'px';
+    tip.style.setProperty('--ax', Math.max(12, Math.min(tw - 12, r.left + r.width / 2 - left)) + 'px');
+    tip.classList.add('show');
+  };
+  const canHover = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  document.addEventListener('mouseover', (e) => { if (!canHover()) return; const el = e.target.closest && e.target.closest('[data-tip]'); if (el) show(el); else hide(); });
+  document.addEventListener('focusin', (e) => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el && el.matches(':focus-visible')) show(el); });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('pointerdown', hide, true);
+  window.addEventListener('scroll', hide, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
+})();
+// Toolbar controls: "+ New ..." CTAs become compact icon + label pills; bare Export / Refresh / Filters buttons become icon
+// buttons with a tip. Applied to buttons as they are rendered (one observer, each button once).
+(function initToolbarIcons() {
+  const TOOL = [[/^export\b/i, 'upload'], [/^refresh$/i, 'refresh'], [/^filters?$/i, 'filter']];
+  const scan = (root) => {
+    root.querySelectorAll('button.btn:not([data-ic]),a.btn:not([data-ic])').forEach(b => {
+      if (b.closest('.row-actions,.app-modal-box,.hig-actions') || b.children.length) return;
+      const label = b.textContent.replace(/\s+/g, ' ').trim();
+      if (/^\+\s*\S/.test(label)) { b.dataset.ic = '1'; b.classList.add('cta-pill'); b.innerHTML = `<span class="ic-svg">${icoSvg('plus')}</span>${esc(label.replace(/^\+\s*/, ''))}`; return; }
+      const tool = TOOL.find(x => x[0].test(label));
+      if (tool) { b.dataset.ic = '1'; b.classList.add('icon-btn'); b.dataset.tip = label; b.setAttribute('aria-label', label); b.innerHTML = `<span class="ic-svg">${icoSvg(tool[1])}</span><span class="ic-text">${esc(label)}</span>`; }
+    });
+  };
+  let queued = false;
+  const run = () => { queued = false; scan(document.body); fixSeqMarks(); };
+  new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(run); } }).observe(document.documentElement, { childList: true, subtree: true });
+})();
+
+document.addEventListener('DOMContentLoaded', () => setActionStyle(document.documentElement.dataset.as));
