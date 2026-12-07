@@ -19,7 +19,7 @@ router.get('/mine', (req, res) => {
 // Queue for the caller's own department - HOD/Supervisor and members see everything
 // raised against their department; a plain member sees only tickets assigned to them.
 router.get('/department', (req, res) => {
-  const isPrivileged = req.user.role_name === 'Admin' || req.user.is_supervisor;
+  const isPrivileged = req.user.role_name === 'Admin' || (req.user.is_supervisor || req.user.is_hod);
   let q = `
     SELECT t.*, d.name as department_name, ru.full_name as raised_by_name, au.full_name as assigned_to_name
     FROM tickets t LEFT JOIN departments d ON d.id = t.department_id
@@ -61,7 +61,7 @@ router.post('/', (req, res) => {
 router.patch('/:id', (req, res) => {
   const existing = db.prepare('SELECT * FROM tickets WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
-  const isPrivileged = req.user.role_name === 'Admin' || req.user.is_supervisor;
+  const isPrivileged = req.user.role_name === 'Admin' || (req.user.is_supervisor || req.user.is_hod);
   const isOwner = existing.raised_by === req.user.id;
   const isAssignee = existing.assigned_to === req.user.id;
   if (!isPrivileged && !isOwner && !isAssignee) return res.status(403).json({ error: 'Not authorized to update this ticket.' });

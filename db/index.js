@@ -45,6 +45,11 @@ const MIGRATIONS = [
   // 'role' (approver_role_id [+ HOD]) or 'requester_hod' (the requester's own department HOD,
   // walking up org_nodes; approver_role_id ignored). See lib/approvals.js stepApprovers().
   `ALTER TABLE approval_chain_steps ADD COLUMN approver_type TEXT DEFAULT 'role'`,
+  // HOD vs Supervisor split (2026-12-07): users.is_hod = department head; is_supervisor = team/floor lead.
+  // approval_chain_steps.requires_supervisor keeps its historical meaning "HOD only" (every bootstrap
+  // writes it); requires_team_supervisor = "Supervisor only" (falls back to HOD). See lib/approvals.js.
+  `ALTER TABLE users ADD COLUMN is_hod INTEGER DEFAULT 0`,
+  `ALTER TABLE approval_chain_steps ADD COLUMN requires_team_supervisor INTEGER DEFAULT 0`,
   `ALTER TABLE employees ADD COLUMN employment_type TEXT DEFAULT 'Full-time'`,
   `ALTER TABLE employees ADD COLUMN permanent_address TEXT`,
   `ALTER TABLE employees ADD COLUMN temporary_address TEXT`,
@@ -2131,6 +2136,16 @@ function migrateUserDashboardLayoutToPageLayout() {
   `);
 }
 migrateUserDashboardLayoutToPageLayout();
+
+// One-time (settings flag): before the HOD/Supervisor split, is_supervisor meant both, so every
+// existing supervisor becomes HOD too - nothing loses access on upgrade. Admin unticks floor
+// supervisors afterwards; the flag stops this from ever overwriting those edits.
+function migrateCopySupervisorToHod() {
+  if (raw.prepare(`SELECT value FROM settings WHERE key = 'hod_split_backfilled'`).get()) return;
+  raw.exec(`UPDATE users SET is_hod = 1 WHERE is_supervisor = 1`);
+  raw.prepare(`INSERT INTO settings (key, value) VALUES ('hod_split_backfilled', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
+}
+migrateCopySupervisorToHod();
 
 // ---- Round 40: Offer immutability - child-table triggers ----
 // offers' own two triggers live in schema.sql; these four child tables all

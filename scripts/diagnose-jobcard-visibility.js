@@ -26,7 +26,7 @@ function combinedStagesForRole(roleName) {
 }
 
 const users = db.prepare(`
-  SELECT u.id, u.username, u.full_name, u.is_active, u.is_supervisor,
+  SELECT u.id, u.username, u.full_name, u.is_active, u.is_supervisor, u.is_hod,
          u.role_id, r.name AS role_name,
          u.department_id, d.name AS department_name,
          u.employee_id, e.employee_code, e.full_name AS employee_full_name
@@ -45,7 +45,7 @@ if (!users.length) {
 for (const u of users) {
   console.log('='.repeat(70));
   console.log(`User #${u.id}  username=${u.username}  full_name=${u.full_name}  is_active=${u.is_active}`);
-  console.log(`  role_id=${u.role_id}  role_name=${JSON.stringify(u.role_name)}  is_supervisor=${u.is_supervisor}`);
+  console.log(`  role_id=${u.role_id}  role_name=${JSON.stringify(u.role_name)}  is_supervisor=${u.is_supervisor}  is_hod=${u.is_hod}`);
   console.log(`  department_id=${u.department_id}  department_name=${JSON.stringify(u.department_name)}`);
   console.log(`  linked employee_id=${u.employee_id}  employee_code=${u.employee_code}  employee_full_name=${u.employee_full_name}`);
 
@@ -71,8 +71,8 @@ for (const u of users) {
   }
 
   // 3. is_supervisor flag itself.
-  console.log(`  is_supervisor flag set? ${u.is_supervisor ? 'YES' : 'NO (0/null)'}`);
-  if (!u.is_supervisor && u.role_name !== 'Admin') {
+  console.log(`  Supervisor or HOD flag set? ${u.is_supervisor || u.is_hod ? 'YES' : 'NO (0/null)'}`);
+  if (!u.is_supervisor && !u.is_hod && u.role_name !== 'Admin') {
     console.log(`    >>> If this is meant to be the department's HOD/supervisor, is_supervisor must be 1 - without it, isSupervisorOf() only returns true via Admin or an oversight grant, never via role_name===stage alone.`);
   }
 

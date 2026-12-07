@@ -755,7 +755,8 @@ PAGES.users = async (el) => {
         <div><label>Password</label><input id="us-pass" type="text" placeholder="Leave blank to auto-generate + email"></div>
         <div><label>Role</label><select id="us-role" onchange="checkUserDeptWarning()">${roles.map(r => `<option value="${r.id}" data-name="${esc(r.name)}">${esc(r.name)}</option>`).join('')}</select></div>
         <div><label>Department</label><select id="us-dept" onchange="checkUserDeptWarning()"><option value="">-</option>${depts.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div>
-        <div><label><input id="us-supervisor" type="checkbox"> Supervisor / HOD (can act on every card in this role's queue, allocate work, and see the full department report)</label></div>
+        <div><label><input id="us-supervisor" type="checkbox"> Supervisor (team / floor lead: acts on every card in this role's queue, allocates work, sees the department report)</label></div>
+        <div><label><input id="us-hod" type="checkbox" onchange="checkUserDeptWarning()"> HOD (Head of Department: department approvals, HOD reminders and digests, To-Dos, plus everything a Supervisor can do)</label></div>
         <div><label>Employee (links this login to their HR/payroll record)</label>
           <select id="us-employee">
             <option value="">- No linked employee -</option>
@@ -764,12 +765,14 @@ PAGES.users = async (el) => {
         </div>
       </div>
       <div id="us-dept-warning" class="msg err" style="display:none;margin-top:8px;"></div>
+      <div id="us-hod-warning" class="msg warn" style="display:none;margin-top:8px;"></div>
       <div class="stg-savebar"><button class="btn" onclick="addUser()">Create User</button></div>
     </div>
     ${collapsiblePanel('users-list', `Users (${users.length})`, `
-      ${tableHTML(['Username', 'Name', 'Email', 'Role', 'Department', 'Supervisor', 'Linked Employee', 'Status', 'Action'], users, u => `
+      ${tableHTML(['Username', 'Name', 'Email', 'Role', 'Department', 'Supervisor', 'HOD', 'Linked Employee', 'Status', 'Action'], users, u => `
         <tr><td>${esc(u.username)}</td><td>${esc(u.full_name)}</td><td>${esc(u.email)||'<span class="muted">Not set</span>'}</td><td>${esc(u.role)}</td><td>${esc(u.department)||'<span class="muted">Not set</span>'}</td>
-        <td>${u.is_supervisor ? badge('active') : '-'}</td>
+        <td>${u.is_supervisor ? '<span class="badge active">Supervisor</span>' : '-'}</td>
+        <td>${u.is_hod ? '<span class="badge active">HOD</span>' : '-'}</td>
         <td>${u.employee_id ? esc(u.employee_code || '') + ' - ' + esc(u.employee_name) : '<span class="muted">Not linked</span>'}</td>
         <td>${badge(u.is_active ? 'active' : 'Rejected')}${u.must_change_password ? ' <span class="badge Pending" title="Must set their own password at next login">Pending activation</span>' : ''}</td>
         <td>${actionButtonsCell(`
@@ -799,13 +802,31 @@ window.checkUserDeptWarning = (prefix) => {
   } else {
     warnEl.style.display = 'none';
   }
+  checkHodWarning(prefix);
 };
+// Soft, non-blocking: more than one HOD per department is allowed (leave
+// cover), but Admin should notice when ticking a second one.
+function checkHodWarning(prefix) {
+  const box = document.getElementById(prefix + '-hod');
+  const warnEl = document.getElementById(prefix + '-hod-warning');
+  const dept = document.getElementById(prefix + '-dept');
+  if (!box || !warnEl || !dept) return;
+  const editingId = prefix === 'ue' ? window.__EDITING_USER_ID : null;
+  const others = box.checked && dept.value
+    ? (window.__USER_CACHE || []).filter(u => u.is_hod && u.is_active && String(u.department_id) === dept.value && u.id !== editingId)
+    : [];
+  warnEl.style.display = others.length ? 'block' : 'none';
+  warnEl.textContent = others.length
+    ? `Note: ${others.map(u => u.full_name).join(', ')} ${others.length > 1 ? 'are' : 'is'} already HOD of this department. Both will receive this department's HOD approvals and reminders.`
+    : '';
+}
 window.addUser = async () => {
   try {
     const r = await api('/masters/users', { method: 'POST', body: JSON.stringify({
       username: val('us-username'), password: val('us-pass'), full_name: val('us-name'), email: val('us-email'), role_id: val('us-role'),
       department_id: val('us-dept') || null, employee_id: val('us-employee') || null,
       is_supervisor: document.getElementById('us-supervisor').checked,
+      is_hod: document.getElementById('us-hod').checked,
     })});
     if (r.welcome_email && r.welcome_email.attempted) {
       alert(r.welcome_email.sent
@@ -827,16 +848,19 @@ window.openEditUser = (id) => {
   if (!u) return;
   const roles = window.__USER_ROLES || [];
   const depts = window.__USER_DEPTS || [];
+  window.__EDITING_USER_ID = id;
   openAppModal('Edit User — ' + esc(u.username), `<div class="stg-modal">
     <div class="form-grid">
       <div><label>Full Name</label><input id="ue-name" value="${esc(u.full_name)}"></div>
       <div><label>Email</label><input id="ue-email" type="email" value="${esc(u.email)}"></div>
       <div><label>Role</label><select id="ue-role" onchange="checkUserDeptWarning('ue')">${roles.map(r => `<option value="${r.id}" data-name="${esc(r.name)}" ${r.id===u.role_id?'selected':''}>${esc(r.name)}</option>`).join('')}</select></div>
       <div><label>Department</label><select id="ue-dept" onchange="checkUserDeptWarning('ue')"><option value="">-</option>${depts.map(d => `<option value="${d.id}" ${d.id===u.department_id?'selected':''}>${esc(d.name)}</option>`).join('')}</select></div>
-      <div><label><input id="ue-supervisor" type="checkbox" ${u.is_supervisor?'checked':''}> Supervisor / HOD</label></div>
+      <div><label><input id="ue-supervisor" type="checkbox" ${u.is_supervisor?'checked':''}> Supervisor (team / floor lead)</label></div>
+      <div><label><input id="ue-hod" type="checkbox" ${u.is_hod?'checked':''} onchange="checkUserDeptWarning('ue')"> HOD (Head of Department)</label></div>
       <div><label>Reset Password (optional)</label><input id="ue-pass" type="text" placeholder="Leave blank to keep current password"></div>
     </div>
     <div id="ue-dept-warning" class="msg err" style="display:none;margin-top:8px;"></div>
+    <div id="ue-hod-warning" class="msg warn" style="display:none;margin-top:8px;"></div>
     <button class="btn" id="ue-save-btn" onclick="saveEditUser(${id})">Save Changes</button>
     <div id="ue-err" class="msg err" style="display:none;margin-top:8px;"></div></div>`);
   checkUserDeptWarning('ue');
@@ -847,6 +871,7 @@ window.saveEditUser = async (id) => {
     const body = {
       full_name: val('ue-name'), email: val('ue-email'), role_id: val('ue-role'), department_id: val('ue-dept') || null,
       is_supervisor: document.getElementById('ue-supervisor').checked,
+      is_hod: document.getElementById('ue-hod').checked,
     };
     if (val('ue-pass').trim()) body.password = val('ue-pass').trim();
     await api(`/masters/users/${id}`, { method: 'PUT', body: JSON.stringify(body) });
@@ -1287,7 +1312,7 @@ PAGES['approval-matrix'] = async (el) => {
   el.innerHTML = `
     <div class="panel">
       <h3>Approval Matrix</h3>
-      <p class="muted">Configure who approves each kind of request, in order, and at what value each step kicks in. "Requires HOD/Supervisor" means only the department head for that role can act on that step - not just anyone holding the role. Admin can always act at any step regardless of this matrix. "Requester's Team / Department HOD" sends the step to the HOD of whoever raised the request (walking up the Org Hierarchy if their department has none, and never to the requester themselves); if nobody qualifies the step is skipped and logged, and a final step stays with Admin.</p>
+      <p class="muted">Configure who approves each kind of request, in order, and at what value each step kicks in. "Who in role" picks who holding that role can act: anyone, its Supervisors (team leads; its HOD if it has none), or its HOD only. Admin can always act at any step regardless of this matrix. "Requester's Team / Department HOD" sends the step to the HOD of whoever raised the request (walking up the Org Hierarchy if their department has none, and never to the requester themselves); "Requester's Team / Department Supervisor" sends it to that department's Supervisors, or its HOD if it has none. If nobody qualifies the step is skipped and logged, and a final step stays with Admin. Nobody approves twice in a row: a following step the same person would approve again is skipped and logged.</p>
     </div>
     <div id="matrix-body"></div>`;
   const body = document.getElementById('matrix-body');
@@ -1302,29 +1327,36 @@ PAGES['approval-matrix'] = async (el) => {
   window.__MATRIX_ROLES = data.roles;
   data.chains.forEach(c => renderMatrixSteps(c.id, c.steps));
 };
-// Approver dropdown: "Requester's Team / Department HOD" first, then fixed roles.
+// Approver dropdown: the two requester's-team options first, then fixed roles.
+const MATRIX_REQUESTER_TYPES = { requester_hod: "Requester's Team / Department HOD", requester_supervisor: "Requester's Team / Department Supervisor" };
 function matrixApproverOptions(step) {
   const roles = window.__MATRIX_ROLES || [];
-  const isHod = step && step.approver_type === 'requester_hod';
-  return `<option value="requester_hod" ${isHod ? 'selected' : ''}>Requester's Team / Department HOD</option>`
-    + roles.map(r => `<option value="${r.id}" ${!isHod && step && r.id === step.approver_role_id ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
+  const type = step && MATRIX_REQUESTER_TYPES[step.approver_type] ? step.approver_type : 'role';
+  return Object.entries(MATRIX_REQUESTER_TYPES).map(([v, label]) => `<option value="${v}" ${type === v ? 'selected' : ''}>${esc(label)}</option>`).join('')
+    + roles.map(r => `<option value="${r.id}" ${type === 'role' && step && r.id === step.approver_role_id ? 'selected' : ''}>${esc(r.name)}</option>`).join('');
+}
+// "Who in role" for a role step: anyone holding it / its Supervisors (falls back to HOD) / its HOD only.
+function matrixLevelOptions(step) {
+  const level = !step ? 'any' : step.requires_supervisor ? 'hod' : step.requires_team_supervisor ? 'supervisor' : 'any';
+  return [['any', 'Anyone in role'], ['supervisor', 'Supervisor only'], ['hod', 'HOD only']]
+    .map(([v, l]) => `<option value="${v}" ${level === v ? 'selected' : ''}>${l}</option>`).join('');
 }
 window.matrixApproverChanged = (sel) => {
-  const box = sel.closest('tr').querySelector('.mx-hod');
-  const isHod = sel.value === 'requester_hod';
-  box.disabled = isHod;
-  if (isHod) box.checked = false;
+  const lvl = sel.closest('tr').querySelector('.mx-level');
+  const isRequester = !!MATRIX_REQUESTER_TYPES[sel.value];
+  lvl.disabled = isRequester;
+  if (isRequester) lvl.value = 'any';
 };
 function renderMatrixSteps(chainId, steps) {
   const el = document.getElementById('matrix-chain-' + chainId);
-  el.innerHTML = `<table><thead><tr><th>Step</th><th>Approver</th><th>Min. Amount (₹)</th><th>Requires HOD/Supervisor</th><th></th></tr></thead>
+  el.innerHTML = `<table><thead><tr><th>Step</th><th>Approver</th><th>Min. Amount (₹)</th><th>Who in role</th><th></th></tr></thead>
     <tbody id="matrix-rows-${chainId}">
       ${steps.map((s, i) => `
         <tr>
           <td>${i + 1}</td>
           <td><select class="mx-role" onchange="matrixApproverChanged(this)">${matrixApproverOptions(s)}</select></td>
           <td><input class="mx-amount" type="number" value="${s.min_amount||0}" style="width:110px;"></td>
-          <td style="text-align:center;"><input class="mx-hod" type="checkbox" ${s.requires_supervisor && s.approver_type !== 'requester_hod' ? 'checked' : ''} ${s.approver_type === 'requester_hod' ? 'disabled' : ''}></td>
+          <td><select class="mx-level" ${MATRIX_REQUESTER_TYPES[s.approver_type] ? 'disabled' : ''}>${matrixLevelOptions(MATRIX_REQUESTER_TYPES[s.approver_type] ? null : s)}</select></td>
           <td><button class="btn small outline" type="button" onclick="this.closest('tr').remove()">Remove</button></td>
         </tr>`).join('')}
     </tbody></table>`;
@@ -1337,7 +1369,7 @@ window.addMatrixStep = (chainId) => {
     <td>${tbody.children.length + 1}</td>
     <td><select class="mx-role" onchange="matrixApproverChanged(this)">${matrixApproverOptions(roles[0] ? { approver_type: 'role', approver_role_id: roles[0].id } : null)}</select></td>
     <td><input class="mx-amount" type="number" value="0" style="width:110px;"></td>
-    <td style="text-align:center;"><input class="mx-hod" type="checkbox"></td>
+    <td><select class="mx-level">${matrixLevelOptions(null)}</select></td>
     <td><button class="btn small outline" type="button" onclick="this.closest('tr').remove()">Remove</button></td>`;
   tbody.appendChild(tr);
 };
@@ -1345,11 +1377,14 @@ window.saveMatrixChain = async (chainId) => {
   const rows = document.querySelectorAll(`#matrix-rows-${chainId} tr`);
   const steps = Array.from(rows).map(tr => {
     const v = tr.querySelector('.mx-role').value;
+    const isRequester = !!MATRIX_REQUESTER_TYPES[v];
+    const level = isRequester ? 'any' : tr.querySelector('.mx-level').value;
     return {
-      approver_type: v === 'requester_hod' ? 'requester_hod' : 'role',
-      approver_role_id: v === 'requester_hod' ? null : Number(v),
+      approver_type: isRequester ? v : 'role',
+      approver_role_id: isRequester ? null : Number(v),
       min_amount: Number(tr.querySelector('.mx-amount').value) || 0,
-      requires_supervisor: v !== 'requester_hod' && tr.querySelector('.mx-hod').checked,
+      requires_supervisor: level === 'hod',
+      requires_team_supervisor: level === 'supervisor',
     };
   });
   try {

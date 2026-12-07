@@ -292,11 +292,11 @@ function unifiedQueueForUser(user) {
     // role fixes that for every chain, single- or multi-step alike -
     // department_id itself is left untouched, so the org_node_id filter
     // further down keeps its existing (raiser-scoped) meaning.
-    const step = db.prepare('SELECT approver_role_id, approver_type FROM approval_chain_steps WHERE chain_id = ? AND step_order = ?').get(a.chain_id, a.current_step);
+    const step = db.prepare('SELECT * FROM approval_chain_steps WHERE chain_id = ? AND step_order = ?').get(a.chain_id, a.current_step);
     let approverRole = null;
-    if (step && step.approver_type === 'requester_hod') {
-      const r = approvalsLib.resolveRequesterHods(a.requested_by);
-      approverRole = { name: (r.department ? r.department + ' ' : '') + "HOD (requester's team)" };
+    if (step && (step.approver_type === 'requester_hod' || step.approver_type === 'requester_supervisor')) {
+      const r = approvalsLib.stepApprovers(step, a.requested_by);
+      approverRole = { name: (r.department ? r.department + ' ' : '') + r.level + " (requester's team)" };
     } else if (step) approverRole = db.prepare('SELECT name FROM roles WHERE id = ?').get(step.approver_role_id);
     items.push({
       source: 'ApprovalChain', id: a.id, entity_type: a.entity_type, entity_id: a.entity_id,
@@ -693,7 +693,7 @@ async function notifyRequesterOfOutcome(approval, result, comment, actorName, ac
 // InfoRequested review resuming - so whoever can act on it right now
 // actually knows it's there, rather than only discovering it on their next
 // visit to My Approvals. Resolves the same way lib/approvals.js's canAct()
-// does (role_id + optional is_supervisor), so "who gets notified" can never
+// does (stepApprovers(): role / HOD / Supervisor / requester's team), so "who gets notified" can never
 // drift from "who's actually allowed to act."
 async function notifyApproversPending(approval) {
   try {

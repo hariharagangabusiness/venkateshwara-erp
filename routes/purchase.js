@@ -1195,7 +1195,7 @@ router.get('/requests/:id/approval-history', (req, res) => {
 // hold the general purchase_request.create/purchase_order.manage permission.
 function isPurchaseApprover(user) {
   return user.role_name === 'Admin' || user.role_name === 'Management' ||
-    (user.role_name === 'Purchase' && !!user.is_supervisor);
+    (user.role_name === 'Purchase' && !!user.is_hod);
 }
 // Same shape, Store department's own HOD/Supervisor instead of Purchase's -
 // the role the GrnReconciliation chain itself routes to (see
@@ -1203,7 +1203,7 @@ function isPurchaseApprover(user) {
 // besides the original receiver can edit+resubmit a Rejected GRN below.
 function isStoreApprover(user) {
   return user.role_name === 'Admin' || user.role_name === 'Management' ||
-    (user.role_name === 'Store' && !!user.is_supervisor);
+    (user.role_name === 'Store' && !!user.is_hod);
 }
 // Shared per-line taxable/GST computation - same formula used by POST
 // /orders' insert loop, PUT /orders/:id's single-line edit, and POST

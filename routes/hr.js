@@ -959,7 +959,7 @@ function isGlobalHrViewer(user) {
 }
 router.get('/salary-report', (req, res) => {
   const user = req.user;
-  if (!isGlobalHrViewer(user) && !user.is_supervisor) {
+  if (!isGlobalHrViewer(user) && !user.is_hod) {
     return res.status(403).json({ error: 'Only a department HOD, Management, or Admin can view this report.' });
   }
   const accessibleDeptIds = isGlobalHrViewer(user)

@@ -82,7 +82,7 @@ router.get('/expense-vouchers/mine', (req, res) => {
     ORDER BY ev.id DESC
   `).all(req.user.id);
   let department = [];
-  if (req.user.is_supervisor) {
+  if (req.user.is_supervisor || req.user.is_hod) {
     const deptIds = Array.from(new Set([req.user.department_id, ...oversightDepartmentIds(db, req.user.id)].filter(Boolean)));
     if (deptIds.length) {
       const placeholders = deptIds.map(() => '?').join(',');
@@ -252,7 +252,7 @@ router.get('/foc', (req, res) => {
 // directly and never goes through this route at all. Both funnel into the
 // same insert loop, mirroring routes/purchase.js's POST /orders exactly.
 router.post('/foc', requirePermission('foc.request'), (req, res) => {
-  if (req.user.role_name !== 'Admin' && !req.user.is_supervisor) {
+  if (req.user.role_name !== 'Admin' && !req.user.is_supervisor && !req.user.is_hod) {
     return res.status(403).json({ error: 'Only a department HOD/Supervisor (or Admin) can raise an FOC request.' });
   }
   const { sales_order_id, client_id, customer_name, contact_person, contact_phone, reason } = req.body;
@@ -361,13 +361,13 @@ router.put('/foc/:id', requirePermission('foc.request', 'foc.approve'), (req, re
   res.json({ ok: true });
 });
 
-// "HOD of department X" - same is_supervisor/is_active convention used
+// "HOD of department X" - users.is_hod (Head of Department) + is_active used
 // throughout the app (lib/bgReminderScan.js, routes/todos.js), scoped by
 // department_id rather than role name since the fulfilling department can
 // be any department, not one hardcoded finance-ops role.
 function departmentHOD(departmentId) {
   return db.prepare(`
-    SELECT id FROM users WHERE department_id = ? AND is_supervisor = 1 AND is_active = 1 ORDER BY id LIMIT 1
+    SELECT id FROM users WHERE department_id = ? AND is_hod = 1 AND is_active = 1 ORDER BY id LIMIT 1
   `).get(departmentId);
 }
 // Same lightweight inline-permission-check idiom as routes/approvals.js's
@@ -1583,12 +1583,12 @@ router.put('/operating-expense-categories/:id', requireRole('Admin'), (req, res)
 // the rare case of actually needing to browse everything at once; the new
 // Monthly Category Summary below already covers "totals across months"
 // without needing the raw list to load unscoped.
-// Who may edit a direct Operating Expense (2026-11-30): Admin, or a Supervisor / HOD (users.is_supervisor) with expense_voucher.create or
+// Who may edit a direct Operating Expense (2026-11-30): Admin, or a Supervisor or HOD (users.is_supervisor / is_hod) with expense_voucher.create or
 // view_all editing a row created by a user of THEIR OWN department. A row born from a paid Expense Voucher (expense_vouchers.operating_expense_id)
 // is read-only for everyone, Admin included - edit the voucher instead - so operating_expenses, finance_ledger and the voucher never drift apart.
 // Returns 'ok' | 'voucher' (would be allowed but the row is voucher-derived) | 'none'.
 function opexEditState(user, row, ctx) {
-  const inScope = user.role_name === 'Admin' || (!!user.is_supervisor && !!user.department_id
+  const inScope = user.role_name === 'Admin' || (!!(user.is_supervisor || user.is_hod) && !!user.department_id
     && hasPermission(user, 'expense_voucher.create', 'expense_voucher.view_all') && ctx.creatorDept.get(row.created_by) === user.department_id);
   if (!inScope) return { state: 'none' };
   const voucherNo = ctx.voucherByOe.get(row.id);

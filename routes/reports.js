@@ -51,8 +51,8 @@ router.get('/export/:table', requirePermission('data.export'), (req, res) => {
 
 function isDeptSupervisor(user, stage) {
   if (user.role_name === 'Admin') return true;
-  if (user.role_name === stage) return !!user.is_supervisor;
-  if (user.role_name === 'Manufacturing' && user.is_supervisor && combinedStagesForRole('Manufacturing').includes(stage)) return true;
+  if (user.role_name === stage) return !!(user.is_supervisor || user.is_hod);
+  if (user.role_name === 'Manufacturing' && (user.is_supervisor || user.is_hod) && combinedStagesForRole('Manufacturing').includes(stage)) return true;
   return false;
 }
 
