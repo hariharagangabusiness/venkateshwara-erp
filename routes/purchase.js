@@ -902,7 +902,7 @@ router.post('/requests/:id/submit-for-approval', requirePermission('purchase_req
       db.prepare(`UPDATE purchase_requests SET status = 'PendingQuotes', quotes_required = 1, estimated_value = ? WHERE id = ?`).run(totalValue, pr.id);
       return res.json({ ok: true, quotes_required: true });
     }
-    const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', pr.id, totalValue, req.user.id);
+    const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', pr.id, totalValue, pr.raised_by || req.user.id);
     db.prepare(`UPDATE purchase_requests SET status = 'Pending', quotes_required = 0, estimated_value = ?, approval_id = ? WHERE id = ?`).run(totalValue, approvalId, pr.id);
     return res.json({ ok: true, quotes_required: false });
   }
@@ -911,7 +911,7 @@ router.post('/requests/:id/submit-for-approval', requirePermission('purchase_req
     const quoteCount = db.prepare('SELECT COUNT(*) as c FROM purchase_request_quotes WHERE purchase_request_id = ?').get(pr.id).c;
     if (quoteCount < 2) return res.status(400).json({ error: `At least 2 vendor quotes are required before submitting for approval - only ${quoteCount} on file.` });
     const totalValue = db.prepare('SELECT COALESCE(SUM(estimated_value), 0) as t FROM purchase_request_items WHERE purchase_request_id = ? AND cancelled_at IS NULL').get(pr.id).t;
-    const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', pr.id, totalValue, req.user.id);
+    const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', pr.id, totalValue, pr.raised_by || req.user.id);
     db.prepare(`UPDATE purchase_requests SET approval_id = ?, status = 'Pending' WHERE id = ?`).run(approvalId, pr.id);
     return res.json({ ok: true, quotes_required: false });
   }
@@ -1043,7 +1043,7 @@ router.post('/requests/:id/resubmit', requirePermission('purchase_request.create
     db.prepare(`UPDATE purchase_requests SET status = 'PendingQuotes', quotes_required = 1, approval_id = NULL WHERE id = ?`).run(existing.id);
     return res.json({ ok: true, quotes_required: true });
   }
-  const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', existing.id, totalValue, req.user.id);
+  const approvalId = approvals.startApproval('PurchaseRequest', 'purchase_request', existing.id, totalValue, existing.raised_by || req.user.id);
   db.prepare(`UPDATE purchase_requests SET status = 'Pending', quotes_required = 0, approval_id = ? WHERE id = ?`).run(approvalId, existing.id);
   res.json({ ok: true, quotes_required: false });
 });
@@ -1360,7 +1360,7 @@ router.post('/orders/:id/submit-for-approval', requirePermission('purchase_order
   if (existing.status !== 'Draft') return res.status(400).json({ error: 'This order has already been submitted for approval.' });
   const totals = db.prepare('SELECT COALESCE(SUM(total_value), 0) as t, MAX(freight) as freight, MAX(freight_gst_rate) as freight_gst_rate FROM purchase_orders WHERE po_no = ?').get(existing.po_no);
   const groupTotal = totals.t + (totals.freight || 0) * (1 + (totals.freight_gst_rate || 0) / 100);
-  const approvalId = approvals.startApproval('PurchaseOrder', 'purchase_order', existing.id, groupTotal, req.user.id);
+  const approvalId = approvals.startApproval('PurchaseOrder', 'purchase_order', existing.id, groupTotal, existing.created_by || req.user.id);
   db.prepare(`UPDATE purchase_orders SET status = 'PendingApproval', approval_id = ? WHERE po_no = ?`).run(approvalId, existing.po_no);
   if (existing.purchase_request_id) db.prepare(`UPDATE purchase_requests SET status = 'OrderPlaced' WHERE id = ?`).run(existing.purchase_request_id);
   poAuditLog(req.user.id, 'po_submit_for_approval', existing.id, null);
@@ -1423,7 +1423,9 @@ function resubmitPoGroup(poNo, entityId, actingUserId) {
   `).run(poNo);
   const totals = db.prepare('SELECT COALESCE(SUM(total_value), 0) as t, MAX(freight) as freight, MAX(freight_gst_rate) as freight_gst_rate FROM purchase_orders WHERE po_no = ?').get(poNo);
   const groupTotal = totals.t + (totals.freight || 0) * (1 + (totals.freight_gst_rate || 0) / 100);
-  const newApprovalId = approvals.startApproval('PurchaseOrder', 'purchase_order', entityId, groupTotal, actingUserId);
+  // Original creator, not the editor, so a Requester-HOD step routes back to their team.
+  const creator = db.prepare('SELECT created_by FROM purchase_orders WHERE id = ?').get(entityId);
+  const newApprovalId = approvals.startApproval('PurchaseOrder', 'purchase_order', entityId, groupTotal, (creator && creator.created_by) || actingUserId);
   // Only re-queue the line actually being edited, plus any sibling still
   // awaiting its OWN original approval (Draft/PendingApproval/Rejected) - a
   // sibling that's already live with real stock against it
@@ -2227,7 +2229,7 @@ router.patch('/store/grn-reconciliations/:id', (req, res) => {
   // rejected Purchase Request's own POST /requests/:id/resubmit, so the
   // Rejected approval and its reason stay on file as permanent history
   // rather than being reused/overwritten.
-  const approvalId = approvals.startApproval('GrnReconciliation', 'grn_reconciliation', existing.id, 0, req.user.id);
+  const approvalId = approvals.startApproval('GrnReconciliation', 'grn_reconciliation', existing.id, 0, existing.created_by || req.user.id);
   db.prepare(`UPDATE grn_reconciliations SET status = 'PendingApproval', approval_id = ? WHERE id = ?`).run(approvalId, existing.id);
   res.json({ ok: true });
 });
@@ -2274,7 +2276,7 @@ router.post('/store/grn-reconciliations/:id/revoke', requireRole('Admin'), (req,
   // A fresh approval (not a resume) - same "never reuse a terminal
   // approval" discipline Edit & Resubmit above already follows - so the
   // original Approve's own history stays on file untouched.
-  const approvalId = approvals.startApproval('GrnReconciliation', 'grn_reconciliation', existing.id, 0, req.user.id);
+  const approvalId = approvals.startApproval('GrnReconciliation', 'grn_reconciliation', existing.id, 0, existing.created_by || req.user.id);
   db.prepare(`
     UPDATE grn_reconciliations SET status = 'Revoked', approval_id = ?, revoked_by = ?, revoked_at = (datetime('now','localtime')), revoke_reason = ?
     WHERE id = ?
