@@ -717,4 +717,74 @@ router.get('/dashboard/summary', requirePermission('service_request.manage', 're
   res.json({ counts, total: all.length, byWeek, byMonth, byYear });
 });
 
+// ===================== Technician performance (Service Reports Dashboard) =====================
+// Registered before any '/:id' route. Indian FY quarters: Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec, Q4 Jan-Mar; the
+// quarter param is "<FY start year>-Q<n>" (2026-Q3 = FY2026-27 Q3 = Oct-Dec 2026).
+const pad2 = (n) => String(n).padStart(2, '0');
+function periodRange(kind, key) {
+  if (kind === 'quarterly') {
+    const m = /^(\d{4})-Q([1-4])$/.exec(key); const fy = Number(m[1]), q = Number(m[2]);
+    const startMonth = 4 + (q - 1) * 3;                       // 4,7,10,13
+    const y0 = startMonth > 12 ? fy + 1 : fy, m0 = ((startMonth - 1) % 12) + 1;
+    const endMonth = m0 + 3, y1 = endMonth > 12 ? y0 + 1 : y0, m1 = ((endMonth - 1) % 12) + 1;
+    return { key, label: `FY${fy}-${String(fy + 1).slice(2)} Q${q}`, from: `${y0}-${pad2(m0)}-01`, to: `${y1}-${pad2(m1)}-01` };
+  }
+  const [y, mo] = key.split('-').map(Number);
+  const ny = mo === 12 ? y + 1 : y, nm = mo === 12 ? 1 : mo + 1;
+  return { key, label: key, from: `${y}-${pad2(mo)}-01`, to: `${ny}-${pad2(nm)}-01` };
+}
+function prevPeriodKey(kind, key) {
+  if (kind === 'quarterly') { const [fy, q] = key.split('-Q').map(Number); return q === 1 ? `${fy - 1}-Q4` : `${fy}-Q${q - 1}`; }
+  const [y, mo] = key.split('-').map(Number); return mo === 1 ? `${y - 1}-12` : `${y}-${pad2(mo - 1)}`;
+}
+function currentPeriodKey(kind) {
+  const t = localDateStr(), y = Number(t.slice(0, 4)), mo = Number(t.slice(5, 7));
+  if (kind !== 'quarterly') return t.slice(0, 7);
+  const fy = mo >= 4 ? y : y - 1, fm = mo >= 4 ? mo - 4 : mo + 8;
+  return `${fy}-Q${Math.floor(fm / 3) + 1}`;
+}
+// Attended + collected: the latest Approved / SubmittedToAccounts report per request, dated by approval (updated_at,
+// the same basis as the monthly reconciliation). Timed: requests whose first Start and last Completed log rows both
+// exist (finish after start), counted by finish date and credited to the employee on the request's latest report.
+function technicianMetricsFor(range) {
+  const techs = new Map();
+  const get = (id, name) => { if (!techs.has(id)) techs.set(id, { employee_id: id, name: name || '-', schedules: 0, collected: 0, timed_visits: 0, total_minutes: 0 }); return techs.get(id); };
+  db.prepare(`
+    SELECT r.employee_id, e.full_name AS name, COUNT(*) AS n,
+           COALESCE(SUM(COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0)), 0) AS collected
+    FROM service_reports r LEFT JOIN employees e ON e.id = r.employee_id
+    WHERE r.status IN ('Approved','SubmittedToAccounts') AND date(r.updated_at) >= ? AND date(r.updated_at) < ?
+      AND r.id = (SELECT MAX(x.id) FROM service_reports x WHERE x.service_request_id = r.service_request_id AND x.status IN ('Approved','SubmittedToAccounts'))
+    GROUP BY r.employee_id
+  `).all(range.from, range.to).forEach(r => { const t = get(r.employee_id, r.name); t.schedules = r.n; t.collected = r.collected; });
+  db.prepare(`
+    SELECT rep.employee_id, e.full_name AS name, COUNT(*) AS n, SUM(t.mins) AS mins FROM (
+      SELECT sr.id AS sr_id,
+        (julianday(MAX(CASE WHEN l.to_status = 'Completed' THEN l.changed_at END)) - julianday(MIN(CASE WHEN l.to_status = 'InProgress' THEN l.changed_at END))) * 1440 AS mins,
+        date(MAX(CASE WHEN l.to_status = 'Completed' THEN l.changed_at END)) AS fin
+      FROM service_requests sr JOIN service_request_status_log l ON l.sr_id = sr.id GROUP BY sr.id
+    ) t
+    JOIN service_reports rep ON rep.id = (SELECT MAX(x.id) FROM service_reports x WHERE x.service_request_id = t.sr_id)
+    LEFT JOIN employees e ON e.id = rep.employee_id
+    WHERE t.mins > 0 AND t.fin >= ? AND t.fin < ?
+    GROUP BY rep.employee_id
+  `).all(range.from, range.to).forEach(r => { const t = get(r.employee_id, r.name); t.timed_visits = r.n; t.total_minutes = r.mins; });
+  const rows = [...techs.values()].map(t => ({ ...t, collected: Math.round(t.collected * 100) / 100,
+    avg_minutes: t.timed_visits ? Math.round(t.total_minutes / t.timed_visits) : null }));
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+  const tv = sum('timed_visits');
+  return { rows, totals: { schedules: sum('schedules'), collected: Math.round(sum('collected') * 100) / 100, timed_visits: tv, avg_minutes: tv ? Math.round(sum('total_minutes') / tv) : null } };
+}
+router.get('/technician-metrics', requirePermission('service_request.manage', 'report.view_all'), (req, res) => {
+  const kind = req.query.period === 'quarterly' ? 'quarterly' : 'monthly';
+  const key = String(req.query[kind === 'quarterly' ? 'quarter' : 'month'] || currentPeriodKey(kind));
+  if (!(kind === 'quarterly' ? /^\d{4}-Q[1-4]$/ : /^\d{4}-(0[1-9]|1[0-2])$/).test(key)) return res.status(400).json({ error: 'Invalid period.' });
+  const selected = { ...periodRange(kind, key), ...technicianMetricsFor(periodRange(kind, key)) };
+  const trend = [];
+  for (let k = key, i = 0; i < (kind === 'quarterly' ? 4 : 6); i++, k = prevPeriodKey(kind, k)) {
+    const r = periodRange(kind, k); trend.unshift({ key: k, label: r.label, from: r.from, to: r.to, ...technicianMetricsFor(r).totals });
+  }
+  res.json({ period: kind, key, label: selected.label, from: selected.from, to: selected.to, to_inclusive: db.prepare("SELECT date(?, '-1 day') AS d").get(selected.to).d, technicians: selected.rows, totals: selected.totals, trend });
+});
+
 module.exports = router;
