@@ -5,6 +5,7 @@ const multer = require('multer');
 const { db } = require('../db');
 const { localDateFromValue } = require('../lib/dateUtil');
 const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { requireSoAmounts } = require('../lib/soAmountMask');
 const { submit, approve, reject, unlock } = require('../lib/reviewWorkflow');
 const { generateOrderConfirmationPdf } = require('../lib/orderConfirmationPdf');
 const { getCompanySettings } = require('../lib/settings');
@@ -103,7 +104,7 @@ router.post('/order-confirmations/:soId/unlock', requireRole('Admin'), (req, res
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
-router.get('/order-confirmations/:soId/pdf', canView, async (req, res) => {
+router.get('/order-confirmations/:soId/pdf', canView, requireSoAmounts, async (req, res) => {
   try {
     const salesOrder = getOrder(req.params.soId);
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(salesOrder.client_id);

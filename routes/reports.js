@@ -46,7 +46,7 @@ router.get('/export/tables', requirePermission('data.export'), (req, res) => {
   res.json(listExportableTables());
 });
 router.get('/export/:table', requirePermission('data.export'), (req, res) => {
-  exportTableXlsx(res, req.params.table);
+  exportTableXlsx(res, req.params.table, { soAmounts: canViewSoAmounts(req.user) });
 });
 
 function isDeptSupervisor(user, stage) {

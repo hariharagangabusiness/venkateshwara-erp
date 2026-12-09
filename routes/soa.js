@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const { db } = require('../db');
 const { authRequired, requirePermission } = require('../middleware/auth');
+const { requireSoAmounts } = require('../lib/soAmountMask');
 const { computeClientLedger } = require('../lib/soaLedger');
 const { generateSoaPdf } = require('../lib/soaPdf');
 const { runSoaScan } = require('../lib/soaScan');
@@ -13,6 +14,8 @@ const { localDateStr, localDateTimeStr } = require('../lib/dateUtil');
 
 const router = express.Router();
 router.use(authRequired);
+// Statement of Accounts is entirely Sales Order / invoice money: every route needs so.view_amounts.
+router.use(requireSoAmounts);
 
 const canManage = requirePermission('soa.manage');
 

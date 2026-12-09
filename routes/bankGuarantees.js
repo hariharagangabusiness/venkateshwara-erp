@@ -5,7 +5,8 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { db } = require('../db');
 const { localDateStr, localDateTimeStr } = require('../lib/dateUtil');
-const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, canViewSoAmounts } = require('../middleware/auth');
+const { stripSoAmounts } = require('../lib/soAmountMask');
 const { sendMail } = require('../lib/mailer');
 const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
 const { formatDate } = require('../lib/dateFormat');
@@ -69,7 +70,8 @@ function resolveOrderContext(orderType, orderId) {
 router.get('/orders/:type/:id/context', canView, (req, res) => {
   const ctx = resolveOrderContext(req.params.type, req.params.id);
   if (!ctx) return res.status(404).json({ error: 'Not found' });
-  res.json(ctx);
+  // The order's value is Sales Order money: withheld from users without so.view_amounts.
+  res.json(req.params.type === 'SO' && !canViewSoAmounts(req.user) ? { ...ctx, orderValue: null } : ctx);
 });
 
 // ---- Bank Guarantee Master ----
@@ -319,12 +321,15 @@ router.post('/pending-changes/:id/reject', requireRole('Admin'), (req, res) => {
 router.get('/milestones', canView, (req, res) => {
   const { order_type, order_id } = req.query;
   if (!order_type || !order_id) return res.status(400).json({ error: 'order_type and order_id are required' });
-  res.json(db.prepare('SELECT * FROM payment_milestones WHERE order_type = ? AND order_id = ? ORDER BY id').all(order_type, order_id));
+  const rows = db.prepare('SELECT * FROM payment_milestones WHERE order_type = ? AND order_id = ? ORDER BY id').all(order_type, order_id);
+  // A Sales Order milestone amount is SO money (a bypass via the Proforma / Milestone SO dropdown otherwise).
+  res.json(order_type === 'SO' && !canViewSoAmounts(req.user) ? stripSoAmounts(rows) : rows);
 });
 router.post('/milestones', canManage, (req, res) => {
   const { order_type, order_id, milestone_name, due_type, due_date, linked_event, percentage, amount } = req.body;
   if (!order_type || !order_id) return res.status(400).json({ error: 'order_type and order_id are required' });
   if (!milestone_name) return res.status(400).json({ error: 'milestone_name is required' });
+  if (order_type === 'SO' && !canViewSoAmounts(req.user)) return res.status(403).json({ error: 'Access denied: Sales Order amounts are restricted (missing permission so.view_amounts)' });
   const info = db.prepare(`
     INSERT INTO payment_milestones (order_type, order_id, milestone_name, due_type, due_date, linked_event, percentage, amount, created_by)
     VALUES (?,?,?,?,?,?,?,?,?)

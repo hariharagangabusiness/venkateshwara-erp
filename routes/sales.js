@@ -4,7 +4,7 @@ const path = require('path');
 const { db } = require('../db');
 const { EFFECTIVE_HOD_SQL } = require('../lib/hodDelegation');
 const { authRequired, requirePermission, requireRole, canViewSoAmounts } = require('../middleware/auth');
-const { soAmountMask } = require('../lib/soAmountMask');
+const { soAmountMask, requireSoAmounts } = require('../lib/soAmountMask');
 const { generateAnnexureDocx } = require('../lib/annexureDocx');
 const { generateAnnexurePdf, pickGaDrawing } = require('../lib/annexurePdf');
 const { createJobCardsForProject } = require('../lib/pipeline');
@@ -1615,7 +1615,8 @@ async function buildCustomerBundle(bundle) {
     if (gen) fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {});
   }
 }
-router.get('/dispatches/:id/customer-bundle', async (req, res) => {
+// The bundle appends the uploaded invoice / paperwork, which carries prices.
+router.get('/dispatches/:id/customer-bundle', requireSoAmounts, async (req, res) => {
   const bundle = dispatchBundle(req.params.id);
   if (!bundle) return res.status(404).json({ error: 'Not found' });
   try {

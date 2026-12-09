@@ -2220,3 +2220,15 @@ window.loadGstSummary = async () => {
       </tbody></table>`;
   } catch (e) { alert(e.message); }
 };
+
+// so.view_amounts: these pages are entirely Sales Order / invoice money (the server answers 403), so a user without it gets a plain
+// notice instead of a page of errors. Wrapped here, after the pages above are defined; modpolish.js wraps on top of this later.
+['sales-invoices', 'soa', 'gst-summary'].forEach(id => {
+  const render = PAGES[id];
+  if (!render) return;
+  PAGES[id] = async (el) => {
+    if (canSoAmt()) return render(el);
+    el.innerHTML = `<h2>${esc(id === 'soa' ? 'Statement of Accounts' : id === 'gst-summary' ? 'GST Summary' : 'Proforma & Tax Invoices')}</h2>
+      <p class="muted">Sales Order amounts are restricted. Ask an Admin for the "See / enter Sales Order amounts" permission if you need this page.</p>`;
+  };
+});
