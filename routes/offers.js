@@ -1,4 +1,5 @@
 const express = require('express');
+const { soAmountMask, SPARES_ORDERED_KEYS } = require('../lib/soAmountMask');
 const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
@@ -1582,6 +1583,8 @@ router.delete('/:id', requireRole('Admin'), (req, res) => {
 // logic (Spares Library id where available, a normalized-description
 // fallback otherwise, flagged `approximate` either way it's used).
 const sparesComparison = require('../lib/sparesComparison');
+// The ordered side of the comparison is read from Sales Order lines, so it follows so.view_amounts (offered prices stay visible).
+router.use('/spares-comparison', soAmountMask([], SPARES_ORDERED_KEYS));
 router.get('/spares-comparison/customer/:clientId', offerPerm(), (req, res) => {
   res.json(sparesComparison.perCustomer(req.params.clientId));
 });

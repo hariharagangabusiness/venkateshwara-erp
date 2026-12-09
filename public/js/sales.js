@@ -358,7 +358,7 @@ window.openClient360 = async (clientId) => {
       <div><label>GSTIN</label><div>${esc(c.gstin) || '-'}</div></div>
       <div><label>Source</label><div>${esc(c.source) || '-'}</div></div>
       <div><label>Customer Group</label><div>${esc(d.group && d.group.name) || '-'}</div></div>
-      <div><label>Total Business Value</label><div><b>₹${fmt(d.totalBusinessValue)}</b></div></div>
+      <div><label>Total Business Value</label><div><b>${soAmt(d.totalBusinessValue)}</b></div></div>
     </div>
     ${d.group ? `<h4>Sibling Companies in "${esc(d.group.name)}" (${d.groupSiblings.length})</h4>
     ${d.groupSiblings.length ? tableHTML(['Client ID', 'Name', ''], d.groupSiblings, s => `
@@ -372,7 +372,7 @@ window.openClient360 = async (clientId) => {
       <tr><td>${esc(o.offer_no)}</td><td>${esc(o.subject)}</td><td>${badge(o.status)}</td><td>v${o.version}</td></tr>`)}
     <h4>Sales Orders (${d.orders.length})</h4>
     ${tableHTML(['Order No', 'Value', 'Status', 'Date'], d.orders, o => `
-      <tr><td>${esc(o.order_no)}</td><td>₹${fmt(o.order_value)}</td><td>${badge(o.status)}</td><td>${fmtDMY(o.order_date)}</td></tr>`)}
+      <tr><td>${esc(o.order_no)}</td><td>${soAmt(o.order_value)}</td><td>${badge(o.status)}</td><td>${fmtDMY(o.order_date)}</td></tr>`)}
     ${soaSectionHTML(clientId, ledger)}
   `;
   openMiniModal('Customer 360 — ' + c.name, body, true);
@@ -685,7 +685,7 @@ function poTermsBadge(o) {
 // table (see customerGroupedHTML's own comment above for why that matters).
 const ORDER_LIST_COLUMNS = ['Order No', 'Client', 'Value', 'Status', 'Date', 'Promised Delivery', 'Customer PO', 'Annexure', ''];
 function orderRowHTML(o) {
-  return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>₹${fmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${fmtDMY(o.order_date)}</td>
+  return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>${soAmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${fmtDMY(o.order_date)}</td>
     <td>${soDeliveryBadge(o.promised_delivery_date)}</td>
     <td>${poTermsBadge(o)}</td>
     <td>${actionButtonsCell(o.annexure_path ? `<a class="btn small outline" href="/api/sales/orders/${o.id}/annexure" onclick="return downloadAnnexure(event, ${o.id})">Annex- Word</a> <a class="btn small outline" href="#" onclick="return downloadAnnexure(event, ${o.id}, 'pdf')">Annex- PDF</a>` : `<a class="btn small outline" href="#" onclick="return generateAnnexure(event, ${o.id})">Generate</a>`)}</td>
@@ -751,15 +751,19 @@ async function loadSOItems(id) {
   SO_ITEMS_CACHE[id] = await api(`/sales/orders/${id}/items`);
   renderSOItemsBody(id);
 }
+// Rate / GST are only sent when the fields exist (so.view_amounts); a masked form can never post blanks over stored prices.
+function soItemMoney(id) {
+  return canSoAmt() ? { rate: val(`so-item-rate-${id}`), gst_rate: val(`so-item-gst-${id}`) } : {};
+}
 function soItemLineFieldsHTML(id, it) {
   return `
     <div class="form-grid">
       <div><label>Description</label><textarea id="so-item-desc-${id}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(it.description)}</textarea></div>
       <div><label>Quantity</label><input id="so-item-qty-${id}" type="number" value="${it.quantity}"></div>
       <div><label>Unit</label><input id="so-item-unit-${id}" value="${esc(it.unit)}"></div>
-      <div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number" value="${it.rate}"></div>
+      ${canSoAmt() ? `<div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number" value="${it.rate}"></div>` : ''}
       <div><label>HSN Code</label><input id="so-item-hsn-${id}" value="${esc(it.hsn_code || '')}"></div>
-      <div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="${it.gst_rate}"></div>
+      ${canSoAmt() ? `<div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="${it.gst_rate}"></div>` : ''}
     </div>`;
 }
 function renderSOItemsBody(id) {
@@ -774,8 +778,8 @@ function renderSOItemsBody(id) {
         <button class="btn small" type="button" onclick="saveSOItemEdit(${id},${it.id})">Save</button>
         <button class="btn small outline" type="button" onclick="cancelSOItemEdit(${id})">Cancel</button>
       </td></tr>` : `
-      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>₹${fmt(it.rate)}</td><td>₹${fmt(it.value)}</td>
-      <td>${esc(it.hsn_code)||'-'}</td><td>${it.gst_rate}%</td><td>${it.dispatchable_qty}</td>
+      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${soAmt(it.rate)}</td><td>${soAmt(it.value)}</td>
+      <td>${esc(it.hsn_code)||'-'}</td><td>${canSoAmt() ? it.gst_rate + '%' : '—'}</td><td>${it.dispatchable_qty}</td>
       <td>${actionButtonsCell(`
         <button class="btn small outline" type="button" onclick="startSOItemEdit(${id},${it.id})">Edit</button>
         ${it.dispatchable_qty === it.quantity ? `<button class="btn small outline" type="button" onclick="removeSOItem(${id},${it.id})">Remove</button>` : ''}
@@ -785,9 +789,9 @@ function renderSOItemsBody(id) {
       <div><label>Description</label><textarea id="so-item-desc-${id}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></textarea></div>
       <div><label>Quantity</label><input id="so-item-qty-${id}" type="number" value="1"></div>
       <div><label>Unit</label><input id="so-item-unit-${id}" value="Nos"></div>
-      <div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number"></div>
+      ${canSoAmt() ? `<div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number"></div>` : ''}
       <div><label>HSN Code</label><input id="so-item-hsn-${id}"></div>
-      <div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="18"></div>
+      ${canSoAmt() ? `<div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="18"></div>` : ''}
     </div>
     <button class="btn small" type="button" onclick="addSOItem(${id})">Add</button>`;
 }
@@ -798,7 +802,7 @@ window.saveSOItemEdit = async (id, itemId) => {
   try {
     await api(`/sales/orders/${id}/items/${itemId}`, { method: 'PUT', body: JSON.stringify({
       description: val(`so-item-desc-${p}`), quantity: val(`so-item-qty-${p}`), unit: val(`so-item-unit-${p}`),
-      rate: val(`so-item-rate-${p}`), hsn_code: val(`so-item-hsn-${p}`), gst_rate: val(`so-item-gst-${p}`),
+      ...soItemMoney(p), hsn_code: val(`so-item-hsn-${p}`),
     })});
     SO_ITEM_EDITING[id] = null;
     await loadSOItems(id);
@@ -808,7 +812,7 @@ window.addSOItem = async (id) => {
   try {
     await api(`/sales/orders/${id}/items`, { method: 'POST', body: JSON.stringify({
       description: val(`so-item-desc-${id}`), quantity: val(`so-item-qty-${id}`), unit: val(`so-item-unit-${id}`),
-      rate: val(`so-item-rate-${id}`), hsn_code: val(`so-item-hsn-${id}`), gst_rate: val(`so-item-gst-${id}`),
+      ...soItemMoney(id), hsn_code: val(`so-item-hsn-${id}`),
     })});
     await loadSOItems(id);
   } catch (e) { alert(e.message); }
@@ -1189,8 +1193,8 @@ window.toggleMrnDetail = async (id) => {
     <div style="padding:10px;background:#f9f9f9;border-radius:6px;">
       <p style="font-size:13px;"><b>Reason:</b> ${esc(mrn.reason)||'-'} &nbsp; <b>Disposition:</b> ${esc(mrn.disposition)}</p>
       ${mrn.description ? `<p style="font-size:13px;">${esc(mrn.description)}</p>` : ''}
-      ${tableHTML(['Description', 'Qty Rejected', 'Unit', 'Rate (₹)'], items, it => `<tr><td>${esc(it.description)}</td><td>${it.quantity_rejected}</td><td>${esc(it.unit)}</td><td>₹${fmt(it.rate)}</td></tr>`)}
-      ${creditNote ? `<p style="font-size:13px;"><b>Credit Note:</b> ${esc(creditNote.credit_note_no)} - ₹${fmt(creditNote.total_value)}</p>` : ''}
+      ${tableHTML(['Description', 'Qty Rejected', 'Unit', 'Rate (₹)'], items, it => `<tr><td>${esc(it.description)}</td><td>${it.quantity_rejected}</td><td>${esc(it.unit)}</td><td>${soAmt(it.rate)}</td></tr>`)}
+      ${creditNote ? `<p style="font-size:13px;"><b>Credit Note:</b> ${esc(creditNote.credit_note_no)} - ${soAmt(creditNote.total_value)}</p>` : ''}
       ${focRequest ? `<p style="font-size:13px;"><b>FOC Replacement:</b> ${esc(focRequest.foc_no)} (${esc(focRequest.status)})</p>` : ''}
     </div>`;
 };
@@ -1332,13 +1336,14 @@ const SO_LINES_GRID_COLS = 'minmax(220px,2fr) 90px 90px 110px 110px 100px 44px';
 function renderSOLines() {
   const el = document.getElementById('so-lines');
   if (!el) return;
-  el.innerHTML = gridLineTableHTML(SO_LINES_GRID_COLS, ['Description', 'Quantity', 'Unit', 'Rate (₹)', 'HSN Code', 'GST Rate (%)', ''], SO_LINES, (l, i) => `
+  const m = canSoAmt();
+  el.innerHTML = gridLineTableHTML(m ? SO_LINES_GRID_COLS : 'minmax(220px,2fr) 90px 90px 100px 44px', m ? ['Description', 'Quantity', 'Unit', 'Rate (₹)', 'HSN Code', 'GST Rate (%)', ''] : ['Description', 'Quantity', 'Unit', 'HSN Code', ''], SO_LINES, (l, i) => `
       <div><input value="${esc(l.description||'')}" onchange="SO_LINES[${i}].description=this.value"></div>
       <div><input type="number" value="${l.quantity}" onchange="SO_LINES[${i}].quantity=Number(this.value)"></div>
       <div><input value="${esc(l.unit||'Nos')}" onchange="SO_LINES[${i}].unit=this.value"></div>
-      <div><input type="number" value="${l.rate}" onchange="SO_LINES[${i}].rate=Number(this.value)"></div>
+      ${m ? `<div><input type="number" value="${l.rate}" onchange="SO_LINES[${i}].rate=Number(this.value)"></div>` : ''}
       <div><input value="${esc(l.hsn_code||'')}" onchange="SO_LINES[${i}].hsn_code=this.value"></div>
-      <div><input type="number" value="${l.gst_rate}" onchange="SO_LINES[${i}].gst_rate=Number(this.value)"></div>
+      ${m ? `<div><input type="number" value="${l.gst_rate}" onchange="SO_LINES[${i}].gst_rate=Number(this.value)"></div>` : ''}
       <div><button class="btn small outline" type="button" onclick="SO_LINES.splice(${i},1);renderSOLines()">✕</button></div>`);
 }
 window.addSOLine = () => { SO_LINES.push({ description: '', quantity: 1, unit: 'Nos', rate: 0, hsn_code: '', gst_rate: 18 }); renderSOLines(); };
@@ -1533,7 +1538,7 @@ PAGES.orders = async (el) => {
       <div id="so-lines"></div>
       <button class="btn small outline" type="button" onclick="addSOLine()">+ Add Line Item</button>
       <div class="form-grid">
-        <div><label>Order Value (₹) <span class="muted">(ignored once a line item is added - computed automatically instead)</span></label><input id="so-value" type="number"></div>
+        ${canSoAmt() ? `<div><label>Order Value (₹) <span class="muted">(ignored once a line item is added - computed automatically instead)</span></label><input id="so-value" type="number"></div>` : ''}
       </div>
       <div class="panel hod-tools">
         <h4>LD Clause (optional)</h4>
@@ -1606,8 +1611,8 @@ function soCleanRowHTML(o) {
   const open = SO_OPEN_STATUSES.includes(o.status);
   return `<tr>
     <td><label><input type="checkbox" data-id="${o.id}" ${open ? '' : 'disabled title="Only an open order can be closed"'} ${SO_CLEAN.sel.has(o.id) ? 'checked' : ''} onchange="toggleSOCleanSel(${o.id}, this.checked)"> ${esc(o.order_no)}</label></td>
-    <td>${esc(o.client_name)}</td><td>₹${fmt(o.order_value)}</td><td>${badge(o.status)}</td><td>${esc(o.order_type)}</td>
-    <td>${o.pending_qty === null ? '-' : fmt(o.pending_qty)} / ₹${fmt(o.pending_value)}</td>
+    <td>${esc(o.client_name)}</td><td>${soAmt(o.order_value)}</td><td>${badge(o.status)}</td><td>${esc(o.order_type)}</td>
+    <td>${o.pending_qty === null ? '-' : fmt(o.pending_qty)} / ${soAmt(o.pending_value)}</td>
     <td>${soDeliveryBadge(o.promised_delivery_date)}</td>
     <td>${actionButtonsCell(`${open ? `<button class="btn small outline" type="button" onclick="openCloseOrders([${o.id}])">Close&hellip;</button>` : ''}
       <button class="btn small red" type="button" onclick="openDeleteTestOrder(${o.id})">Delete Test Order</button>`)}</td></tr>`;
@@ -1699,7 +1704,7 @@ window.openDeleteTestOrder = (id) => {
       <span class="muted">Order</span><span>${esc(o.order_no)}</span>
       <span class="muted">Client</span><span>${esc(o.client_name)}</span>
       <span class="muted">Status</span><span>${badge(o.status)}</span>
-      <span class="muted">Value</span><span>₹${fmt(o.order_value)}</span>
+      <span class="muted">Value</span><span>${soAmt(o.order_value)}</span>
     </div>
     <label>Reason (required)</label>
     <textarea id="dt-reason" rows="3" placeholder="e.g. Test order created while training"></textarea>
@@ -1885,20 +1890,23 @@ window.unlockAnnexure = async (orderId) => {
 // an Advance/Performance BG is owed on this order; the actual BG record it
 // gets satisfied by is still created separately on the BG Dashboard and
 // resolved at read time via bank_guarantees' order_type/order_id link.
+// BG amounts on a Sales Order are SO money; the Offer's own BG terms ('ob-terms') are not masked.
+const bgAmtHidden = (prefix) => prefix !== 'ob-terms' && !canSoAmt();
 function bgTermsFormFields(prefix, o) {
   o = o || {};
+  const hideAmt = bgAmtHidden(prefix);
   return `<div class="hod-tools" style="margin-top:10px;border-top:1px dashed var(--border);padding-top:10px;">
     <h4 style="margin-top:0;">Bank Guarantee Terms (optional)</h4>
     <div class="form-grid">
       <div><label><input id="${prefix}-abg-required" type="checkbox" ${o.abg_required ? 'checked' : ''}> Advance BG (ABG) required</label></div>
       <div><label>ABG %</label><input id="${prefix}-abg-pct" type="number" step="0.01" value="${o.abg_percentage ?? ''}"></div>
-      <div><label>ABG Amount (₹, if flat)</label><input id="${prefix}-abg-amt" type="number" value="${o.abg_amount ?? ''}"></div>
+      ${hideAmt ? '' : `<div><label>ABG Amount (₹, if flat)</label><input id="${prefix}-abg-amt" type="number" value="${o.abg_amount ?? ''}"></div>`}
       <div><label>ABG Validity (days from issue)</label><input id="${prefix}-abg-days" type="number" value="${o.abg_validity_days ?? ''}"></div>
     </div>
     <div class="form-grid">
       <div><label><input id="${prefix}-pbg-required" type="checkbox" ${o.pbg_required ? 'checked' : ''}> Performance BG (PBG) required</label></div>
       <div><label>PBG %</label><input id="${prefix}-pbg-pct" type="number" step="0.01" value="${o.pbg_percentage ?? ''}"></div>
-      <div><label>PBG Amount (₹, if flat)</label><input id="${prefix}-pbg-amt" type="number" value="${o.pbg_amount ?? ''}"></div>
+      ${hideAmt ? '' : `<div><label>PBG Amount (₹, if flat)</label><input id="${prefix}-pbg-amt" type="number" value="${o.pbg_amount ?? ''}"></div>`}
       <div><label>PBG Validity (days from issue)</label><input id="${prefix}-pbg-days" type="number" value="${o.pbg_validity_days ?? ''}"></div>
     </div>
     <div><label>BG Terms Notes</label><textarea id="${prefix}-bg-notes" rows="2">${esc(o.bg_terms_notes || '')}</textarea></div>
@@ -1908,11 +1916,11 @@ function readBgTermsFields(prefix) {
   return {
     abg_required: document.getElementById(`${prefix}-abg-required`).checked,
     abg_percentage: val(`${prefix}-abg-pct`) || null,
-    abg_amount: val(`${prefix}-abg-amt`) || null,
+    abg_amount: bgAmtHidden(prefix) ? null : val(`${prefix}-abg-amt`) || null,
     abg_validity_days: val(`${prefix}-abg-days`) || null,
     pbg_required: document.getElementById(`${prefix}-pbg-required`).checked,
     pbg_percentage: val(`${prefix}-pbg-pct`) || null,
-    pbg_amount: val(`${prefix}-pbg-amt`) || null,
+    pbg_amount: bgAmtHidden(prefix) ? null : val(`${prefix}-pbg-amt`) || null,
     pbg_validity_days: val(`${prefix}-pbg-days`) || null,
     bg_terms_notes: val(`${prefix}-bg-notes`) || null,
   };
@@ -1921,7 +1929,7 @@ window.addOrder = async () => {
   const lines = SO_LINES.filter(l => l.description && l.description.trim());
   try {
     const r = await api('/sales/orders', { method: 'POST', body: JSON.stringify({
-      client_id: val('so-client'), lead_id: val('so-lead') || null, order_value: val('so-value'), description: val('so-desc'),
+      client_id: val('so-client'), lead_id: val('so-lead') || null, order_value: canSoAmt() ? val('so-value') : undefined, description: val('so-desc'),
       po_number: val('so-po-number'), po_date: val('so-po-date') || null, order_type: val('so-type') || 'Standard',
       advance_percent: val('so-advance-pct') || 0, predispatch_percent: val('so-predispatch-pct') || 0,
       payment_terms: val('so-payment-terms') || null,

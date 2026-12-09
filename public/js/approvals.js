@@ -506,7 +506,7 @@ async function renderApprovalDrilldown(key) {
         ${dispatch.payment_override_note ? `<p class="msg err" style="display:block;">${esc(dispatch.payment_override_note)}</p>` : ''}
         <h5 style="margin:8px 0 4px;">Line Items (${items.length})</h5>
         ${tableHTML(['Description', 'Qty', 'Unit', 'HSN', 'Rate (₹)'], items, it => `
-          <tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td><td>₹${fmt(it.rate)}</td></tr>`)}
+          <tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td><td>${soAmt(it.rate)}</td></tr>`)}
       `;
     } else if (r.entity_type === 'service_request') {
       const [rows, hist] = await Promise.all([api('/service'), api(`/approvals/${r.id}/history`)]);
@@ -540,7 +540,7 @@ async function renderApprovalDrilldown(key) {
         ${mrn.description ? `<p style="font-size:13px;margin:0 0 8px;">${esc(mrn.description)}</p>` : ''}
         <h5 style="margin:8px 0 4px;">Rejected Lines (${items.length})</h5>
         ${tableHTML(['Description', 'Qty Rejected', 'Unit', 'Rate (₹)'], items, it => `
-          <tr><td>${esc(it.description)}</td><td>${it.quantity_rejected}</td><td>${esc(it.unit)}</td><td>₹${fmt(it.rate)}</td></tr>`)}
+          <tr><td>${esc(it.description)}</td><td>${it.quantity_rejected}</td><td>${esc(it.unit)}</td><td>${soAmt(it.rate)}</td></tr>`)}
       `;
     } else if (r.entity_type === 'sales_return') {
       const [bundle, hist] = await Promise.all([api(`/sales/returns/${r.entity_id}`), api(`/approvals/${r.id}/history`)]);
