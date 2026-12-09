@@ -279,7 +279,7 @@ function unifiedQueueForUser(user) {
 
   approvalsLib.pendingForUser(user).forEach(a => {
     const chain = db.prepare('SELECT name, description FROM approval_chains WHERE id = ?').get(a.chain_id);
-    const detail = describeEntity(a.entity_type, a.entity_id, req.user);
+    const detail = describeEntity(a.entity_type, a.entity_id, user);
     // describeEntity()'s department_name is the RAISER's own department
     // (useful context, kept as department_id for the org-hierarchy filter
     // below) - but on a multi-step chain whose later steps route to a
@@ -302,7 +302,7 @@ function unifiedQueueForUser(user) {
       source: 'ApprovalChain', id: a.id, entity_type: a.entity_type, entity_id: a.entity_id,
       chain_name: chain.name, chain_description: chain.description,
       // The MRN amount is derived from Sales Order rates, so it follows so.view_amounts.
-      amount: a.entity_type === 'sale_rejection_mrn' && !canViewSoAmounts(req.user) ? null : a.amount,
+      amount: a.entity_type === 'sale_rejection_mrn' && !canViewSoAmounts(user) ? null : a.amount,
       current_step: a.current_step, created_at: a.created_at, ...detail,
       department_name: approverRole ? approverRole.name : detail.department_name,
     });
