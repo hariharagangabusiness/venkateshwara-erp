@@ -360,6 +360,9 @@ const MIGRATIONS = [
   // to violate) and legacy_ref carries the old system's/paper record's own
   // reference number as plain audit text. See routes/dataImport.js.
   `ALTER TABLE bank_guarantees ADD COLUMN legacy_ref TEXT`,
+  // 2026-12-09: a manually entered (LEGACY) BG is tied to a real client; SO-linked BGs carry their order's client. Nullable (PO BGs have none).
+  `ALTER TABLE bank_guarantees ADD COLUMN client_id INTEGER REFERENCES clients(id)`,
+  `UPDATE bank_guarantees SET client_id = (SELECT so.client_id FROM sales_orders so WHERE so.id = bank_guarantees.order_id) WHERE order_type = 'SO' AND client_id IS NULL`,
   // ---- Round 19: To-Do List (action items logged against a department HOD
   // and handed to whoever actually has the action) - see routes/todos.js.
   `CREATE TABLE IF NOT EXISTS todos (
