@@ -4,6 +4,7 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
+const { soAmountMask, FIN_DOC_KEYS, requireSoAmounts } = require('../lib/soAmountMask');
 const approvals = require('../lib/approvals');
 const { generateInvoicePdf } = require('../lib/invoicePdf');
 const { localDateStr, localMonthStr, localDateTimeStr, localDateFromValue } = require('../lib/dateUtil');
@@ -22,6 +23,8 @@ const { generateVendorLedgerPdf } = require('../lib/vendorLedgerPdf');
 const { makeUpload } = require('../lib/upload');
 const router = express.Router();
 router.use(authRequired);
+// so.view_amounts: sales Proforma / Tax Invoice rows are SO-derived money. Reads are masked; routes that need prices (context, create, edit, email, PDF) and the GST summary are 403.
+router.use(['/invoices', '/proforma-invoices'], soAmountMask([], FIN_DOC_KEYS));
 
 const uploadExpense = makeUpload('expenses', 15);
 
@@ -567,7 +570,7 @@ router.get('/invoices/:id', requirePermission('report.view_all', 'sales_order.ma
 
 // Generate a GST-compliant tax invoice from a sales order. CGST+SGST applies
 // when the buyer's state matches the company's state; otherwise IGST.
-router.post('/invoices/from-sales-order/:soId', requirePermission('sales_order.manage'), (req, res) => {
+router.post('/invoices/from-sales-order/:soId', requirePermission('sales_order.manage'), requireSoAmounts, (req, res) => {
   const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.soId);
   if (!so) return res.status(404).json({ error: 'Sales order not found' });
   const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(so.client_id);
@@ -658,7 +661,7 @@ router.post('/invoices/:id/mark-paid', requirePermission('sales_order.manage', '
   res.json({ ok: true });
 });
 
-router.post('/invoices/:id/email', requirePermission('sales_order.manage'), async (req, res) => {
+router.post('/invoices/:id/email', requirePermission('sales_order.manage'), requireSoAmounts, async (req, res) => {
   const inv = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(req.params.id);
   if (!inv) return res.status(404).json({ error: 'Not found' });
   const items = db.prepare('SELECT * FROM sales_invoice_items WHERE invoice_id = ? ORDER BY sort_order, id').all(inv.id);
@@ -693,7 +696,7 @@ router.post('/invoices/:id/email', requirePermission('sales_order.manage'), asyn
   }
 });
 
-router.get('/invoices/:id/pdf', async (req, res) => {
+router.get('/invoices/:id/pdf', requireSoAmounts, async (req, res) => {
   const inv = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(req.params.id);
   if (!inv) return res.status(404).json({ error: 'Not found' });
   const items = db.prepare('SELECT * FROM sales_invoice_items WHERE invoice_id = ? ORDER BY sort_order, id').all(inv.id);
@@ -1155,7 +1158,7 @@ router.get('/proforma-invoices', requirePermission('report.view_all', 'sales_ord
 });
 // What the create / edit form pre-fills: the order's payment terms, money already received on its proformas, and the lines and
 // charges of the latest received advance proforma (so the Grand Total stays the same from one stage to the next).
-router.get('/proforma-invoices/context/:soId', requirePermission('sales_order.manage'), (req, res) => {
+router.get('/proforma-invoices/context/:soId', requirePermission('sales_order.manage'), requireSoAmounts, (req, res) => {
   const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.soId);
   if (!so) return res.status(404).json({ error: 'Sales order not found' });
   const exclude = Number(req.query.exclude) || 0;
@@ -1264,7 +1267,7 @@ function computeProformaCharges(req, items, company, sameState, defaultReceived 
   };
 }
 
-router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sales_order.manage'), (req, res) => {
+router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sales_order.manage'), requireSoAmounts, (req, res) => {
   const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.soId);
   if (!so) return res.status(404).json({ error: 'Sales order not found' });
   const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(so.client_id);
@@ -1383,7 +1386,7 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
 // accounting entries from what the document says. Totals/GST always
 // recompute via the same computeProformaCharges() the create route uses, so
 // an edited proforma's math can never drift from a freshly-created one's.
-router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), (req, res) => {
+router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), requireSoAmounts, (req, res) => {
   const pf = db.prepare('SELECT * FROM proforma_invoices WHERE id = ?').get(req.params.id);
   if (!pf) return res.status(404).json({ error: 'Not found' });
   if (pf.status !== 'Draft') return res.status(400).json({ error: 'Only a Draft proforma can be edited - this one is already ' + pf.status + '.' });
@@ -1475,7 +1478,7 @@ router.post('/proforma-invoices/:id/cancel', requirePermission('sales_order.mana
   if (pf.milestone_id) db.prepare(`UPDATE payment_milestones SET status = 'Pending' WHERE id = ? AND status = 'Invoiced'`).run(pf.milestone_id);
   res.json({ ok: true });
 });
-router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manage'), async (req, res) => {
+router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manage'), requireSoAmounts, async (req, res) => {
   const pf = db.prepare(`
     SELECT pf.*, so.client_id AS so_client_id, so.order_no AS so_order_no, so.po_number AS so_po_number, so.po_date AS so_po_date
     FROM proforma_invoices pf LEFT JOIN sales_orders so ON so.id = pf.sales_order_id WHERE pf.id = ?
@@ -1512,7 +1515,7 @@ router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manag
     if (gen) fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {});
   }
 });
-router.get('/proforma-invoices/:id/pdf', async (req, res) => {
+router.get('/proforma-invoices/:id/pdf', requireSoAmounts, async (req, res) => {
   const pf = db.prepare(`
     SELECT pf.*, so.client_id AS so_client_id, so.order_no AS so_order_no, so.po_number AS so_po_number, so.po_date AS so_po_date
     FROM proforma_invoices pf LEFT JOIN sales_orders so ON so.id = pf.sales_order_id WHERE pf.id = ?
@@ -1704,7 +1707,7 @@ router.get('/operating-expenses/summary/export-pptx', requirePermission(...OPEX_
 });
 
 // ===================== GST Summary (reporting aid only) =====================
-router.get('/gst-summary', requirePermission('report.view_all', 'expense_voucher.view_all'), (req, res) => {
+router.get('/gst-summary', requirePermission('report.view_all', 'expense_voucher.view_all'), requireSoAmounts, (req, res) => {
   const { from, to } = req.query;
   let invQ = `SELECT COALESCE(SUM(cgst),0) as cgst, COALESCE(SUM(sgst),0) as sgst, COALESCE(SUM(igst),0) as igst,
     COALESCE(SUM(taxable_value),0) as taxable_value FROM sales_invoices WHERE status != 'Draft'`;
