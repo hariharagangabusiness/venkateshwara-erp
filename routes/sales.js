@@ -3,7 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const { db } = require('../db');
 const { EFFECTIVE_HOD_SQL } = require('../lib/hodDelegation');
-const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, canViewSoAmounts } = require('../middleware/auth');
+const { soAmountMask } = require('../lib/soAmountMask');
 const { generateAnnexureDocx } = require('../lib/annexureDocx');
 const { generateAnnexurePdf, pickGaDrawing } = require('../lib/annexurePdf');
 const { createJobCardsForProject } = require('../lib/pipeline');
@@ -22,6 +23,8 @@ const { formatDate } = require('../lib/dateFormat');
 const { HEADER_FIELDS, orderContent, saveOrderContent } = require('../lib/soContent');
 const router = express.Router();
 router.use(authRequired);
+// so.view_amounts: every SO money field in any /sales response is nulled for users without it (leads / analytics / targets handle their own).
+router.use(soAmountMask(['/leads', '/analytics', '/targets']));
 
 // Creates the execution-queue project + job cards for a sales order if one
 // doesn't already exist (offers.js does this itself on confirm; this covers
@@ -325,7 +328,8 @@ router.get('/analytics', requirePermission('lead.manage', 'sales_order.manage', 
     return { ...t, achieved_value: achieved, achievement_pct: t.target_value ? Math.round(1000 * achieved / t.target_value) / 10 : null };
   });
 
-  res.json({ funnel: conversion, winRate, avgCycleDays, lostReasons, repPerf, targetVsAchievement });
+  // Achievement is summed from Sales Order values, so it is withheld without so.view_amounts.
+  res.json({ funnel: conversion, winRate, avgCycleDays, lostReasons, repPerf, targetVsAchievement: canViewSoAmounts(req.user) ? targetVsAchievement : [] });
 });
 
 router.get('/targets', requirePermission('lead.manage', 'sales_order.manage', 'report.view_all'), (req, res) => {
@@ -366,13 +370,15 @@ router.get('/orders', (req, res) => {
 router.post('/orders', requirePermission('sales_order.manage'), async (req, res) => {
   const { lead_id, client_id, description, order_value, po_number, po_date } = req.body;
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+  const seeAmt = canViewSoAmounts(req.user);
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     if (!l.description || !String(l.description).trim()) return res.status(400).json({ error: `Line ${i + 1}: enter a description.` });
     if (!l.quantity || Number(l.quantity) <= 0) return res.status(400).json({ error: `Line ${i + 1}: enter a quantity greater than 0.` });
-    if (l.rate === undefined || l.rate === null || Number(l.rate) < 0) return res.status(400).json({ error: `Line ${i + 1}: enter a rate.` });
+    if (seeAmt && (l.rate === undefined || l.rate === null || Number(l.rate) < 0)) return res.status(400).json({ error: `Line ${i + 1}: enter a rate.` });
   }
-  const computedValue = lines.length ? lines.reduce((s, l) => s + Number(l.quantity) * Number(l.rate), 0) : order_value;
+  // Without so.view_amounts any submitted price is ignored: the order is created unpriced (0) for Accounts / Management to fill in.
+  const computedValue = !seeAmt ? 0 : lines.length ? lines.reduce((s, l) => s + Number(l.quantity) * Number(l.rate), 0) : order_value;
   const orderNo = 'SO-' + Date.now();
   // Customer PO (2026-10-27) - New Sales Order can now capture this at
   // creation time too, writing the same po_number/po_date/po_status columns
@@ -402,8 +408,8 @@ router.post('/orders', requirePermission('sales_order.manage'), async (req, res)
     `);
     lines.forEach((l, i) => insertItem.run(
       info.lastInsertRowid, l.item_id || null, String(l.description).trim(), l.hsn_code || null,
-      Number(l.quantity), l.unit || 'Nos', Number(l.rate), Number(l.quantity) * Number(l.rate),
-      l.gst_rate !== undefined && l.gst_rate !== '' ? Number(l.gst_rate) : 18, i
+      Number(l.quantity), l.unit || 'Nos', seeAmt ? Number(l.rate) : 0, seeAmt ? Number(l.quantity) * Number(l.rate) : 0,
+      seeAmt && l.gst_rate !== undefined && l.gst_rate !== '' ? Number(l.gst_rate) : 18, i
     ));
   }
   if (lead_id) db.prepare(`UPDATE leads SET stage = 'Won' WHERE id = ?`).run(lead_id);
@@ -625,14 +631,16 @@ router.post('/orders/:id/items', requirePermission('sales_order.manage'), async 
   const { description, item_id, hsn_code, quantity, unit, rate, gst_rate } = req.body;
   if (!description || !String(description).trim()) return res.status(400).json({ error: 'Enter a description.' });
   if (!quantity || Number(quantity) <= 0) return res.status(400).json({ error: 'Enter a quantity greater than 0.' });
-  if (rate === undefined || rate === null || Number(rate) < 0) return res.status(400).json({ error: 'Enter a rate.' });
+  const seeAmt = canViewSoAmounts(req.user);
+  if (seeAmt && (rate === undefined || rate === null || Number(rate) < 0)) return res.status(400).json({ error: 'Enter a rate.' });
   const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM sales_order_items WHERE sales_order_id = ?').get(order.id).m;
-  const value = Number(quantity) * Number(rate);
+  const lineRate = seeAmt ? Number(rate) : 0;
+  const value = Number(quantity) * lineRate;
   const info = db.prepare(`
     INSERT INTO sales_order_items (sales_order_id, item_id, description, hsn_code, quantity, unit, rate, value, gst_rate, sort_order, unit_price, discount_amount)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,0)
-  `).run(order.id, item_id || null, String(description).trim(), hsn_code || null, Number(quantity), unit || 'Nos', Number(rate), value,
-    gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : 18, maxSort + 1, Number(rate));
+  `).run(order.id, item_id || null, String(description).trim(), hsn_code || null, Number(quantity), unit || 'Nos', lineRate, value,
+    seeAmt && gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : 18, maxSort + 1, lineRate);
   recomputeOrderValue(order.id, req.user.id);
   // Scope Of Supply (for an offer-less order) is sourced live from these
   // rows - previously only the stored annexure .docx generated at order-
@@ -646,7 +654,11 @@ router.post('/orders/:id/items', requirePermission('sales_order.manage'), async 
 router.put('/orders/:id/items/:itemId', requirePermission('sales_order.manage'), async (req, res) => {
   const item = db.prepare('SELECT * FROM sales_order_items WHERE id = ? AND sales_order_id = ?').get(req.params.itemId, req.params.id);
   if (!item) return res.status(404).json({ error: 'Not found' });
-  const { description, hsn_code, quantity, unit, rate, gst_rate } = req.body;
+  const { description, hsn_code, quantity, unit } = req.body;
+  // Without so.view_amounts a submitted rate / GST rate is ignored, so a masked form can never overwrite the stored price.
+  const seeAmt = canViewSoAmounts(req.user);
+  const rate = seeAmt ? req.body.rate : undefined;
+  const gst_rate = seeAmt ? req.body.gst_rate : undefined;
   const newQty = quantity !== undefined ? Number(quantity) : item.quantity;
   const alreadyDispatched = item.quantity - soLineDispatchableQty(item);
   if (newQty < alreadyDispatched) {
@@ -967,13 +979,17 @@ router.patch('/orders/:id/order-type', requirePermission('sales_order.manage'), 
 // needs from issue. Kept as a lightweight PATCH so it can be filled in any
 // time after order creation, not just at entry.
 router.patch('/orders/:id/commercial-terms', requirePermission('sales_order.manage'), (req, res) => {
-  const order = db.prepare('SELECT id FROM sales_orders WHERE id = ?').get(req.params.id);
+  const order = db.prepare('SELECT id, abg_amount, pbg_amount FROM sales_orders WHERE id = ?').get(req.params.id);
   if (!order) return res.status(404).json({ error: 'Not found' });
   const {
     promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
-    abg_required, abg_percentage, abg_amount, abg_validity_days,
-    pbg_required, pbg_percentage, pbg_amount, pbg_validity_days, bg_terms_notes, payment_terms,
+    abg_required, abg_percentage, abg_validity_days,
+    pbg_required, pbg_percentage, pbg_validity_days, bg_terms_notes, payment_terms,
   } = req.body;
+  // BG amounts are SO money: without so.view_amounts the stored value is kept whatever the (masked) form sent.
+  const seeAmt = canViewSoAmounts(req.user);
+  const abg_amount = seeAmt ? req.body.abg_amount : order.abg_amount;
+  const pbg_amount = seeAmt ? req.body.pbg_amount : order.pbg_amount;
   db.prepare(`
     UPDATE sales_orders SET promised_delivery_date = ?, ld_percentage = ?, ld_cap_percentage = ?, ld_trigger_notes = ?,
       abg_required = ?, abg_percentage = ?, abg_amount = ?, abg_validity_days = ?,
@@ -1030,7 +1046,7 @@ async function regenerateAnnexureIfUnlocked(salesOrderId) {
 }
 
 router.put('/orders/:id/po', requirePermission('sales_order.manage'), async (req, res) => {
-  const order = db.prepare('SELECT id FROM sales_orders WHERE id = ?').get(req.params.id);
+  const order = db.prepare('SELECT id, po_abg_amount, po_pbg_amount FROM sales_orders WHERE id = ?').get(req.params.id);
   if (!order) return res.status(404).json({ error: 'Not found' });
   const { po_status } = req.body;
   if (!['NotProvided', 'Received'].includes(po_status)) {
@@ -1050,9 +1066,13 @@ router.put('/orders/:id/po', requirePermission('sales_order.manage'), async (req
   }
   const {
     po_number, po_date, po_delivery_date, po_ld_percentage, po_ld_cap_percentage,
-    po_abg_required, po_abg_percentage, po_abg_amount, po_abg_validity_days,
-    po_pbg_required, po_pbg_percentage, po_pbg_amount, po_pbg_validity_days,
+    po_abg_required, po_abg_percentage, po_abg_validity_days,
+    po_pbg_required, po_pbg_percentage, po_pbg_validity_days,
   } = req.body;
+  // PO BG amounts are SO money: kept as stored when the user lacks so.view_amounts (the masked form sends null).
+  const seeAmt = canViewSoAmounts(req.user);
+  const po_abg_amount = seeAmt ? req.body.po_abg_amount : order.po_abg_amount;
+  const po_pbg_amount = seeAmt ? req.body.po_pbg_amount : order.po_pbg_amount;
   if (!po_number) return res.status(400).json({ error: "Enter the customer's PO number." });
   db.prepare(`
     UPDATE sales_orders SET po_status = 'Received', po_number = ?, po_date = ?, po_delivery_date = ?,

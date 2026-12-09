@@ -2,7 +2,8 @@ const express = require('express');
 const multer = require('multer');
 const XLSX = require('xlsx');
 const { db } = require('../db');
-const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, canViewSoAmounts } = require('../middleware/auth');
+const { stripSoAmounts } = require('../lib/soAmountMask');
 const { generateItemBarcode } = require('../lib/barcode');
 const { generateTempPassword } = require('../lib/passwordReset');
 const { sendMail } = require('../lib/mailer');
@@ -166,7 +167,9 @@ router.get('/clients/:id/360', (req, res) => {
   const groupSiblings = client.group_id
     ? db.prepare('SELECT id, name, client_code FROM clients WHERE group_id = ? AND id != ? ORDER BY name COLLATE NOCASE ASC').all(client.group_id, client.id)
     : [];
-  res.json({ client, leads, offers, orders, totalBusinessValue, group, groupSiblings });
+  // Order money follows so.view_amounts (orders are SO rows; totals are summed from them).
+  const seeAmt = canViewSoAmounts(req.user);
+  res.json({ client, leads, offers, orders: seeAmt ? orders : stripSoAmounts(orders), totalBusinessValue: seeAmt ? totalBusinessValue : null, group, groupSiblings });
 });
 const ADDRESS_FIELDS = ['label', 'line1', 'line2', 'city', 'state', 'state_code', 'pincode', 'gstin'];
 router.post('/clients', requirePermission('lead.manage', 'sales_order.manage'), (req, res) => {
