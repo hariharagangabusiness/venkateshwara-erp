@@ -2,7 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { db } = require('../db');
-const { SECRET, authRequired } = require('../middleware/auth');
+const { SECRET, authRequired, canViewSoAmounts } = require('../middleware/auth');
 const { createToken, verifyToken, consumeToken } = require('../lib/passwordReset');
 const { sendMail } = require('../lib/mailer');
 const { computeAllowedPages } = require('../lib/pageAccess');
@@ -120,6 +120,7 @@ router.get('/me', authRequired, (req, res) => {
     role: req.user.role_name, department_id: req.user.department_id,
     department_name: dept ? dept.name : null, is_supervisor: !!req.user.is_supervisor, is_hod: !!req.user.is_hod,
     employee_id: req.user.employee_id || null,
+    can_view_so_amounts: canViewSoAmounts(req.user),
     // is_hod above is EFFECTIVE (true while acting as an HOD delegate)
     is_hod_own: !!req.user.is_hod_own, acting_for: req.user.acting_for || [],
     my_delegates: req.user.is_hod_own ? delegatesOf(req.user.id) : [],

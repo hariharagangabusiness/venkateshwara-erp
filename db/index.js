@@ -2912,6 +2912,20 @@ function bootstrapStockValuationGrant() {
   } catch (e) { console.error('[db] stock.view_valuation grant failed:', e.message); }
 }
 
+// so.view_amounts (2026-12-09): who may see / enter Sales Order money (rate, value, order value, BG amounts, pending value). Same flagged
+// one-time grant as stock.view_valuation above, so Admin's later revocation on Role Permissions sticks.
+function bootstrapSoViewAmountsGrant() {
+  try {
+    raw.exec(`INSERT OR IGNORE INTO permissions (code) VALUES ('so.view_amounts')`);
+    if (raw.prepare(`SELECT value FROM settings WHERE key = 'so_view_amounts_granted'`).get()) return;
+    raw.exec(`
+      INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+      SELECT r.id, (SELECT id FROM permissions WHERE code = 'so.view_amounts') FROM roles r WHERE r.name IN ('Accounts', 'Management')
+    `);
+    raw.prepare(`INSERT INTO settings (key, value) VALUES ('so_view_amounts_granted', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
+  } catch (e) { console.error('[db] so.view_amounts grant failed:', e.message); }
+}
+
 function bootstrapBgManageGrant() {
   try {
     // 2026-10-08: on a database whose `permissions` table predates 'bg.manage'
@@ -3291,7 +3305,7 @@ function bootstrapSalesReturnApproval() {
   } catch (e) { console.error('[db] Sales Return approval bootstrap failed:', e.message); }
 }
 
-module.exports = { bootstrapStockValuationGrant,
+module.exports = { bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,
   bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals,
   bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields,

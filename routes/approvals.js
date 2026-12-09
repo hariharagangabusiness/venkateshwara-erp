@@ -1,6 +1,6 @@
 const express = require('express');
 const { db } = require('../db');
-const { authRequired, requirePermission } = require('../middleware/auth');
+const { authRequired, requirePermission, canViewSoAmounts } = require('../middleware/auth');
 const approvalsLib = require('../lib/approvals');
 const { departmentIdsUnderNode } = require('../lib/orgHierarchy');
 const { sendMail } = require('../lib/mailer');
@@ -29,7 +29,7 @@ function userHasPermission(user, ...codes) {
 // category/department instead of a bare entity id. department_id (distinct
 // from department_name) is kept so the org-hierarchy filter below can match
 // on it without a second lookup.
-function describeEntity(entityType, entityId) {
+function describeEntity(entityType, entityId, viewer) {
   switch (entityType) {
     case 'expense_voucher': {
       const r = db.prepare(`
@@ -199,7 +199,7 @@ function describeEntity(entityType, entityId) {
         LEFT JOIN users u ON u.id = m.created_by LEFT JOIN departments d ON d.id = u.department_id WHERE m.id = ?`).get(entityId);
       if (!r) return {};
       return {
-        ref: r.ref, summary: `Rejection against ${r.dispatch_no} (${r.disposition}) - ₹${Number(r.total_value || 0).toFixed(2)}`,
+        ref: r.ref, summary: `Rejection against ${r.dispatch_no} (${r.disposition})` + (!viewer || canViewSoAmounts(viewer) ? ` - ₹${Number(r.total_value || 0).toFixed(2)}` : ''),
         department_id: r.department_id, department_name: r.department_name, raised_by_name: r.raised_by_name,
       };
     }
@@ -279,7 +279,7 @@ function unifiedQueueForUser(user) {
 
   approvalsLib.pendingForUser(user).forEach(a => {
     const chain = db.prepare('SELECT name, description FROM approval_chains WHERE id = ?').get(a.chain_id);
-    const detail = describeEntity(a.entity_type, a.entity_id);
+    const detail = describeEntity(a.entity_type, a.entity_id, req.user);
     // describeEntity()'s department_name is the RAISER's own department
     // (useful context, kept as department_id for the org-hierarchy filter
     // below) - but on a multi-step chain whose later steps route to a
@@ -300,7 +300,9 @@ function unifiedQueueForUser(user) {
     } else if (step) approverRole = db.prepare('SELECT name FROM roles WHERE id = ?').get(step.approver_role_id);
     items.push({
       source: 'ApprovalChain', id: a.id, entity_type: a.entity_type, entity_id: a.entity_id,
-      chain_name: chain.name, chain_description: chain.description, amount: a.amount,
+      chain_name: chain.name, chain_description: chain.description,
+      // The MRN amount is derived from Sales Order rates, so it follows so.view_amounts.
+      amount: a.entity_type === 'sale_rejection_mrn' && !canViewSoAmounts(req.user) ? null : a.amount,
       current_step: a.current_step, created_at: a.created_at, ...detail,
       department_name: approverRole ? approverRole.name : detail.department_name,
     });

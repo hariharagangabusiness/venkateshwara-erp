@@ -68,6 +68,10 @@ function hasPermission(user, ...codes) {
   return codes.some(c => extraGranted.has(c));
 }
 
+// Sales Order money (rate, value, order value, BG / PO BG amounts, pending value). Plain permission, so Admin bypass, role grants,
+// oversight and per-user extras all work; HOD delegation never changes a role so it cannot widen this.
+function canViewSoAmounts(user) { return hasPermission(user, 'so.view_amounts'); }
+
 function requirePermission(...codes) {
   return (req, res, next) => {
     if (hasPermission(req.user, ...codes)) return next();
@@ -83,4 +87,4 @@ function requireRole(...roleNames) {
   };
 }
 
-module.exports = { authRequired, requirePermission, hasPermission, requireRole, SECRET };
+module.exports = { authRequired, requirePermission, hasPermission, canViewSoAmounts, requireRole, SECRET };

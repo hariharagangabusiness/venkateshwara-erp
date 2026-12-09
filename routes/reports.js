@@ -1,6 +1,6 @@
 const express = require('express');
 const { db } = require('../db');
-const { authRequired, requirePermission } = require('../middleware/auth');
+const { authRequired, requirePermission, canViewSoAmounts } = require('../middleware/auth');
 const { combinedStagesForRole } = require('../lib/pipeline');
 const { listExportableTables, exportTableXlsx } = require('../lib/tableExport');
 const { localDateStr } = require('../lib/dateUtil');
@@ -17,10 +17,10 @@ router.use(authRequired);
 // per-entity registry and why e.g. Purchase Requests/Leave Requests/RFQ
 // have no entry here (no real due-date field exists on those rows at all).
 router.get('/overdue-items', requirePermission('report.view_all'), (req, res) => {
-  res.json(getOverdueItems());
+  res.json(getOverdueItems({ soAmounts: canViewSoAmounts(req.user) }));
 });
 router.get('/overdue-items/export.xlsx', requirePermission('report.view_all'), (req, res) => {
-  const { bySource } = getOverdueItems();
+  const { bySource } = getOverdueItems({ soAmounts: canViewSoAmounts(req.user) });
   const wb = XLSX.utils.book_new();
   const allRows = [];
   for (const [source, rows] of Object.entries(bySource)) {
