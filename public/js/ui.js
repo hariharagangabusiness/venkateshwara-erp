@@ -232,6 +232,9 @@ window.toggleApprovalBucket = (bid) => {
   chev.innerHTML = showing ? '&#9654;' : '&#9660;';
 };
 function badge(status) { return `<span class="badge ${esc(status)}">${esc(status)}</span>`; }
+// Sales Order money is shown only to users holding so.view_amounts (ME.can_view_so_amounts, from /auth/me); the server already nulls the values.
+function canSoAmt() { return !!(ME && ME.can_view_so_amounts); }
+function soAmt(n) { return canSoAmt() ? '₹' + fmt(n) : '—'; }
 function fmt(n) { return n === null || n === undefined ? '-' : Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 }); }
 // The viewer's own browser-local calendar date - never toISOString(), which
 // is always UTC regardless of the viewer's timezone and would silently
