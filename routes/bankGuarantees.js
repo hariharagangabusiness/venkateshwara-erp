@@ -53,7 +53,7 @@ function resolveOrderContext(orderType, orderId) {
     `).get(orderId);
     if (!so) return null;
     const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(orderId);
-    return { partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value };
+    return { partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value, clientId: so.client_id };
   }
   const po = db.prepare(`
     SELECT po.*, v.name as party_name, v.email as party_email, v.po_email
@@ -85,7 +85,7 @@ router.get('/orders/:type/:id/context', canView, (req, res) => {
 // Released BGs too.
 router.get('/', canView, (req, res) => {
   const { bg_type, status, all } = req.query;
-  let q = `SELECT bg.*, p.project_code, p.title as project_title FROM bank_guarantees bg LEFT JOIN projects p ON p.id = bg.project_id WHERE 1=1`;
+  let q = `SELECT bg.*, p.project_code, p.title as project_title, cl.name as client_name FROM bank_guarantees bg LEFT JOIN projects p ON p.id = bg.project_id LEFT JOIN clients cl ON cl.id = bg.client_id WHERE 1=1`;
   const params = [];
   if (bg_type) { q += ' AND bg.bg_type = ?'; params.push(bg_type); }
   if (status) { q += ' AND bg.status = ?'; params.push(status); }
@@ -132,17 +132,33 @@ router.get('/summary', canView, (req, res) => {
 router.post('/', canManage, (req, res) => {
   const { bg_no, bg_type, order_type, order_id, issuing_bank, value, issue_date, validity_expiry, claim_expiry, milestone_link } = req.body;
   if (!bg_type || !['Advance', 'Performance'].includes(bg_type)) return res.status(400).json({ error: 'bg_type must be Advance or Performance' });
-  if (!order_type || !['SO', 'PO'].includes(order_type)) return res.status(400).json({ error: 'order_type must be SO or PO' });
-  if (!order_id) return res.status(400).json({ error: 'order_id is required' });
+  // Manual / legacy entry: no system order, just the old order number (legacy_ref) and a client. Same LEGACY shape the data importer writes (order_id 0).
+  const manualRef = String(req.body.legacy_ref || req.body.order_no || '').trim();
+  const isLegacy = order_type === 'LEGACY' || (!order_id && !!manualRef);
+  if (!isLegacy && !order_id) return res.status(400).json({ error: 'Select a system order or enter a manual order number.' });
+  if (!isLegacy && !['SO', 'PO'].includes(order_type)) return res.status(400).json({ error: 'order_type must be SO or PO' });
+  if (isLegacy) {
+    if (!manualRef) return res.status(400).json({ error: 'Select a system order or enter a manual order number.' });
+    const client = req.body.client_id ? db.prepare('SELECT id, name FROM clients WHERE id = ?').get(req.body.client_id) : null;
+    if (!client) return res.status(400).json({ error: 'Select the client this manual-order Bank Guarantee belongs to.' });
+    if (!validity_expiry) return res.status(400).json({ error: 'validity_expiry is required' });
+    const dateErr = checkBGDates({ issue_date, validity_expiry, claim_expiry }, value);
+    if (dateErr) return res.status(400).json({ error: dateErr });
+    const info = db.prepare(`
+      INSERT INTO bank_guarantees (bg_no, bg_type, order_type, order_id, project_id, issuing_bank, beneficiary, value, issue_date, validity_expiry, claim_expiry, milestone_link, created_by, legacy_ref, client_id)
+      VALUES (?,?,'LEGACY',0,NULL,?,?,?,?,?,?,?,?,?,?)
+    `).run(bg_no || null, bg_type, issuing_bank || null, client.name, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id, manualRef, client.id);
+    return res.json({ id: info.lastInsertRowid });
+  }
   if (!validity_expiry) return res.status(400).json({ error: 'validity_expiry is required' });
   const dateErr = checkBGDates({ issue_date, validity_expiry, claim_expiry }, value);
   if (dateErr) return res.status(400).json({ error: dateErr });
   const ctx = resolveOrderContext(order_type, order_id);
   if (!ctx) return res.status(400).json({ error: 'That order no longer exists.' });
   const info = db.prepare(`
-    INSERT INTO bank_guarantees (bg_no, bg_type, order_type, order_id, project_id, issuing_bank, beneficiary, value, issue_date, validity_expiry, claim_expiry, milestone_link, created_by)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-  `).run(bg_no || null, bg_type, order_type, order_id, ctx.projectId, issuing_bank || null, ctx.partyName, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id);
+    INSERT INTO bank_guarantees (bg_no, bg_type, order_type, order_id, project_id, issuing_bank, beneficiary, value, issue_date, validity_expiry, claim_expiry, milestone_link, created_by, client_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `).run(bg_no || null, bg_type, order_type, order_id, ctx.projectId, issuing_bank || null, ctx.partyName, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id, ctx.clientId || null);
   res.json({ id: info.lastInsertRowid });
 });
 
@@ -187,7 +203,8 @@ function checkBGDates(f, value) {
   if (value !== undefined && value !== null && value !== '' && !(Number(value) >= 0)) return 'Value cannot be negative.';
   return null;
 }
-const BG_EDIT_FIELDS = ['bg_no', 'issuing_bank', 'value', 'issue_date', 'validity_expiry', 'claim_expiry', 'milestone_link'];
+// legacy_ref + client_id are only editable on a manual-order (LEGACY) BG; a system order's number and client come from the order itself.
+const BG_EDIT_FIELDS = ['bg_no', 'issuing_bank', 'value', 'issue_date', 'validity_expiry', 'claim_expiry', 'milestone_link', 'legacy_ref', 'client_id'];
 
 // A BG that already has real activity against it - a reminder ever raised,
 // a notification, a Finance claim-filing to-do, or a scanned document -
@@ -209,6 +226,11 @@ function applyBGEdit(bgId, fields) {
   const sets = BG_EDIT_FIELDS.map(c => `${c}=?`).join(',');
   const values = BG_EDIT_FIELDS.map(c => (fields[c] !== undefined ? fields[c] : existing[c]));
   db.prepare(`UPDATE bank_guarantees SET ${sets} WHERE id=?`).run(...values, bgId);
+  // Keep the denormalised beneficiary name in step with the client on a manual-order BG.
+  if (existing.order_type === 'LEGACY' && fields.client_id) {
+    const c = db.prepare('SELECT name FROM clients WHERE id = ?').get(fields.client_id);
+    if (c) db.prepare('UPDATE bank_guarantees SET beneficiary = ? WHERE id = ?').run(c.name, bgId);
+  }
 }
 function canDeleteBG(bg) {
   return bg.status === 'Active' && !bgHasActivity(bg.id);
@@ -232,6 +254,11 @@ router.put('/:id', canManage, (req, res) => {
   if (existing.status === 'Released') return res.status(400).json({ error: 'This Bank Guarantee has been released and is closed - it can no longer be edited.' });
   const fields = {};
   BG_EDIT_FIELDS.forEach(c => { if (req.body[c] !== undefined) fields[c] = req.body[c] || null; });
+  if (existing.order_type !== 'LEGACY') { delete fields.legacy_ref; delete fields.client_id; }
+  else {
+    if ('legacy_ref' in fields) { fields.legacy_ref = String(fields.legacy_ref || '').trim(); if (!fields.legacy_ref) return res.status(400).json({ error: 'Enter the manual order number.' }); }
+    if ('client_id' in fields && !db.prepare('SELECT 1 FROM clients WHERE id = ?').get(fields.client_id)) return res.status(400).json({ error: 'Select a valid client.' });
+  }
   if ('validity_expiry' in fields && !fields.validity_expiry) return res.status(400).json({ error: 'validity_expiry is required' });
   if ('value' in fields) fields.value = Number(fields.value) || 0;
   const dateErr = checkBGDates({
@@ -281,6 +308,10 @@ router.get('/pending-changes', canManage, (req, res) => {
   rows.forEach(r => {
     const ctx = resolveOrderContext(r.order_type, r.order_id);
     r.order_label = ctx ? ctx.partyName : (r.order_type === 'LEGACY' ? (r.legacy_ref || r.beneficiary || 'Legacy / manual record') : null);
+    // Approvers read names, not ids: the current and proposed client are resolved here for the comparison table.
+    r.client_name = r.client_id ? (db.prepare('SELECT name FROM clients WHERE id = ?').get(r.client_id) || {}).name || null : null;
+    const proposed = r.change_type === 'Edit' ? JSON.parse(r.proposed_fields || '{}') : {};
+    r.proposed_client_name = proposed.client_id ? (db.prepare('SELECT name FROM clients WHERE id = ?').get(proposed.client_id) || {}).name || null : null;
   });
   res.json(rows);
 });

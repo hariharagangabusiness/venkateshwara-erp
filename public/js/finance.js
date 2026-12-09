@@ -335,10 +335,11 @@ window.toggleExpTrackerCategory = async (id, active) => {
 // ---- Bank Guarantee Dashboard (Round 16) ----
 PAGES['bg-dashboard'] = async (el) => {
   const showReleased = !!window.BG_INCLUDE_RELEASED;
-  const [summary, bgs, reminders, orders, pendingChanges] = await Promise.all([
+  const [summary, bgs, reminders, orders, pendingChanges, bgClients] = await Promise.all([
     api('/bg/summary'), api('/bg' + (showReleased ? '?all=1' : '')), api('/bg/reminders?status=PendingReview'), api('/bg/orders'),
-    api('/bg/pending-changes').catch(() => []),
+    api('/bg/pending-changes').catch(() => []), api('/masters/clients').catch(() => []),
   ]);
+  window.__BG_CLIENTS = bgClients;
   const verified = await api('/bg/reminders?status=Verified');
   window.__BG_ORDERS = orders;
   window.__BG_REM = [...reminders, ...verified];
@@ -376,7 +377,12 @@ PAGES['bg-dashboard'] = async (el) => {
       <div class="form-grid">
         <div><label>BG No</label><input id="bg-no"></div>
         <div><label>Type</label><select id="bg-type"><option value="Advance">Advance</option><option value="Performance">Performance</option></select></div>
-        <div><label>Order</label><select id="bg-order">${orders.map(o => `<option value="${o.order_type}:${o.order_id}">[${o.order_type}] ${esc(o.label)}</option>`).join('')}</select></div>
+        <div><label>Order</label>
+          <div style="margin-bottom:4px;"><label style="font-weight:normal;"><input type="radio" name="bg-order-mode" value="system" checked onchange="bgToggleOrderMode()"> Select System Order</label>
+            &nbsp; <label style="font-weight:normal;"><input type="radio" name="bg-order-mode" value="manual" onchange="bgToggleOrderMode()"> Enter Manual / Legacy Order No.</label></div>
+          <select id="bg-order">${orders.map(o => `<option value="${o.order_type}:${o.order_id}">[${o.order_type}] ${esc(o.label)}</option>`).join('')}</select>
+          <input id="bg-legacy-ref" placeholder="Old / manual order number" style="display:none;"></div>
+        <div id="bg-client-wrap" style="display:none;"><label>Client</label><select id="bg-client">${bgClientOptionsHTML()}</select></div>
         <div><label>Issuing Bank</label><input id="bg-bank"></div>
         <div><label>Value (₹)</label><input id="bg-value" type="number"></div>
         <div><label>Issue Date</label><input id="bg-issue" type="date"></div>
@@ -414,10 +420,14 @@ PAGES['bg-dashboard'] = async (el) => {
 // "Customer/Vendor Name": beneficiary is already populated at BG-creation
 // time from the linked SO/PO's party). Documents/Action stay fixed - they're
 // controls, not data attributes, so they're not part of the toggle set.
+// Order cell: [SO]/[PO] + party, or for a manual order the typed number as plain text (no link, no id).
+function bgOrderText(bg) {
+  return bg.order_type === 'LEGACY' ? `[Manual] ${esc(bg.legacy_ref || bg.order_label || '-')}` : `[${esc(bg.order_type)}] ${esc(bg.order_label || '')}`;
+}
 const BG_COLUMN_REGISTRY = [
   { key: 'bg_no', label: 'BG No', default: true, render: bg => esc(bg.bg_no || '#' + bg.id) },
   { key: 'bg_type', label: 'Type', default: true, render: bg => esc(bg.bg_type) },
-  { key: 'order', label: 'Order', default: true, render: bg => `[${esc(bg.order_type)}] ${esc(bg.order_label || '')}` },
+  { key: 'order', label: 'Order', default: true, render: bg => bgOrderText(bg) },
   { key: 'beneficiary', label: 'Customer / Vendor Name', default: false, render: bg => esc(bg.beneficiary || bg.order_label || '-') },
   { key: 'issuing_bank', label: 'Issuing Bank', default: true, render: bg => esc(bg.issuing_bank || '-') },
   { key: 'value', label: 'Value', default: true, render: bg => '₹' + fmt(bg.value) },
@@ -446,7 +456,7 @@ const BG_REM_COLUMN_REGISTRY = [
   { key: 'bg_no', label: 'BG No', default: true, render: r => esc(r.bg_no || '#' + r.bg_id), sort: r => r.bg_no || '#' + r.bg_id },
   { key: 'bg_type', label: 'Type', default: true, render: r => esc(r.bg_type), sort: r => r.bg_type || '' },
   { key: 'beneficiary', label: 'Customer / Vendor Name', default: false, render: r => esc(r.beneficiary || r.order_label || '-'), sort: r => r.beneficiary || r.order_label || '' },
-  { key: 'order', label: 'Order', default: false, render: r => `[${esc(r.order_type)}] ${esc(r.order_label || '')}`, sort: r => (r.order_type || '') + ' ' + (r.order_label || '') },
+  { key: 'order', label: 'Order', default: false, render: r => bgOrderText(r), sort: r => (r.order_type || '') + ' ' + (r.order_label || '') },
   { key: 'issuing_bank', label: 'Issuing Bank', default: false, render: r => esc(r.issuing_bank || '-'), sort: r => r.issuing_bank || '' },
   { key: 'value', label: 'Value', default: true, render: r => '₹' + fmt(r.value), sort: r => Number(r.value) || 0, type: 'number' },
   { key: 'validity_expiry', label: 'Expiry', default: true, render: r => esc(r.validity_expiry), sort: r => r.validity_expiry || '' },
@@ -587,12 +597,27 @@ window.filterBGTab = (tabEl, filter) => {
   const filtered = !filter ? all : (filter === 'PendingRelease' ? all.filter(b => b.status === 'PendingRelease') : all.filter(b => b.bg_type === filter));
   document.getElementById('bg-table-wrap').innerHTML = bgTableHTML(filtered);
 };
+// Add-BG order mode: an existing system order, or a manually typed (legacy) order number tied to a client.
+function bgClientOptionsHTML(selectedId) {
+  return '<option value="">-- Select client --</option>' + (window.__BG_CLIENTS || []).map(c => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+}
+window.bgToggleOrderMode = () => {
+  const manual = document.querySelector('input[name="bg-order-mode"]:checked').value === 'manual';
+  document.getElementById('bg-order').style.display = manual ? 'none' : '';
+  document.getElementById('bg-legacy-ref').style.display = manual ? '' : 'none';
+  document.getElementById('bg-client-wrap').style.display = manual ? '' : 'none';
+};
 window.addBG = async () => {
+  const manual = document.querySelector('input[name="bg-order-mode"]:checked').value === 'manual';
   const orderSel = val('bg-order');
-  if (!orderSel) { alert('No open SO/PO to attach this BG to.'); return; }
-  const [order_type, order_id] = orderSel.split(':');
+  if (manual) {
+    if (!val('bg-legacy-ref').trim()) { alert('Enter the manual order number.'); return; }
+    if (!val('bg-client')) { alert('Select the client for this Bank Guarantee.'); return; }
+  } else if (!orderSel) { alert('No open SO/PO to attach this BG to, or choose "Enter Manual / Legacy Order No."'); return; }
+  const [order_type, order_id] = manual ? ['LEGACY', 0] : orderSel.split(':');
   try {
     const r = await api('/bg', { method: 'POST', body: JSON.stringify({
+      ...(manual ? { legacy_ref: val('bg-legacy-ref').trim(), client_id: val('bg-client') } : {}),
       bg_no: val('bg-no'), bg_type: val('bg-type'), order_type, order_id,
       issuing_bank: val('bg-bank'), value: val('bg-value'), issue_date: val('bg-issue'),
       validity_expiry: val('bg-expiry'), claim_expiry: val('bg-claim'), milestone_link: val('bg-milestone'),
@@ -627,6 +652,8 @@ window.openEditBG = (id) => {
   if (!bg) return;
   const body = `
     <div class="form-grid">
+      ${bg.order_type === 'LEGACY' ? `<div><label>Manual / Legacy Order No.</label><input id="ebg-legacy-ref" value="${esc(bg.legacy_ref)}"></div>
+      <div><label>Client</label><select id="ebg-client">${bgClientOptionsHTML(bg.client_id)}</select></div>` : ''}
       <div><label>BG No</label><input id="ebg-no" value="${esc(bg.bg_no)}"></div>
       <div><label>Issuing Bank</label><input id="ebg-bank" value="${esc(bg.issuing_bank)}"></div>
       <div><label>Value (₹)</label><input id="ebg-value" type="number" value="${bg.value}"></div>
@@ -651,6 +678,7 @@ window.saveEditBG = async (id) => {
       bg_no: val('ebg-no'), issuing_bank: val('ebg-bank'), value: val('ebg-value'),
       issue_date: val('ebg-issue'), validity_expiry: val('ebg-expiry'), claim_expiry: val('ebg-claim'),
       milestone_link: val('ebg-milestone'),
+      ...(document.getElementById('ebg-legacy-ref') ? { legacy_ref: val('ebg-legacy-ref'), client_id: val('ebg-client') || undefined } : {}),
     })});
     closeMiniModal();
     if (r.message) alert(r.message);
@@ -677,12 +705,13 @@ window.rejectBGChange = async (id) => {
 // Current-vs-proposed table (changed fields bolded) + order/project context,
 // replacing a one-line "field: value, ..." dump of every editable field
 // regardless of whether it actually changed.
-const BG_FIELD_LABELS = { bg_no: 'BG No', issuing_bank: 'Issuing Bank', value: 'Value (₹)', issue_date: 'Issue Date', validity_expiry: 'Validity Expiry', claim_expiry: 'Claim Expiry', milestone_link: 'Release Condition / Milestone Link' };
+const BG_FIELD_LABELS = { bg_no: 'BG No', issuing_bank: 'Issuing Bank', value: 'Value (₹)', issue_date: 'Issue Date', validity_expiry: 'Validity Expiry', claim_expiry: 'Claim Expiry', milestone_link: 'Release Condition / Milestone Link', legacy_ref: 'Manual / Legacy Order No.', client_id: 'Client' };
 function renderBGPendingChangeCard(c) {
   const proposed = c.change_type === 'Edit' ? JSON.parse(c.proposed_fields || '{}') : {};
   const compareRows = Object.keys(proposed).map(k => {
-    const oldVal = c[k] ?? '-';
-    const newVal = proposed[k] ?? '-';
+    // client_id shows the client's name (resolved server-side), never the raw id.
+    const oldVal = k === 'client_id' ? (c.client_name ?? '-') : (c[k] ?? '-');
+    const newVal = k === 'client_id' ? (c.proposed_client_name ?? '-') : (proposed[k] ?? '-');
     const changed = String(c[k] ?? '') !== String(proposed[k] ?? '');
     return `<tr><td>${esc(BG_FIELD_LABELS[k] || k)}</td><td>${esc(oldVal)}</td><td>${changed ? `<b>${esc(newVal)}</b>` : esc(newVal)}</td></tr>`;
   }).join('');
