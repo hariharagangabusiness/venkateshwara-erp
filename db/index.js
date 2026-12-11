@@ -1922,6 +1922,16 @@ const MIGRATIONS = [
   `ALTER TABLE challan_items ADD COLUMN returned_qty REAL DEFAULT 0`,
   // Returnable challan due date (YYYY-MM-DD); NULL = challan date + the Admin default (lib/returnableChallans.js).
   `ALTER TABLE challans ADD COLUMN expected_return_date TEXT`,
+  // Challan party details (2026-12-11). vendor_id has no FK on purpose: it only records which vendor pre-filled the consignee.
+  `ALTER TABLE challans ADD COLUMN consignor_address TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignor_phone TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignor_state TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignor_state_code TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignee_address TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignee_phone TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignee_state TEXT`,
+  `ALTER TABLE challans ADD COLUMN consignee_state_code TEXT`,
+  `ALTER TABLE challans ADD COLUMN vendor_id INTEGER`,
   `CREATE TABLE IF NOT EXISTS challan_receive_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     challan_id INTEGER NOT NULL REFERENCES challans(id),
