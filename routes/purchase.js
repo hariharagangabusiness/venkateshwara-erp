@@ -2684,6 +2684,18 @@ function challanGstSplit(items, supplyType) {
   return { cgst: 0, sgst: 0, igst: totalGst };
 }
 
+const CHALLAN_PARTY_COLUMNS = ['consignor_address', 'consignor_phone', 'consignor_state', 'consignor_state_code',
+  'consignee_address', 'consignee_phone', 'consignee_state', 'consignee_state_code', 'vendor_id'];
+// Omitted = keep what is stored; blank = clear. A vendor that no longer exists is dropped, not an error.
+function saveChallanParty(id, body) {
+  const cols = CHALLAN_PARTY_COLUMNS.filter(c => body[c] !== undefined);
+  if (!cols.length) return;
+  const values = cols.map(c => (c === 'vendor_id'
+    ? db.prepare('SELECT id FROM vendors WHERE id = ?').get(Number(body[c]) || 0)?.id ?? null
+    : String(body[c] ?? '').trim() || null));
+  db.prepare(`UPDATE challans SET ${cols.map(c => c + ' = ?').join(', ')} WHERE id = ?`).run(...values, id);
+}
+
 router.post('/store/challans', requirePermission('store.manage'), (req, res) => {
   const {
     from_location, to_location, vehicle_no, transport_mode, transporter_name, distance_km,
@@ -2716,6 +2728,7 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
       distance_km || null, consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
       consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
       project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, req.user.id, challanDateTime, (is_returnable && expected_return_date) || null);
+    saveChallanParty(info.lastInsertRowid, req.body);
     const insertItem = db.prepare(`
       INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order, item_id)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -2786,9 +2799,10 @@ router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) 
         distance_km=?, consignor_name=?, consignor_gstin=?, consignee_name=?, consignee_gstin=?, reason=?,
         eway_bill_no=?, po_no=?, project_id=?, total_value=?, is_returnable=?, supply_type=?, cgst_amount=?, sgst_amount=?, igst_amount=?, expected_return_date=? WHERE id = ?
     `).run(challan_type, from_location, to_location, vehicle_no || null, transport_mode || 'Road', transporter_name || null,
-      distance_km || null, consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
+      distance_km || null, consignor_name === undefined ? existing.consignor_name : consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
       consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
-      project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, expected, existing.id);
+      project_id === undefined ? existing.project_id : project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, expected, existing.id);
+    saveChallanParty(existing.id, req.body);
     if (posted) {
       const upd = db.prepare('UPDATE challan_items SET description=?, hsn_code=?, unit=?, rate=?, gst_rate=?, gst_amount=?, value=? WHERE id=?');
       lineItems.forEach((it, i) => {

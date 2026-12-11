@@ -2877,9 +2877,7 @@ async function renderChallanSheet(el) {
   const challanLabels = { 'form': 'Challans (Material Movement Between Locations)', 'list': 'Saved Challans', 'report': 'Open Returnable Challans Report' };
   const challanOrder = await fetchPanelOrder('challans', Object.keys(challanPanels));
   el.innerHTML = reorderablePanelsHTML('challans', challanPanels, challanOrder, challanLabels);
-  const company = await api('/settings/company').catch(() => ({}));
-  CHALLAN_DEFAULT_GST = Number(company.default_gst_rate) || 18;
-  window.__CH_ITEMS = (await api('/masters/items').catch(() => [])).filter(i => !['Pending', 'Discontinued'].includes(i.status));
+  await loadChallanLookups();
   renderChallanForm();
   renderChallanList();
   renderChallanReport();
@@ -2902,6 +2900,83 @@ function challanSupplyTypeOptions(selected) {
   return `<option value="">-- Select --</option>
     <option value="Intra" ${selected === 'Intra' ? 'selected' : ''}>Within State (CGST + SGST)</option>
     <option value="Inter" ${selected === 'Inter' ? 'selected' : ''}>Outside State (IGST)</option>`;
+}
+function challanItemCellHTML(arrName, i, it, rerenderFn) {
+  const items = window.__CH_ITEMS || [];
+  const picked = items.find(x => String(x.id) === String(it.item_id));
+  const label = x => `${x.item_code || ''} ${x.name}`;
+  const info = picked ? `<div class="muted" style="font-size:11px;white-space:normal;">${esc(picked.item_code || '')} · stock ${fmt(Number(picked.current_stock) || 0)} ${esc(picked.unit || '')}</div>` : '';
+  if (it.locked) return `<div style="white-space:normal;">${picked ? esc(label(picked)) : '— none —'}</div>${info}`;
+  return searchPickerHTML(`${arrName}-item-${i}`, items, it.item_id,
+    (sel, list) => '<option value="">— none —</option>' + list.map(x => `<option value="${x.id}" ${String(sel) === String(x.id) ? 'selected' : ''}>${esc(label(x))} (stock ${fmt(Number(x.current_stock) || 0)})</option>`).join(''),
+    (x, q) => [x.name, x.item_code, x.hsn_code, x.barcode].some(v => String(v || '').toLowerCase().includes(q)),
+    `onchange="chPickItem('${arrName}', ${i}, this.value, '${rerenderFn}')"`, 'Search name, code, HSN, barcode...') + info;
+}
+// Consignor / Consignee fields, shared by New (prefix 'ch') and Edit (prefix 'ech').
+const CHALLAN_PARTY_FIELDS = {
+  consignor_name: 'cname', consignor_gstin: 'cgstin', consignor_address: 'caddr', consignor_phone: 'cphone', consignor_state: 'cstate', consignor_state_code: 'cstate-code',
+  consignee_name: 'consignee', consignee_gstin: 'econgstin', consignee_address: 'eaddr', consignee_phone: 'ephone', consignee_state: 'estate', consignee_state_code: 'estate-code',
+};
+function challanPartyHTML(p, c) {
+  const field = (key, label, extra = '') => `<div><label>${label}</label><input id="${p}-${CHALLAN_PARTY_FIELDS[key]}" value="${esc(c[key] || '')}" ${extra}></div>`;
+  const stateField = (who) => `<div><label>State</label>${statePickerHTML(`${p}-${CHALLAN_PARTY_FIELDS[who + '_state']}`, c[who + '_state'])}</div>${field(who + '_state_code', 'State Code')}`;
+  const vendors = (window.__CH_VENDORS || []).filter(v => !['Inactive', 'Blacklisted'].includes(v.status) || v.id === c.vendor_id);
+  return `
+    <h4 style="margin:14px 0 8px;">Consignor (Sender)</h4>
+    <div class="form-grid">${field('consignor_name', 'Consignor Name')}${field('consignor_gstin', 'Consignor GSTIN')}${field('consignor_address', 'Consignor Address')}${field('consignor_phone', 'Consignor Phone')}${stateField('consignor')}</div>
+    <h4 style="margin:14px 0 8px;">Consignee (Receiver)</h4>
+    <div class="form-grid">
+      <div><label>Fill from Vendor (optional)</label>${searchPickerHTML(`${p}-vendor`, vendors, c.vendor_id,
+        (sel, list) => '<option value="">— type manually —</option>' + list.map(v => `<option value="${v.id}" ${String(sel) === String(v.id) ? 'selected' : ''}>${esc(v.name)}</option>`).join(''),
+        (v, q) => [v.name, v.legal_name, v.gstin].some(x => String(x || '').toLowerCase().includes(q)),
+        `onchange="chPickVendor('${p}', this.value)"`, 'Search vendor by name or GSTIN...')}</div>
+      ${field('consignee_name', 'Consignee Name')}${field('consignee_gstin', 'Consignee GSTIN')}${field('consignee_address', 'Consignee Address')}${field('consignee_phone', 'Consignee Phone')}${stateField('consignee')}</div>`;
+}
+// A saved or vendor-supplied state outside the fixed GST list is added as an option, so it is never silently blanked.
+function challanSetState(id, state) {
+  const sel = document.getElementById(id);
+  if (!sel) return;
+  const known = [...sel.options].find(o => o.value.toLowerCase() === String(state || '').toLowerCase());
+  if (state && !known) sel.add(new Option(state, state));
+  sel.value = known ? known.value : state || '';
+}
+function challanPartyValues(p) {
+  const out = {};
+  for (const [key, id] of Object.entries(CHALLAN_PARTY_FIELDS)) out[key] = val(`${p}-${id}`);
+  out.vendor_id = val(`${p}-vendor`) || null;
+  return out;
+}
+window.chPickVendor = (p, vendorId) => {
+  const v = (window.__CH_VENDORS || []).find(x => String(x.id) === String(vendorId));
+  if (!v) return;
+  // Every field is overwritten, blanks included, so nothing from a previously picked vendor is left behind.
+  const fill = {
+    consignee_name: v.legal_name || v.name, consignee_gstin: v.gstin, consignee_phone: v.phone, consignee_state_code: v.state_code,
+    consignee_address: [v.address_line1, v.address_line2, v.city, v.pincode].filter(Boolean).join(', ') || v.address,
+  };
+  for (const [key, value] of Object.entries(fill)) document.getElementById(`${p}-${CHALLAN_PARTY_FIELDS[key]}`).value = value || '';
+  challanSetState(`${p}-estate`, v.state);
+};
+// New-challan consignor: the default Shipping (dispatch) company address, else Company Settings. No company phone exists.
+function challanConsignorDefaults() {
+  const company = window.__CH_COMPANY || {};
+  const a = (window.__CH_ADDRESSES || []).find(x => x.address_type === 'Shipping');
+  return {
+    consignor_name: company.legal_name || 'Venkateshwara Engineers',
+    consignor_gstin: (a && a.gstin) || company.gstin,
+    consignor_address: a ? [a.line1, a.line2, a.city, a.pincode].filter(Boolean).join(', ') : company.factory_address || company.registered_address,
+    consignor_state: a ? a.state : company.state,
+    consignor_state_code: a ? a.state_code : company.state_code,
+  };
+}
+async function loadChallanLookups() {
+  [window.__CH_COMPANY, window.__CH_ADDRESSES, window.__CH_VENDORS, window.__CH_ITEMS] = await Promise.all([
+    api('/settings/company').catch(() => ({})),
+    api('/settings/company-addresses').catch(() => []),
+    api('/masters/vendors').catch(() => []),
+    api('/masters/items').then(list => list.filter(i => !['Pending', 'Discontinued'].includes(i.status))).catch(() => []),
+  ]);
+  CHALLAN_DEFAULT_GST = Number(window.__CH_COMPANY.default_gst_rate) || 18;
 }
 // Shared by the New Challan form and the Edit popup - same columns/markup,
 // just a different backing array/rerender-function name per caller. The
@@ -2926,7 +3001,7 @@ function challanItemsTableHTML(items, arrName, rerenderFn, supplyTypeFieldId) {
     const lock = it.locked ? ' disabled title="This challan already moved stock or has receipts - item and quantity are locked"' : '';
     return `
     <tr>
-      <td><select onchange="chPickItem('${arrName}', ${i}, this.value, '${rerenderFn}')" style="max-width:190px;"${lock}><option value="">— none —</option>${(window.__CH_ITEMS || []).map(x => `<option value="${x.id}" ${String(it.item_id) === String(x.id) ? 'selected' : ''}>${esc(x.item_code || '')} ${esc(x.name)} (stock ${fmt(Number(x.current_stock) || 0)})</option>`).join('')}</select></td>
+      <td><div style="min-width:240px;">${challanItemCellHTML(arrName, i, it, rerenderFn)}</div></td>
       <td><input value="${esc(it.description)}" onchange="${arrName}[${i}].description=this.value"></td>
       <td><input value="${esc(it.hsn_code)}" onchange="${arrName}[${i}].hsn_code=this.value" style="width:80px;"></td>
       <td><input type="number" value="${it.quantity}" onchange="${arrName}[${i}].quantity=Number(this.value);${rerenderFn}()" style="width:70px;"${lock}></td>
@@ -2951,7 +3026,7 @@ window.chPickItem = (arrName, i, itemId, rerenderFn) => {
   const arr = { CHALLAN_ITEMS, EDIT_CHALLAN_ITEMS }[arrName]; // top-level lets, not on window
   const it = (window.__CH_ITEMS || []).find(x => String(x.id) === String(itemId));
   arr[i].item_id = it ? it.id : null;
-  if (it) { arr[i].description = it.name; arr[i].unit = it.unit || arr[i].unit; if (it.hsn_code && !arr[i].hsn_code) arr[i].hsn_code = it.hsn_code; }
+  if (it) { arr[i].description = it.name; arr[i].unit = it.unit || 'Nos'; arr[i].hsn_code = it.hsn_code || ''; }
   window[rerenderFn]();
 };
 function renderChallanForm() {
@@ -2972,11 +3047,9 @@ function renderChallanForm() {
       <div><label>Distance (km)</label><input id="ch-distance" type="number"></div>
       <div><label>E-Way Bill No.</label><input id="ch-eway"></div>
       <div><label>PO / Reference No.</label><input id="ch-po"></div>
-      <div><label>Consignor GSTIN</label><input id="ch-cgstin" placeholder="Sender GSTIN"></div>
-      <div><label>Consignee Name</label><input id="ch-consignee"></div>
-      <div><label>Consignee GSTIN</label><input id="ch-econgstin"></div>
       <div><label>Reason for Transport</label><input id="ch-reason" value="Stock Transfer (Own Use - Not For Sale)"></div>
     </div>
+    ${challanPartyHTML('ch', challanConsignorDefaults())}
     <h4 style="margin:14px 0 8px;">Material Being Transported</h4>
     <p class="muted" style="margin:0 0 6px;">Pick an Item Master item on a line to move stock: a Job Work, Delivery Challan or Purchase Return takes it out of stock when saved, and a returnable receipt brings it back in. Stock Transfer and Sales Return challans, and lines with no item, do not change stock.</p>
     <div id="ch-items" class="hig-entry"></div>
@@ -2999,8 +3072,8 @@ window.saveChallan = async () => {
       challan_type: val('ch-type'), supply_type: val('ch-supply'), is_returnable: val('ch-returnable') === 'Yes',
       challan_date: val('ch-date'), expected_return_date: val('ch-expected'),
       from_location: val('ch-from'), to_location: val('ch-to'), vehicle_no: val('ch-vehicle'), transport_mode: val('ch-mode'),
-      transporter_name: val('ch-transporter'), distance_km: val('ch-distance') || null, consignor_gstin: val('ch-cgstin'),
-      consignee_name: val('ch-consignee'), consignee_gstin: val('ch-econgstin'), reason: val('ch-reason'),
+      transporter_name: val('ch-transporter'), distance_km: val('ch-distance') || null,
+      ...challanPartyValues('ch'), reason: val('ch-reason'),
       eway_bill_no: val('ch-eway'), po_no: val('ch-po'), items: CHALLAN_ITEMS.filter(it => it.description),
     })});
     CHALLAN_ITEMS = [{ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST, item_id: null }];
@@ -3102,8 +3175,16 @@ window.downloadChallanPdf = async (id, challanNo) => {
   } catch (e) { alert(e.message); }
 };
 window.printChallan = async (id) => {
-  const { challan: c, items } = await api('/purchase/store/challans/' + id);
-  const w = window.open('', '_blank');
+  const w = window.open('', '_blank'); // before any await, or the popup is blocked
+  const [{ challan: c, items }, company] = await Promise.all([api('/purchase/store/challans/' + id), api('/settings/company').catch(() => ({}))]);
+  const companyName = esc(company.legal_name) || 'Venkateshwara Engineers';
+  const party = (who) => {
+    const state = [c[who + '_state'], c[who + '_state_code'] && '(' + c[who + '_state_code'] + ')'].filter(Boolean).join(' ');
+    return `<b>${esc(c[who + '_name'])||'-'}</b> (${esc(c[who + '_gstin'])||'GSTIN N/A'})`
+      + (c[who + '_address'] ? '<br>' + esc(c[who + '_address']) : '')
+      + (state ? '<br>State: ' + esc(state) : '')
+      + (c[who + '_phone'] ? '<br>Phone: ' + esc(c[who + '_phone']) : '');
+  };
   w.document.write(`
     <html><head><title>Delivery Challan ${esc(c.challan_no)}</title>
     <style>
@@ -3114,8 +3195,8 @@ window.printChallan = async (id) => {
       .meta div span{color:#555;}
       .foot{margin-top:40px;display:flex;justify-content:space-between;font-size:12px;}
     </style></head><body>
-    <h1>Venkateshwara Engineers</h1>
-    <div class="sub">Faridabad, Haryana &mdash; DELIVERY CHALLAN (Not a Tax Invoice / Not For Sale)</div>
+    <h1>${companyName}</h1>
+    <div class="sub">${esc(company.registered_address) || ''} &mdash; DELIVERY CHALLAN (Not a Tax Invoice / Not For Sale)</div>
     <div class="meta">
       <div><span>Challan No:</span> <b>${esc(c.challan_no)}</b></div>
       <div><span>Date:</span> <b>${fmtDMY(c.challan_date)}</b></div>
@@ -3126,8 +3207,8 @@ window.printChallan = async (id) => {
       <div><span>Transport Mode:</span> <b>${esc(c.transport_mode)}</b></div>
       <div><span>Transporter:</span> <b>${esc(c.transporter_name)||'-'}</b></div>
       <div><span>Distance (km):</span> <b>${esc(c.distance_km)||'-'}</b></div>
-      <div><span>Consignor:</span> <b>${esc(c.consignor_name)}</b> (${esc(c.consignor_gstin)||'GSTIN N/A'})</div>
-      <div><span>Consignee:</span> <b>${esc(c.consignee_name)||'-'}</b> (${esc(c.consignee_gstin)||'GSTIN N/A'})</div>
+      <div><span>Consignor:</span> ${party('consignor')}</div>
+      <div><span>Consignee:</span> ${party('consignee')}</div>
       <div><span>E-Way Bill No:</span> <b>${esc(c.eway_bill_no)||'-'}</b></div>
       <div><span>PO/Reference:</span> <b>${esc(c.po_no)||'-'}</b></div>
       <div><span>Place of Supply:</span> <b>${c.supply_type === 'Intra' ? 'Within State (CGST+SGST)' : c.supply_type === 'Inter' ? 'Outside State (IGST)' : '-'}</b></div>
@@ -3145,7 +3226,7 @@ window.printChallan = async (id) => {
         : `<tr><td colspan="9" style="text-align:right;">IGST</td><td>₹${fmt(c.igst_amount)}</td></tr>`}
       <tr><td colspan="9" style="text-align:right;"><b>Grand Total</b></td><td><b>₹${fmt(c.total_value)}</b></td></tr>
     </tfoot></table>
-    <div class="foot"><div>Receiver's Signature</div><div>For Venkateshwara Engineers<br><br><br>Authorized Signatory</div></div>
+    <div class="foot"><div>Receiver's Signature</div><div>For ${companyName}<br><br><br>Authorized Signatory</div></div>
     <script>window.onload = () => window.print();</script>
     </body></html>`);
   w.document.close();
@@ -3154,7 +3235,7 @@ window.printChallan = async (id) => {
 let EDIT_CHALLAN_ITEMS = [];
 window.editChallan = async (id) => {
   const { challan: c, items } = await api('/purchase/store/challans/' + id);
-  if (!(window.__CH_ITEMS || []).length) window.__CH_ITEMS = (await api('/masters/items').catch(() => [])).filter(i => !['Pending', 'Discontinued'].includes(i.status));
+  if (!window.__CH_COMPANY) await loadChallanLookups();
   const posted = !!c.stock_posted || items.some(it => it.returned_qty > 0); // lines are locked by a stock movement or a receipt
   EDIT_CHALLAN_ITEMS = items.map(it => ({ description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0, item_id: it.item_id || null, locked: posted }));
   openAppModal('Edit Challan — ' + c.challan_no, `
@@ -3171,11 +3252,9 @@ window.editChallan = async (id) => {
       <div><label>Distance (km)</label><input id="ech-distance" type="number" value="${c.distance_km||''}"></div>
       <div><label>E-Way Bill No.</label><input id="ech-eway" value="${esc(c.eway_bill_no)||''}"></div>
       <div><label>PO / Reference No.</label><input id="ech-po" value="${esc(c.po_no)||''}"></div>
-      <div><label>Consignor GSTIN</label><input id="ech-cgstin" value="${esc(c.consignor_gstin)||''}"></div>
-      <div><label>Consignee Name</label><input id="ech-consignee" value="${esc(c.consignee_name)||''}"></div>
-      <div><label>Consignee GSTIN</label><input id="ech-econgstin" value="${esc(c.consignee_gstin)||''}"></div>
       <div><label>Reason for Transport</label><input id="ech-reason" value="${esc(c.reason)||''}"></div>
     </div>
+    ${challanPartyHTML('ech', c)}
     <h4 style="margin:14px 0 8px;">Material Being Transported</h4>
     ${posted ? '<p class="muted" style="margin:0 0 6px;">This challan already moved stock or has receipts, so its type, returnable setting, items and quantities are locked. Descriptions, rates and header details can still be edited.</p>'
       : '<p class="muted" style="margin:0 0 6px;">Editing never moves stock - only creating a challan does.</p>'}
@@ -3183,6 +3262,8 @@ window.editChallan = async (id) => {
     ${posted ? '' : '<button class="btn small outline" type="button" onclick="addEditChallanItemRow()">+ Add Line Item</button>'}
     <div class="hig-savebar"><button class="btn" id="ech-save-btn-${id}" onclick="saveEditChallan(${id})">Save Changes</button></div>
   `);
+  challanSetState('ech-cstate', c.consignor_state);
+  challanSetState('ech-estate', c.consignee_state);
   renderEditChallanItemRows();
 };
 function renderEditChallanItemRows() {
@@ -3199,8 +3280,8 @@ window.saveEditChallan = async (id) => {
       challan_type: val('ech-type'), supply_type: val('ech-supply'), is_returnable: val('ech-returnable') === 'Yes',
       expected_return_date: val('ech-expected'),
       from_location: val('ech-from'), to_location: val('ech-to'), vehicle_no: val('ech-vehicle'), transport_mode: val('ech-mode'),
-      transporter_name: val('ech-transporter'), distance_km: val('ech-distance') || null, consignor_gstin: val('ech-cgstin'),
-      consignee_name: val('ech-consignee'), consignee_gstin: val('ech-econgstin'), reason: val('ech-reason'),
+      transporter_name: val('ech-transporter'), distance_km: val('ech-distance') || null,
+      ...challanPartyValues('ech'), reason: val('ech-reason'),
       eway_bill_no: val('ech-eway'), po_no: val('ech-po'), items: EDIT_CHALLAN_ITEMS.filter(it => it.description),
     })});
     confirmSavedThenClose('ech-save-btn-' + id, 'challans');
