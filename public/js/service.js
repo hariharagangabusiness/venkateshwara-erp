@@ -786,7 +786,7 @@ PAGES['service-reopenings'] = async (el) => {
 PAGES['service-reports-dashboard'] = async (el) => {
   const d = await api('/service/dashboard/summary');
   const srCols = ['SR No','Customer','Assigned To','Status','Scheduled','Age (days)'];
-  const srRow = r => `<tr><td>${esc(r.sr_no)}</td><td>${esc(r.client_master_name)||esc(r.customer_name)||'-'}</td><td>${esc(r.assigned_to_name)||'-'}</td><td>${badge(r.status)}</td><td>${r.scheduled_date||'-'}</td><td>${daysSince(r.created_at)}</td></tr>`;
+  const srRow = r => `<tr><td>${esc(r.sr_no)}</td><td>${esc(r.client_master_name)||esc(r.customer_name)||'-'}</td><td>${esc(r.employee_name || r.assigned_to_name)||'-'}</td><td>${badge(r.status)}</td><td>${r.scheduled_date||'-'}</td><td>${daysSince(r.created_at)}</td></tr>`;
   window.__STAT_DETAIL_BUILDERS = {
     sr_pending: async () => {
       const rows = (await api('/service')).filter(r => r.status === 'Open' || r.status === 'Scheduled');
@@ -832,6 +832,7 @@ PAGES['service-reports-dashboard'] = async (el) => {
       ${statCard('sr_total', d.total, 'Total Requests')}
     </div>
     <div id="stat-detail"></div>
+    <div class="panel"><h3>Daily Attendance &amp; Technician Assignments</h3><div id="daily-sched-body"><div class="muted">Loading...</div></div></div>
     ${collapsiblePanel('service-tech-metrics', 'Technician Monthly &amp; Quarterly Summary', '<div id="tech-metrics-body"><div class="muted">Loading...</div></div>')}
     <div class="panel"><h3>Trend by Month</h3>
       ${tableHTML(['Month', 'Count'], Object.entries(d.byMonth).sort(), ([m,c]) => `<tr><td>${esc(m)}</td><td>${c}</td></tr>`)}
@@ -842,7 +843,107 @@ PAGES['service-reports-dashboard'] = async (el) => {
     <div class="panel"><h3>Trend by Year</h3>
       ${tableHTML(['Year', 'Count'], Object.entries(d.byYear).sort(), ([y,c]) => `<tr><td>${esc(y)}</td><td>${c}</td></tr>`)}
     </div>`;
+  loadDailySchedule();
   loadTechMetrics();
+};
+
+// ---- Daily Attendance & Technician Assignments (panel on Service Reports Dashboard) ----
+let SCHED_DATE = null, SCHED_VIEW = 'technician', SCHED_DATA = null, SCHED_SEQ = 0;
+window.loadDailySchedule = async (date) => {
+  const box = document.getElementById('daily-sched-body'); if (!box) return;
+  if (date !== undefined) SCHED_DATE = date || null;
+  const seq = ++SCHED_SEQ;
+  try {
+    const d = await api('/service/daily-schedule?date=' + (SCHED_DATE || today()));
+    if (seq !== SCHED_SEQ) return; // a later Prev / Next click already took over
+    SCHED_DATA = d;
+    renderDailySchedule();
+  } catch (e) { box.innerHTML = `<div class="msg err" style="display:block;">${esc(e.message)}</div>`; }
+};
+window.shiftDailySchedule = (days) => {
+  const [y, m, d] = (SCHED_DATE || today()).split('-').map(Number);
+  loadDailySchedule(localDateStr(new Date(y, m - 1, d + days)));
+};
+window.setDailyScheduleView = (view) => { SCHED_VIEW = view; renderDailySchedule(); };
+const schedKey = (v) => v.type + '-' + v.id;
+function schedRow(v) {
+  const open = `openScheduleDetail('${schedKey(v)}')`;
+  const machine = [v.machine_type, v.machine_capacity].filter(Boolean).join(' ');
+  return `<tr style="cursor:pointer;" onclick="${open}">
+    <td data-label="Ref"><a href="#" onclick="event.preventDefault()">${v.type === 'sr' ? esc(v.sr_no) : 'Site Visit'}</a></td>
+    <td data-label="Customer">${esc(v.customer) || '-'}</td>
+    <td data-label="Site / Address">${esc(v.location) || '-'}</td>
+    <td data-label="Technician">${v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned'}</td>
+    <td data-label="Equipment / Issue">${machine ? `<b>${esc(machine)}</b><br>` : ''}${esc(v.issue_description) || '-'}</td>
+    <td data-label="Status">${badge(v.status)}</td>
+    <td data-label="Report">${v.report_status ? badge(v.report_status) : '-'}</td>
+    <td data-label="Amount">${v.amount === null ? '-' : techRupees(v.amount)}</td></tr>`;
+}
+function renderDailySchedule() {
+  const box = document.getElementById('daily-sched-body'); if (!box || !SCHED_DATA) return;
+  const d = SCHED_DATA;
+  const cols = ['Ref', 'Customer', 'Site / Address', 'Technician', 'Equipment / Issue', 'Status', 'Report', 'Amount'];
+  let groups;
+  if (SCHED_VIEW === 'technician') {
+    groups = d.technicians.map(t => ({ key: 't-' + t.employee_id, name: t.name, visits: t.visits }));
+  } else {
+    const byCustomer = new Map(), seen = new Set();
+    d.technicians.forEach(t => t.visits.forEach(v => {
+      if (seen.has(schedKey(v))) return;
+      seen.add(schedKey(v));
+      const k = v.client_id || String(v.customer || '').trim().toLowerCase();
+      if (!byCustomer.has(k)) byCustomer.set(k, { key: 'c-' + String(k).replace(/\W/g, '_'), name: v.customer || '-', visits: [] });
+      byCustomer.get(k).visits.push(v);
+    }));
+    groups = [...byCustomer.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  const s = d.summary;
+  const tile = (n, label) => `<div class="card"><div class="num">${n}</div><div class="label">${label}</div></div>`;
+  const toggle = (view, label) => `<button type="button" class="btn small ${SCHED_VIEW === view ? '' : 'outline'}" aria-pressed="${SCHED_VIEW === view}" onclick="setDailyScheduleView('${view}')">${label}</button>`;
+  box.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+      <button type="button" class="btn small outline" onclick="shiftDailySchedule(-1)">&lsaquo; Prev Day</button>
+      <input type="date" value="${d.date}" aria-label="Schedule date" onchange="loadDailySchedule(this.value)" style="width:auto;">
+      <button type="button" class="btn small outline" onclick="loadDailySchedule(null)">Today</button>
+      <button type="button" class="btn small outline" onclick="shiftDailySchedule(1)">Next Day &rsaquo;</button>
+      <span style="margin-left:auto;display:flex;gap:8px;">${toggle('technician', 'Technician-wise')}${toggle('customer', 'Customer-wise')}</span>
+    </div>
+    <div class="cards">
+      ${tile(s.visits, 'Total Visits')}${tile(s.customers, 'Customers Attended')}${tile(s.technicians, 'Technicians Assigned')}${tile(s.unassigned, 'Unassigned Visits')}
+    </div>
+    ${groups.map(g => collapsibleSubsection('daily-sched-' + g.key, `${esc(g.name)} (${g.visits.length})`, tableHTML(cols, g.visits, schedRow))).join('')
+      || `<div class="empty">Nothing scheduled or attended on ${fmtDMY(d.date)}.</div>`}`;
+}
+// Read-only detail popup for either row type.
+window.openScheduleDetail = async (key) => {
+  const v = (SCHED_DATA ? SCHED_DATA.technicians.flatMap(t => t.visits) : []).find(x => schedKey(x) === key);
+  if (!v) return;
+  const line = (label, value) => `<p style="margin:0 0 6px;"><b>${label}:</b> ${value || '-'}</p>`;
+  const techs = v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned';
+  if (v.type === 'site') {
+    openAppModal(`Site Visit &mdash; ${esc(v.location)}`, line('Customer', esc(v.customer)) + line('Engineer(s)', techs)
+      + line('Status', badge(v.status)) + line('Arrival', fmtDMY(v.arrival_date)) + line('Close', fmtDMY(v.close_date))
+      + line('Purpose / Pending Works', esc(v.issue_description)) + line('Expenses Note', esc(v.expenses_note)));
+    return;
+  }
+  openAppModal(`${esc(v.sr_no)} &mdash; ${esc(v.customer) || '-'}`, line('Technician', techs)
+    + line('Status', badge(v.status) + ' ' + badge(v.job_status || 'Assigned')) + line('Scheduled', fmtDMY(v.scheduled_date))
+    + line('Contact', [v.contact_person, v.contact_phone].filter(Boolean).map(esc).join(' / '))
+    + line('Address', esc(v.location)) + line('Issue', esc(v.issue_description))
+    + '<div id="sched-sr-more"><p class="muted">Loading...</p></div>');
+  const more = document.getElementById('sched-sr-more');
+  try {
+    const [reports, updates] = await Promise.all([api(`/service/${v.id}/reports`), api(`/service/${v.id}/updates`)]);
+    more.innerHTML = `<h4>Service Report</h4>
+      ${reports.map(r => `<div style="border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:8px;">
+        ${line('Engineer', esc(r.employee_name))}${line('Report', badge(r.status))}
+        ${line('Visit', r.visit_from ? `${fmtDMY(r.visit_from)} - ${fmtDMY(r.visit_to)}` : '')}
+        ${line('Faults Found', esc(r.faults_found))}${line('Action Taken', esc(r.action_taken))}${line('Completion Remarks', esc(r.completion_remarks))}</div>`).join('')
+        || '<p class="muted">No report yet.</p>'}
+      ${reports.length ? `<button type="button" class="btn small outline" onclick="downloadSvcReportPdf(${v.id})">Report PDF</button>` : ''}
+      <h4>Activity Log</h4>
+      ${updates.map(u => `<p style="margin:0 0 6px;"><span class="muted">${fmtDMY(u.created_at, true)} &middot; ${esc(u.user_name) || '-'}</span><br>${[u.status_change, u.action_taken, u.note].filter(Boolean).map(esc).join(' &middot; ')}</p>`).join('') || '<p class="muted">No updates logged yet.</p>'}`;
+  } catch (e) { more.innerHTML = `<div class="msg err" style="display:block;">${esc(e.message)}</div>`; }
 };
 
 // ---- Technician Monthly & Quarterly Summary (panel on Service Reports Dashboard) ----

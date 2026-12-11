@@ -717,6 +717,81 @@ router.get('/dashboard/summary', requirePermission('service_request.manage', 're
   res.json({ counts, total: all.length, byWeek, byMonth, byYear });
 });
 
+// ===================== Daily attendance & technician assignments (Service Reports Dashboard) =====================
+// An SR is on date D when its report's visit_from..visit_to covers D, or it is scheduled for D (unless that schedule
+// is already covered by the report's visit dates), or it is still in progress (scheduled date up to today).
+// A site visit runs arrival..close; open ones: Working = arrival up to today, Hold = never, otherwise arrival date only.
+// shortcut: a reschedule overwrites scheduled_date/employee_id, so a past day with no report shows the latest plan; log schedule history if that matters.
+function dailySchedule(date) {
+  const today = localDateStr();
+  const srs = db.prepare(`
+    SELECT s.id, s.sr_no, s.client_id, COALESCE(c.name, s.customer_name) AS customer, c.address AS location,
+           s.contact_person, s.contact_phone, s.issue_description, s.status, s.job_status, s.scheduled_date,
+           s.employee_id, e.full_name AS employee_name,
+           r.employee_id AS rep_employee_id, re.full_name AS rep_employee_name, r.status AS report_status,
+           r.visit_from, COALESCE(MAX(NULLIF(r.visit_to, ''), r.visit_from), r.visit_from) AS visit_to,
+           r.machine_type, r.machine_capacity,
+           CASE WHEN r.id IS NOT NULL THEN COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0) END AS amount
+    FROM service_requests s
+    LEFT JOIN clients c ON c.id = s.client_id
+    LEFT JOIN employees e ON e.id = s.employee_id
+    LEFT JOIN service_reports r ON r.id = (SELECT MAX(x.id) FROM service_reports x WHERE x.service_request_id = s.id)
+    LEFT JOIN employees re ON re.id = r.employee_id
+    WHERE s.status NOT IN ('PendingApproval','Rejected')
+    ORDER BY customer, s.id
+  `).all();
+  const visits = [];
+  srs.forEach(s => {
+    const reported = !!s.visit_from && s.visit_from <= date && date <= s.visit_to;
+    const scheduled = s.scheduled_date === date && !(s.visit_from && s.scheduled_date <= s.visit_to);
+    const ongoing = s.job_status === 'InProgress' && !['Resolved', 'Closed'].includes(s.status)
+      && !!s.scheduled_date && s.scheduled_date <= date && date <= today;
+    if (!reported && !scheduled && !ongoing) return;
+    const id = reported && s.rep_employee_id ? s.rep_employee_id : s.employee_id;
+    const name = reported && s.rep_employee_id ? s.rep_employee_name : s.employee_name;
+    visits.push({ ...s, type: 'sr', technicians: id ? [{ id, name: name || '-' }] : [] });
+  });
+
+  const engineers = db.prepare(`
+    SELECT e.id, e.full_name AS name FROM site_visit_engineers sve JOIN employees e ON e.id = sve.employee_id
+    WHERE sve.site_visit_id = ? ORDER BY e.full_name
+  `);
+  db.prepare(`
+    SELECT v.*, c.name AS client_name FROM site_visits v LEFT JOIN clients c ON c.id = v.client_id
+    WHERE v.arrival_date <> '' AND v.arrival_date <= ?
+    ORDER BY v.site_name, v.id
+  `).all(date).forEach(v => {
+    const on = v.close_date ? date <= v.close_date
+      : v.status !== 'Hold' && (v.arrival_date === date || (v.status === 'Working' && date <= today));
+    if (!on) return;
+    visits.push({ type: 'site', id: v.id, client_id: v.client_id, customer: v.client_name || v.site_name, location: v.site_name,
+      issue_description: v.purpose, status: v.status, arrival_date: v.arrival_date, close_date: v.close_date,
+      expenses_note: v.expenses_note, report_status: null, amount: null, technicians: engineers.all(v.id) });
+  });
+
+  const groups = new Map();
+  visits.forEach(v => (v.technicians.length ? v.technicians : [{ id: 0, name: 'Unassigned' }]).forEach(t => {
+    if (!groups.has(t.id)) groups.set(t.id, { employee_id: t.id, name: t.name, visits: [] });
+    groups.get(t.id).visits.push(v);
+  }));
+  const technicians = [...groups.values()].sort((a, b) => (!a.employee_id) - (!b.employee_id) || a.name.localeCompare(b.name));
+  return {
+    date,
+    summary: {
+      visits: visits.length,
+      customers: new Set(visits.map(v => v.client_id || String(v.customer || '').trim().toLowerCase())).size,
+      technicians: technicians.filter(t => t.employee_id).length,
+      unassigned: visits.filter(v => !v.technicians.length).length,
+    },
+    technicians,
+  };
+}
+router.get('/daily-schedule', requirePermission('service_request.manage', 'report.view_all'), (req, res) => {
+  const date = String(req.query.date || localDateStr());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: 'Invalid date.' });
+  res.json(dailySchedule(date));
+});
+
 // ===================== Technician performance (Service Reports Dashboard) =====================
 // Registered before any '/:id' route. Indian FY quarters: Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec, Q4 Jan-Mar; the
 // quarter param is "<FY start year>-Q<n>" (2026-Q3 = FY2026-27 Q3 = Oct-Dec 2026).
