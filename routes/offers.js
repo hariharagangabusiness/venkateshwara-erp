@@ -14,7 +14,7 @@ const { localDateStr, localDateTimeStr, localDateFromValue } = require('../lib/d
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { ensureEditableVersion } = require('../lib/offerVersioning');
 const { copyOfferContentToOrder } = require('../lib/soContent');
-const { offerVisibilityWhere, canSeeOffer } = require('../lib/offerVisibility');
+const { offerVisibilityWhere, canSeeOffer, offerRootCreatorId } = require('../lib/offerVisibility');
 const { getOfferPdfTemplate, setOfferPdfTemplate, DEFAULT_OFFER_PDF_TEMPLATE, getOfferGovernanceSettings, setOfferGovernanceSettings, getOfferPdfLayout, setOfferPdfLayoutPiece, getCompanySettings } = require('../lib/settings');
 const { compressImage, compressUploadedImageFile } = require('../lib/imageCompress');
 
@@ -551,7 +551,8 @@ router.get('/', (req, res) => {
   // flag, off by default) - see lib/offerVisibility.js for the rule.
   const vis = offerVisibilityWhere(req.user);
   let q = `
-    SELECT o.*, c.name as client_name, c.workdrive_folder_url, c.group_id as group_id, cg.name as group_name, l.enquiry_details as lead_enquiry_details
+    SELECT o.*, (SELECT ou.full_name FROM users ou WHERE ou.id = COALESCE((SELECT r.created_by FROM offers r WHERE r.id = o.parent_offer_id), o.created_by)) AS owner_name,
+      c.name as client_name, c.workdrive_folder_url, c.group_id as group_id, cg.name as group_name, l.enquiry_details as lead_enquiry_details
     FROM offers o JOIN clients c ON c.id = o.client_id LEFT JOIN leads l ON l.id = o.lead_id
     LEFT JOIN client_groups cg ON cg.id = c.group_id
     ${vis.join}
@@ -602,6 +603,11 @@ router.get('/:id', (req, res) => {
   // existing offerPerm()/is_template checks, not this - it's about who can
   // see an offer, not who can act on one they already know the id of.
   if (!canSeeOffer(req.user, full.offer)) return res.status(403).json({ error: 'Access denied' });
+  const ownerId = offerRootCreatorId(full.offer);
+  const owner = ownerId ? db.prepare('SELECT full_name FROM users WHERE id = ?').get(ownerId) : null;
+  full.offer.owner_id = ownerId; full.offer.owner_name = owner ? owner.full_name : null;
+  const ld = full.offer.lead_id ? db.prepare('SELECT owner_id FROM leads WHERE id = ?').get(full.offer.lead_id) : null;
+  full.offer.lead_owner_id = ld ? ld.owner_id : null;
   res.json(full);
 });
 
@@ -1528,6 +1534,36 @@ router.post('/:id/unlock', requireRole('Admin'), (req, res) => {
   db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`)
     .run(req.user.id, 'offer_unlock', 'offer', existing.id, reason);
   res.json({ ok: true });
+});
+
+// Admin-only ownership transfer (2026-12-12): visibility keys off the family root's created_by, so the root and every
+// revision move together. A locked (converted) offer is refused - its triggers block the update; unlock it first.
+router.post('/:id/transfer-owner', requireRole('Admin'), (req, res) => {
+  const offer = db.prepare('SELECT * FROM offers WHERE id = ?').get(req.params.id);
+  if (!offer) return res.status(404).json({ error: 'Not found' });
+  if (offer.is_template) return res.status(400).json({ error: 'A Standard Template has no owner to transfer.' });
+  const reason = String((req.body && req.body.reason) || '').trim();
+  if (!reason) return res.status(400).json({ error: 'Enter a reason for the transfer.' });
+  const newOwner = db.prepare('SELECT id, full_name, is_active FROM users WHERE id = ?').get(Number(req.body && req.body.new_owner_id) || 0);
+  if (!newOwner || !newOwner.is_active) return res.status(400).json({ error: 'Pick an active user as the new owner.' });
+  const rootId = offer.parent_offer_id || offer.id;
+  const family = db.prepare('SELECT id, locked FROM offers WHERE id = ? OR parent_offer_id = ?').all(rootId, rootId);
+  if (family.some(f => f.locked)) return res.status(400).json({ error: 'This offer family has a locked (converted to Sales Order) version. Unlock it first, then transfer.' });
+  const oldId = offerRootCreatorId(offer);
+  if (oldId === newOwner.id) return res.status(400).json({ error: 'That user already owns this offer.' });
+  const oldOwner = oldId ? db.prepare('SELECT full_name FROM users WHERE id = ?').get(oldId) : null;
+  let leadMoved = false;
+  db.transaction(() => {
+    db.prepare(`UPDATE offers SET created_by = ?, updated_at = (datetime('now','localtime')) WHERE id = ? OR parent_offer_id = ?`).run(newOwner.id, rootId, rootId);
+    const root = db.prepare('SELECT lead_id FROM offers WHERE id = ?').get(rootId);
+    if (req.body.reassign_lead && root && root.lead_id) {
+      leadMoved = db.prepare('UPDATE leads SET owner_id = ? WHERE id = ? AND owner_id IS ?').run(newOwner.id, root.lead_id, oldId).changes > 0;
+    }
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'offer_owner_transferred', 'offer', rootId,
+        `${oldOwner ? oldOwner.full_name : 'none'} (#${oldId}) -> ${newOwner.full_name} (#${newOwner.id}); ${family.length} version(s)${leadMoved ? '; linked lead reassigned' : ''}; reason: ${reason}`);
+  })();
+  res.json({ ok: true, owner_id: newOwner.id, owner_name: newOwner.full_name, lead_reassigned: leadMoved });
 });
 
 // Admin-only permanent delete, for cleaning up an offer that never went

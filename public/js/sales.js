@@ -2235,17 +2235,18 @@ window.prefillOfferContactFromClient = () => {
 // ORDER_LIST_COLUMNS/orderRowHTML split above and customerGroupedHTML()'s
 // own comment for why (one shared <table> per list instead of one per
 // Customer Group rollup, so column widths line up across every group).
-const OFFER_LIST_COLUMNS = ['Offer No', 'Client', 'Enquiry/RFQ', 'Subject', 'Date', 'Status', ''];
+const OFFER_LIST_COLUMNS = ['Offer No', 'Client', 'Enquiry/RFQ', 'Subject', 'Owner', 'Date', 'Status', ''];
 // Click-to-sort column headers on the All Offers list (2026-10-27) - every
 // column sortable except the trailing Action column (field: null there).
-const OFFER_SORT_OPTS = { containerId: 'of-table-wrap', sortKey: 'of-sort', fields: ['offer_no', 'client_name', 'lead_enquiry_details', 'subject', 'offer_date', 'status', null] };
+const OFFER_SORT_OPTS = { containerId: 'of-table-wrap', sortKey: 'of-sort', fields: ['offer_no', 'client_name', 'lead_enquiry_details', 'subject', 'owner_name', 'offer_date', 'status', null] };
 function offerRowHTML(o) {
-  return `<tr><td>${esc(o.offer_no)}</td><td>${esc(o.client_name)}</td><td>${esc(o.lead_enquiry_details) || '-'}</td><td>${esc(o.subject)}</td><td>${fmtDMY(o.offer_date)}</td><td>${badge(o.status)}</td>
+  return `<tr><td>${esc(o.offer_no)}</td><td>${esc(o.client_name)}</td><td>${esc(o.lead_enquiry_details) || '-'}</td><td>${esc(o.subject)}</td><td>${esc(o.owner_name) || '-'}</td><td>${fmtDMY(o.offer_date)}</td><td>${badge(o.status)}</td>
     <td>${actionButtonsCell(`
       <button type="button" class="btn small outline" onclick="openOfferBuilder(${o.id})">Open</button>
       <button type="button" class="btn small outline" onclick="openSendOfferEmail(${o.id})">Send Email</button>
       <button type="button" class="btn small outline" onclick="openCopyOfferPanel(${o.id})">Copy to...</button>
       ${driveLinkHTML(o.workdrive_folder_url)}
+      ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small outline" onclick="openTransferOfferOwner(${o.id})">Transfer Owner</button>` : ''}
       ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small red" onclick="deleteOfferRow(${o.id})">Delete</button>` : ''}
     `)}</td></tr>`;
 }
@@ -2330,6 +2331,34 @@ window.saveOfferAsTemplate = async () => {
     const r = await api('/offers/' + CURRENT_OFFER_ID + '/save-as-template', { method: 'POST', body: JSON.stringify({ subject: trimmed }) });
     await openOfferBuilder(r.id);
   } catch (e) { alert(e.message); }
+};
+// Admin: move an offer family (every revision) to another user. `id` may be any revision; the builder passes CURRENT_OFFER_ID.
+window.openTransferOfferOwner = async (id) => {
+  let offer, users;
+  try {
+    [offer, users] = await Promise.all([api('/offers/' + id).then(r => r.offer), api('/masters/users')]);
+  } catch (e) { alert(e.message); return; }
+  const leadOwned = offer.lead_id && offer.lead_owner_id === offer.owner_id;
+  openAppModal('Transfer Offer Owner', `
+    <p>Offer <b>${esc(offer.offer_no)}</b> &mdash; current owner: <b>${esc(offer.owner_name) || 'none'}</b>. Every revision moves to the new owner.</p>
+    <label>New owner</label>
+    <select id="tfo-user"><option value="">Select user...</option>${users.filter(u => u.is_active && u.id !== offer.owner_id).map(u => `<option value="${u.id}">${esc(u.full_name)}</option>`).join('')}</select>
+    <label>Reason (required)</label><textarea id="tfo-reason" rows="2"></textarea>
+    ${offer.lead_id ? `<label><input type="checkbox" id="tfo-lead" ${leadOwned ? 'checked' : ''}> Also reassign the linked lead</label>` : ''}
+    <div id="tfo-err" class="msg err" style="display:none;"></div>
+    <button type="button" class="btn" onclick="submitTransferOfferOwner(${offer.id})">Transfer</button>`);
+};
+window.submitTransferOfferOwner = async (id) => {
+  const err = document.getElementById('tfo-err');
+  err.style.display = 'none';
+  const lead = document.getElementById('tfo-lead');
+  try {
+    await api(`/offers/${id}/transfer-owner`, { method: 'POST', body: JSON.stringify({
+      new_owner_id: val('tfo-user'), reason: val('tfo-reason'), reassign_lead: !!(lead && lead.checked) }) });
+    closeAppModal();
+    if (CURRENT_OFFER_ID) await loadOfferBuilder(CURRENT_OFFER_ID);
+    if (document.getElementById('of-table-wrap')) navigate('offers');
+  } catch (e) { err.textContent = e.message; err.style.display = 'block'; }
 };
 window.deleteOfferRow = async (id) => {
   if (!confirm('Permanently delete this offer? This cannot be undone.')) return;
@@ -2683,6 +2712,7 @@ async function renderOfferBuilder(panel) {
   panel.innerHTML = `
     ${driveLinkHTML(data.client && data.client.workdrive_folder_url)}
     ${o.is_template ? `<p class="muted" style="margin-top:-6px;">A Standard Template - not tied to any customer and never sent/confirmed. Build out its scope, specs, terms and pictures here; Sales uses "Create Offer from Template" on the Offer Field Options page to start a real customer offer from it.</p>` : ''}
+    ${ME.role === 'Admin' && !o.is_template && !o.locked ? `<p class="muted">Owner: <b>${esc(o.owner_name) || '-'}</b> <button type="button" class="btn small outline" onclick="openTransferOfferOwner(CURRENT_OFFER_ID)">Transfer Owner</button></p>` : ''}
     ${o.locked ? `<div class="msg err" style="margin-bottom:10px;">
       This offer was converted to a Sales Order and is locked against further edits.${o.locked_reason ? ' ' + esc(o.locked_reason) + '.' : ''}
       ${ME.role === 'Admin' ? '<button type="button" class="btn small outline" style="margin-left:10px;" onclick="unlockOffer()">Unlock (Admin)</button>' : ' Ask an Admin to unlock it if this offer genuinely needs a further revision.'}
