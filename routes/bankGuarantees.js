@@ -10,7 +10,8 @@ const { stripSoAmounts } = require('../lib/soAmountMask');
 const { sendMail } = require('../lib/mailer');
 const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
 const { formatDate } = require('../lib/dateFormat');
-const { LIVE_BG_SQL } = require('../lib/bgStatus');
+const { LIVE_BG_SQL, reminderDate } = require('../lib/bgStatus');
+const { parseEmailList, getBgLeadDays } = require('../lib/settings');
 const { resolveUploadPath } = require('../lib/paths');
 const router = express.Router();
 router.use(authRequired);
@@ -53,7 +54,8 @@ function resolveOrderContext(orderType, orderId) {
     `).get(orderId);
     if (!so) return null;
     const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(orderId);
-    return { partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value, clientId: so.client_id };
+    return { partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value, clientId: so.client_id,
+      poNumber: so.po_number, poDate: so.po_date, prefillEmail: (so.contact_email || '').trim() || so.party_email };
   }
   const po = db.prepare(`
     SELECT po.*, v.name as party_name, v.email as party_email, v.po_email
@@ -66,6 +68,30 @@ function resolveOrderContext(orderType, orderId) {
     projectId = pr ? pr.project_id : null;
   }
   return { partyName: po.party_name, partyEmail: po.po_email || po.party_email, projectId, orderValue: po.total_value };
+}
+// Where a BG's customer reminder goes: the BG's own address first, else the client / vendor master.
+function bgRecipient(bg, ctx = resolveOrderContext(bg.order_type, bg.order_id)) {
+  const client = bg.client_id ? db.prepare('SELECT name, email FROM clients WHERE id = ?').get(bg.client_id) : null;
+  const email = String(bg.reminder_email || (ctx && ctx.partyEmail) || (client && client.email) || '').trim();
+  return { email: email || null, partyName: (ctx && ctx.partyName) || (client && client.name) || bg.beneficiary || 'Sir / Madam' };
+}
+// Trims the address(es) in f.reminder_email in place; returns an error message for a bad one.
+function cleanReminderEmail(f) {
+  if (!f.reminder_email) return null;
+  const { valid, invalid } = parseEmailList(f.reminder_email);
+  if (invalid.length || !valid.length) return 'Reminder email is not a valid email address.';
+  f.reminder_email = valid.join(', ');
+  return null;
+}
+// A client with no email on file takes the BG's; an existing one is never overwritten.
+function fillBlankClientEmail(bgId) {
+  db.prepare(`UPDATE clients SET email = (SELECT reminder_email FROM bank_guarantees WHERE id = ?)
+    WHERE id = (SELECT client_id FROM bank_guarantees WHERE id = ?) AND TRIM(COALESCE(email, '')) = ''`).run(bgId, bgId);
+}
+function saveBGContact(bgId, c) {
+  db.prepare('UPDATE bank_guarantees SET customer_po_no = ?, customer_po_date = ?, reminder_email = ? WHERE id = ?')
+    .run(c.customer_po_no, c.customer_po_date, c.reminder_email, bgId);
+  if (c.reminder_email) fillBlankClientEmail(bgId);
 }
 router.get('/orders/:type/:id/context', canView, (req, res) => {
   const ctx = resolveOrderContext(req.params.type, req.params.id);
@@ -98,6 +124,7 @@ router.get('/', canView, (req, res) => {
   rows.forEach(r => {
     const ctx = resolveOrderContext(r.order_type, r.order_id);
     r.order_label = ctx ? ctx.partyName : (r.order_type === 'LEGACY' ? (r.legacy_ref || r.beneficiary || 'Legacy / manual record') : null);
+    r.recipient_email = bgRecipient(r, ctx).email;
   });
   res.json(rows);
 });
@@ -125,7 +152,7 @@ router.get('/summary', canView, (req, res) => {
   const complianceRate = compliance.total ? Math.round((compliance.on_time / compliance.total) * 100) : null;
   res.json({
     live_count: totals.live_count, live_value: totals.live_value, expiring_30d: expiring.c, overdue_count: overdue.c, pending_reminders: pendingReminders.c,
-    claim_expiry_alerts: claimAlerts.c, finance_todos: financeTodos, claim_compliance_rate: complianceRate,
+    claim_expiry_alerts: claimAlerts.c, finance_todos: financeTodos, claim_compliance_rate: complianceRate, lead_days: getBgLeadDays(),
   });
 });
 
@@ -137,6 +164,10 @@ router.post('/', canManage, (req, res) => {
   const isLegacy = order_type === 'LEGACY' || (!order_id && !!manualRef);
   if (!isLegacy && !order_id) return res.status(400).json({ error: 'Select a system order or enter a manual order number.' });
   if (!isLegacy && !['SO', 'PO'].includes(order_type)) return res.status(400).json({ error: 'order_type must be SO or PO' });
+  const contact = {};
+  for (const k of ['customer_po_no', 'customer_po_date', 'reminder_email']) contact[k] = String(req.body[k] || '').trim() || null;
+  const contactErr = cleanReminderEmail(contact) || checkBGDates({ customer_po_date: contact.customer_po_date });
+  if (contactErr) return res.status(400).json({ error: contactErr });
   if (isLegacy) {
     if (!manualRef) return res.status(400).json({ error: 'Select a system order or enter a manual order number.' });
     const client = req.body.client_id ? db.prepare('SELECT id, name FROM clients WHERE id = ?').get(req.body.client_id) : null;
@@ -148,6 +179,7 @@ router.post('/', canManage, (req, res) => {
       INSERT INTO bank_guarantees (bg_no, bg_type, order_type, order_id, project_id, issuing_bank, beneficiary, value, issue_date, validity_expiry, claim_expiry, milestone_link, created_by, legacy_ref, client_id)
       VALUES (?,?,'LEGACY',0,NULL,?,?,?,?,?,?,?,?,?,?)
     `).run(bg_no || null, bg_type, issuing_bank || null, client.name, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id, manualRef, client.id);
+    saveBGContact(info.lastInsertRowid, contact);
     return res.json({ id: info.lastInsertRowid });
   }
   if (!validity_expiry) return res.status(400).json({ error: 'validity_expiry is required' });
@@ -159,6 +191,7 @@ router.post('/', canManage, (req, res) => {
     INSERT INTO bank_guarantees (bg_no, bg_type, order_type, order_id, project_id, issuing_bank, beneficiary, value, issue_date, validity_expiry, claim_expiry, milestone_link, created_by, client_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(bg_no || null, bg_type, order_type, order_id, ctx.projectId, issuing_bank || null, ctx.partyName, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id, ctx.clientId || null);
+  saveBGContact(info.lastInsertRowid, contact);
   res.json({ id: info.lastInsertRowid });
 });
 
@@ -196,7 +229,7 @@ router.patch('/:id', canManage, (req, res) => {
 // Dates must be real YYYY-MM-DD, value not negative, and the BG cannot expire before it was issued.
 function checkBGDates(f, value) {
   const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(new Date(d).getTime());
-  for (const [k, label] of [['issue_date', 'Issue date'], ['validity_expiry', 'Validity expiry'], ['claim_expiry', 'Claim expiry']]) {
+  for (const [k, label] of [['issue_date', 'Issue date'], ['validity_expiry', 'Validity expiry'], ['claim_expiry', 'Claim expiry'], ['customer_po_date', 'Customer PO date']]) {
     if (f[k] && !ok(f[k])) return label + ' is not a valid date.';
   }
   if (f.issue_date && f.validity_expiry && f.validity_expiry < f.issue_date) return 'Validity expiry cannot be before the issue date.';
@@ -204,7 +237,7 @@ function checkBGDates(f, value) {
   return null;
 }
 // legacy_ref + client_id are only editable on a manual-order (LEGACY) BG; a system order's number and client come from the order itself.
-const BG_EDIT_FIELDS = ['bg_no', 'issuing_bank', 'value', 'issue_date', 'validity_expiry', 'claim_expiry', 'milestone_link', 'legacy_ref', 'client_id'];
+const BG_EDIT_FIELDS = ['bg_no', 'issuing_bank', 'value', 'issue_date', 'validity_expiry', 'claim_expiry', 'milestone_link', 'legacy_ref', 'client_id', 'customer_po_no', 'customer_po_date', 'reminder_email'];
 
 // A BG that already has real activity against it - a reminder ever raised,
 // a notification, a Finance claim-filing to-do, or a scanned document -
@@ -231,6 +264,7 @@ function applyBGEdit(bgId, fields) {
     const c = db.prepare('SELECT name FROM clients WHERE id = ?').get(fields.client_id);
     if (c) db.prepare('UPDATE bank_guarantees SET beneficiary = ? WHERE id = ?').run(c.name, bgId);
   }
+  if (fields.reminder_email) fillBlankClientEmail(bgId);
 }
 function canDeleteBG(bg) {
   return bg.status === 'Active' && !bgHasActivity(bg.id);
@@ -261,10 +295,13 @@ router.put('/:id', canManage, (req, res) => {
   }
   if ('validity_expiry' in fields && !fields.validity_expiry) return res.status(400).json({ error: 'validity_expiry is required' });
   if ('value' in fields) fields.value = Number(fields.value) || 0;
+  const emailErr = cleanReminderEmail(fields);
+  if (emailErr) return res.status(400).json({ error: emailErr });
   const dateErr = checkBGDates({
     issue_date: 'issue_date' in fields ? fields.issue_date : existing.issue_date,
     validity_expiry: 'validity_expiry' in fields ? fields.validity_expiry : existing.validity_expiry,
     claim_expiry: 'claim_expiry' in fields ? fields.claim_expiry : existing.claim_expiry,
+    customer_po_date: fields.customer_po_date,
   }, 'value' in fields ? fields.value : undefined);
   if (dateErr) return res.status(400).json({ error: dateErr });
   if (req.user.role_name === 'Admin') {
@@ -379,14 +416,15 @@ router.patch('/milestones/:id', canManage, (req, res) => {
 router.get('/reminders', canView, (req, res) => {
   const { status } = req.query;
   let q = `
-    SELECT rl.*, bg.bg_no, bg.bg_type, bg.value, bg.validity_expiry, bg.claim_expiry, bg.issue_date, bg.issuing_bank, bg.order_type, bg.order_id, bg.beneficiary
+    SELECT rl.*, bg.bg_no, bg.bg_type, bg.value, bg.validity_expiry, bg.claim_expiry, bg.issue_date, bg.issuing_bank, bg.order_type, bg.order_id, bg.beneficiary,
+      bg.client_id, bg.legacy_ref, bg.customer_po_no, bg.customer_po_date, bg.reminder_email
     FROM bg_reminder_log rl JOIN bank_guarantees bg ON bg.id = rl.bg_id WHERE bg.status IN ${LIVE_BG_SQL}
   `;
   const params = [];
   if (status) { q += ' AND rl.status = ?'; params.push(status); }
   q += ' ORDER BY rl.triggered_at DESC';
   const rows = db.prepare(q).all(...params);
-  rows.forEach(r => { const ctx = resolveOrderContext(r.order_type, r.order_id); r.order_label = ctx ? ctx.partyName : null; });
+  rows.forEach(r => { const ctx = resolveOrderContext(r.order_type, r.order_id); r.order_label = ctx ? ctx.partyName : null; r.recipient_email = bgRecipient(r, ctx).email; });
   res.json(rows);
 });
 
@@ -407,12 +445,11 @@ router.post('/reminders/:id/send-email', canManage, async (req, res) => {
   if (!log) return res.status(404).json({ error: 'Not found' });
   if (log.status !== 'Verified') return res.status(400).json({ error: 'This reminder must be internally verified before an email can be sent.' });
   const bg = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(log.bg_id);
-  const ctx = resolveOrderContext(bg.order_type, bg.order_id);
-  const toAddress = ctx && ctx.partyEmail;
-  if (!toAddress) return res.status(400).json({ error: 'No email on file for this order\'s client/vendor.' });
+  const { email: toAddress, partyName } = bgRecipient(bg);
+  if (!toAddress) return res.status(400).json({ error: 'No email on file. Edit this Bank Guarantee and add a Reminder Email.' });
   const bgNo = bg.bg_no || '#' + bg.id;
   const { subject, body } = renderTemplate(getWorkflowTemplate('bg_customer_followup', 'bg_customer_followup'), {
-    party_name: ctx.partyName, bg_no: bgNo, bg_type: bg.bg_type, bg_value: bg.value, validity_expiry: formatDate(bg.validity_expiry),
+    party_name: partyName, bg_no: bgNo, bg_type: bg.bg_type, bg_value: bg.value, validity_expiry: formatDate(bg.validity_expiry),
     claim_expiry: formatDate(bg.claim_expiry) || '-', issue_date: formatDate(bg.issue_date) || '-', issuing_bank: bg.issuing_bank || '-', beneficiary: bg.beneficiary || '-',
     release_condition: bg.milestone_link || '-', release_condition_block: bg.milestone_link ? `Release condition on file: ${bg.milestone_link}.\n\n` : '',
   });
@@ -422,17 +459,18 @@ router.post('/reminders/:id/send-email', canManage, async (req, res) => {
     workflow: 'bg_customer_followup',
   });
   if (!result.sent) return res.json({ ok: false, sent: false, message: result.reason });
-  db.prepare(`UPDATE bg_reminder_log SET status = 'EmailSent', email_sent_to = ?, email_sent_at = ? WHERE id = ?`)
-    .run(toAddress, localDateTimeStr(), req.params.id);
+  db.prepare(`UPDATE bg_reminder_log SET status = 'EmailSent', email_sent_to = ?, email_sent_at = ?, closed_for_date = ? WHERE id = ?`)
+    .run(toAddress, localDateTimeStr(), reminderDate(bg, log.trigger_reason), req.params.id);
   db.prepare(`UPDATE bank_guarantees SET status = 'PendingRelease' WHERE id = ? AND status = 'Active'`).run(bg.id);
   res.json({ ok: true, sent: true, to: toAddress });
 });
 
 router.post('/reminders/:id/dismiss', canManage, (req, res) => {
-  const log = db.prepare('SELECT id FROM bg_reminder_log WHERE id = ?').get(req.params.id);
+  const log = db.prepare('SELECT bg_id, trigger_reason FROM bg_reminder_log WHERE id = ?').get(req.params.id);
   if (!log) return res.status(404).json({ error: 'Not found' });
-  db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ? WHERE id = ?`)
-    .run(req.user.id, localDateTimeStr(), req.params.id);
+  const bg = db.prepare('SELECT validity_expiry, claim_expiry FROM bank_guarantees WHERE id = ?').get(log.bg_id);
+  db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ?, closed_for_date = ? WHERE id = ?`)
+    .run(req.user.id, localDateTimeStr(), reminderDate(bg, log.trigger_reason), req.params.id);
   res.json({ ok: true });
 });
 

@@ -363,6 +363,11 @@ const MIGRATIONS = [
   // 2026-12-09: a manually entered (LEGACY) BG is tied to a real client; SO-linked BGs carry their order's client. Nullable (PO BGs have none).
   `ALTER TABLE bank_guarantees ADD COLUMN client_id INTEGER REFERENCES clients(id)`,
   `UPDATE bank_guarantees SET client_id = (SELECT so.client_id FROM sales_orders so WHERE so.id = bank_guarantees.order_id) WHERE order_type = 'SO' AND client_id IS NULL`,
+  // 2026-12-13: customer PO reference and reminder address on the BG; closed_for_date = the BG date a reminder was dismissed / sent against.
+  `ALTER TABLE bank_guarantees ADD COLUMN customer_po_no TEXT`,
+  `ALTER TABLE bank_guarantees ADD COLUMN customer_po_date TEXT`,
+  `ALTER TABLE bank_guarantees ADD COLUMN reminder_email TEXT`,
+  `ALTER TABLE bg_reminder_log ADD COLUMN closed_for_date TEXT`,
   // ---- Round 19: To-Do List (action items logged against a department HOD
   // and handed to whoever actually has the action) - see routes/todos.js.
   `CREATE TABLE IF NOT EXISTS todos (
@@ -2593,6 +2598,21 @@ try {
     } catch (e) { raw.exec('ROLLBACK'); throw e; }
   }
 } catch (e) { console.error('[db] Sales order content backfill failed:', e.message); }
+
+// Bank Guarantee one-time upgrade: copy the customer PO onto existing SO BGs, and stamp already dismissed / sent reminders with the
+// BG date they were closed against so the scan does not raise them again. Flag-guarded so a later blank stays blank.
+try {
+  const FLAG = 'bg_po_and_closed_date_backfilled';
+  if (!raw.prepare(`SELECT value FROM settings WHERE key = ?`).get(FLAG)) {
+    raw.prepare(`UPDATE bank_guarantees SET
+      customer_po_no = COALESCE(NULLIF(customer_po_no, ''), (SELECT so.po_number FROM sales_orders so WHERE so.id = bank_guarantees.order_id)),
+      customer_po_date = COALESCE(NULLIF(customer_po_date, ''), (SELECT so.po_date FROM sales_orders so WHERE so.id = bank_guarantees.order_id))
+      WHERE order_type = 'SO'`).run();
+    raw.prepare(`UPDATE bg_reminder_log SET closed_for_date = (SELECT CASE WHEN bg_reminder_log.trigger_reason = 'ClaimExpiryApproaching' THEN bg.claim_expiry ELSE bg.validity_expiry END
+      FROM bank_guarantees bg WHERE bg.id = bg_reminder_log.bg_id) WHERE status IN ('Dismissed', 'EmailSent') AND closed_for_date IS NULL`).run();
+    raw.prepare(`INSERT INTO settings (key, value) VALUES (?, 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run(FLAG);
+  }
+} catch (e) { console.error('[db] Bank Guarantee backfill failed:', e.message); }
 
 // Expense Voucher approval chain: one-time change from Accounts (any amount)
 // -> Admin (>=Rs 25,000) to Management -> Accounts, both unconditional
