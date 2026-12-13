@@ -4,7 +4,7 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requireRole } = require('../middleware/auth');
-const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, getReturnableChallanDigestSettings, setReturnableChallanDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode } = require('../lib/settings');
+const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, getReturnableChallanDigestSettings, setReturnableChallanDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode, getBgLeadDays, setBgLeadDays } = require('../lib/settings');
 const { sendMail } = require('../lib/mailer');
 const { getEmailTemplateCatalog, renderTemplate, templateTokens, createCustomTemplate, deleteCustomTemplate, getWorkflowTemplateAssignments, setWorkflowTemplateAssignments, validateTemplateAssignment, renderReportEmail, isHtmlTemplate, REPORT_BLOCK_RE } = require('../lib/emailTemplates');
 const { testConnection: testInboundMailConnection } = require('../lib/inboundMail');
@@ -295,6 +295,11 @@ router.get('/paid-via', (req, res) => res.json({ options: getPaidVia() }));
 router.put('/paid-via', requireRole('Admin'), (req, res) => {
   try { setPaidVia(req.body && req.body.options); } catch (e) { return res.status(400).json({ error: e.message }); }
   res.json({ options: getPaidVia() });
+});
+router.get('/bg-lead-days', (req, res) => res.json(getBgLeadDays()));
+router.put('/bg-lead-days', requireRole('Admin'), (req, res) => {
+  try { setBgLeadDays(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+  res.json(getBgLeadDays());
 });
 router.get('/sidebar-group-order', (req, res) => res.json({ order: getSidebarGroupOrder() }));
 router.put('/sidebar-group-order', requireRole('Admin'), (req, res) => {

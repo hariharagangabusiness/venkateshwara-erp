@@ -351,13 +351,13 @@ PAGES['bg-dashboard'] = async (el) => {
       <div class="card"><div class="num">${summary.expiring_30d}</div><div class="label">Expiring in 30 Days</div></div>
       <div class="card"><div class="num">${summary.overdue_count}</div><div class="label">Expired / Overdue</div></div>
       <div class="card"><div class="num">${summary.pending_reminders}</div><div class="label">Pending Reminders</div></div>
-      <div class="card"><div class="num">${summary.claim_expiry_alerts}</div><div class="label">Claim Expiry Alerts (7-day)</div></div>
+      <div class="card"><div class="num">${summary.claim_expiry_alerts}</div><div class="label">Claim Expiry Alerts (${summary.lead_days.claim_days}-day)</div></div>
       <div class="card"><div class="num">${summary.claim_compliance_rate === null ? '-' : summary.claim_compliance_rate + '%'}</div><div class="label">Claim Task On-Time Rate</div></div>
     </div>
 
     ${summary.finance_todos && summary.finance_todos.length ? `
     ${collapsiblePanel('bg-claim-tasks', 'Finance Team - Claim Filing Tasks', `
-      <p class="muted">High-priority To-Dos auto-raised for the Finance HOD when a BG's claim-filing deadline is 7 days out - full detail and status updates on the To-Do List page.</p>
+      <p class="muted">High-priority To-Dos auto-raised for the Finance HOD when a BG's claim-filing deadline is within ${summary.lead_days.claim_days} days - full detail and status updates on the To-Do List page.</p>
       ${tableHTML(['Task', 'Assigned To', 'Target Date', 'Status'], summary.finance_todos, t => `
         <tr><td>${esc(t.brief_description)}</td><td>${esc(t.assigned_to_name)}</td><td>${deliveryBadge(t.target_date)}</td><td>${badge(t.status)}</td></tr>`)}
     `)}` : ''}
@@ -373,6 +373,15 @@ PAGES['bg-dashboard'] = async (el) => {
       ${pendingChanges.map(c => renderBGPendingChangeCard(c)).join('')}
     </div>` : ''}
 
+    ${ME.role === 'Admin' ? collapsiblePanel('bg-lead-days', 'Reminder Lead Times', `
+      <p class="muted">How many days ahead the automatic scan (every 6 hours) alerts Finance. Customer emails are still sent only by Verify, then Send.</p>
+      <div class="form-grid">
+        <div><label>Validity expiry (days before)</label><input id="bg-lead-expiry" type="number" min="1" max="365" value="${summary.lead_days.expiry_days}"></div>
+        <div><label>Claim expiry (days before)</label><input id="bg-lead-claim" type="number" min="1" max="365" value="${summary.lead_days.claim_days}"></div>
+      </div>
+      <button class="btn" type="button" onclick="saveBGLeadDays()">Save Lead Times</button>
+    `) : ''}
+
     <div class="panel"><h3>Add Bank Guarantee</h3>
       <div class="form-grid">
         <div><label>BG No</label><input id="bg-no"></div>
@@ -380,9 +389,12 @@ PAGES['bg-dashboard'] = async (el) => {
         <div><label>Order</label>
           <div style="margin-bottom:4px;"><label style="font-weight:normal;"><input type="radio" name="bg-order-mode" value="system" checked onchange="bgToggleOrderMode()"> Select System Order</label>
             &nbsp; <label style="font-weight:normal;"><input type="radio" name="bg-order-mode" value="manual" onchange="bgToggleOrderMode()"> Enter Manual / Legacy Order No.</label></div>
-          <select id="bg-order">${orders.map(o => `<option value="${o.order_type}:${o.order_id}">[${o.order_type}] ${esc(o.label)}</option>`).join('')}</select>
+          <select id="bg-order" onchange="bgPrefill()">${orders.map(o => `<option value="${o.order_type}:${o.order_id}">[${o.order_type}] ${esc(o.label)}</option>`).join('')}</select>
           <input id="bg-legacy-ref" placeholder="Old / manual order number" style="display:none;"></div>
-        <div id="bg-client-wrap" style="display:none;"><label>Client</label><select id="bg-client">${bgClientOptionsHTML()}</select></div>
+        <div id="bg-client-wrap" style="display:none;"><label>Client</label><select id="bg-client" onchange="bgPrefill()">${bgClientOptionsHTML()}</select></div>
+        <div><label>Customer PO No.</label><input id="bg-po-no"></div>
+        <div><label>Customer PO Date</label><input id="bg-po-date" type="date"></div>
+        <div><label>Reminder / Contact Email</label><input id="bg-email" type="email" multiple placeholder="name@company.com"></div>
         <div><label>Issuing Bank</label><input id="bg-bank"></div>
         <div><label>Value (₹)</label><input id="bg-value" type="number"></div>
         <div><label>Issue Date</label><input id="bg-issue" type="date"></div>
@@ -412,6 +424,33 @@ PAGES['bg-dashboard'] = async (el) => {
       <div id="bg-table-wrap">${bgTableHTML(bgs)}</div>
     `)}`;
   window.__BG_ALL = bgs;
+  bgPrefill();
+};
+window.saveBGLeadDays = async () => {
+  try {
+    await api('/settings/bg-lead-days', { method: 'PUT', body: JSON.stringify({ expiry_days: val('bg-lead-expiry'), claim_days: val('bg-lead-claim') }) });
+    alert('Saved. The new lead times apply from the next scan.');
+    navigate('bg-dashboard');
+  } catch (e) { alert(e.message); }
+};
+// Fills PO No. / Date / email from the chosen Sales Order, or the email from the chosen client. All stay editable.
+let BG_PREFILL_SEQ = 0;
+window.bgPrefill = async () => {
+  const seq = ++BG_PREFILL_SEQ;
+  const manual = document.querySelector('input[name="bg-order-mode"]:checked').value === 'manual';
+  const [type, id] = val('bg-order').split(':');
+  const ctx = !manual && type === 'SO' ? await api(`/bg/orders/SO/${id}/context`).catch(() => null) : null;
+  if (seq !== BG_PREFILL_SEQ || !document.getElementById('bg-email')) return;
+  const set = (elId, v) => { document.getElementById(elId).value = v || ''; };
+  if (manual) return set('bg-email', bgClientEmail(val('bg-client')));
+  set('bg-po-no', ctx && ctx.poNumber);
+  set('bg-po-date', ctx && ctx.poDate);
+  set('bg-email', ctx && ctx.prefillEmail);
+};
+function bgClientEmail(id) { return ((window.__BG_CLIENTS || []).find(c => String(c.id) === String(id)) || {}).email || ''; }
+window.bgEditClientChanged = () => {
+  const email = document.getElementById('ebg-email');
+  if (!email.value) email.value = bgClientEmail(val('ebg-client'));
 };
 // ---- BG Dashboard: user-customizable columns ----
 // Each entry maps a toggleable column to the field(s) it reads off a `bg`
@@ -429,6 +468,8 @@ const BG_COLUMN_REGISTRY = [
   { key: 'bg_type', label: 'Type', default: true, render: bg => esc(bg.bg_type) },
   { key: 'order', label: 'Order', default: true, render: bg => bgOrderText(bg) },
   { key: 'beneficiary', label: 'Customer / Vendor Name', default: false, render: bg => esc(bg.beneficiary || bg.order_label || '-') },
+  { key: 'customer_po_no', label: 'Customer PO', default: true, render: bg => bgPoCell(bg) },
+  { key: 'reminder_email', label: 'Reminder Email', default: true, render: bg => bgEmailCell(bg) },
   { key: 'issuing_bank', label: 'Issuing Bank', default: true, render: bg => esc(bg.issuing_bank || '-') },
   { key: 'value', label: 'Value', default: true, render: bg => '₹' + fmt(bg.value) },
   { key: 'issue_date', label: 'Issue Date', default: false, render: bg => esc(bg.issue_date || '-') },
@@ -445,6 +486,7 @@ const BG_SORT = {
   beneficiary: [bg => bg.beneficiary || bg.order_label || ''], issuing_bank: [bg => bg.issuing_bank || ''], value: [bg => Number(bg.value) || 0, 'number'],
   issue_date: [bg => bg.issue_date || ''], validity_expiry: [bg => bg.validity_expiry || ''], claim_expiry: [bg => bg.claim_expiry || ''],
   project: [bg => bg.project_code || ''], milestone_link: [bg => bg.milestone_link || ''], status: [bg => bg.status || ''],
+  customer_po_no: [bg => bg.customer_po_no || ''], reminder_email: [bg => bg.recipient_email || ''],
   days_left: [bg => { const d = bgDaysLeft(bg.validity_expiry); return d === null ? 1e9 : d; }, 'number'],
 };
 BG_COLUMN_REGISTRY.forEach(c => { c.sort = BG_SORT[c.key][0]; c.type = BG_SORT[c.key][1] || 'text'; });
@@ -452,6 +494,16 @@ function bgDaysLeft(d) { return d ? Math.round((new Date(d) - new Date(today()))
 
 // Pending Reminders table: its own columns + preference key, independent of the main list.
 const BG_REASON_LABEL = { ExpiryApproaching: 'Validity expiring', ClaimExpiryApproaching: 'Claim deadline approaching', ProjectCompleted: 'Project completed' };
+// PO number with its date underneath: one column keeps the grid narrow.
+function bgPoCell(r) {
+  if (!r.customer_po_no && !r.customer_po_date) return '-';
+  return `${esc(r.customer_po_no || '-')}<br><span class="muted" style="white-space:nowrap;">${esc(r.customer_po_date || '')}</span>`;
+}
+// The address a reminder would go to; flags a BG that has none before anyone clicks Send.
+function bgEmailCell(r) {
+  if (!r.recipient_email) return '<span class="badge Rejected">No email</span>';
+  return `${esc(r.recipient_email).replace(/@/g, '@<wbr>')}${r.reminder_email ? '' : ' <span class="muted">(from master)</span>'}`;
+}
 const BG_REM_COLUMN_REGISTRY = [
   { key: 'bg_no', label: 'BG No', default: true, render: r => esc(r.bg_no || '#' + r.bg_id), sort: r => r.bg_no || '#' + r.bg_id },
   { key: 'bg_type', label: 'Type', default: true, render: r => esc(r.bg_type), sort: r => r.bg_type || '' },
@@ -459,6 +511,8 @@ const BG_REM_COLUMN_REGISTRY = [
   { key: 'order', label: 'Order', default: false, render: r => bgOrderText(r), sort: r => (r.order_type || '') + ' ' + (r.order_label || '') },
   { key: 'issuing_bank', label: 'Issuing Bank', default: false, render: r => esc(r.issuing_bank || '-'), sort: r => r.issuing_bank || '' },
   { key: 'value', label: 'Value', default: true, render: r => '₹' + fmt(r.value), sort: r => Number(r.value) || 0, type: 'number' },
+  { key: 'customer_po_no', label: 'Customer PO', default: true, render: r => bgPoCell(r), sort: r => r.customer_po_no || '' },
+  { key: 'reminder_email', label: 'Reminder Email', default: true, render: r => bgEmailCell(r), sort: r => r.recipient_email || '' },
   { key: 'validity_expiry', label: 'Expiry', default: true, render: r => esc(r.validity_expiry), sort: r => r.validity_expiry || '' },
   { key: 'claim_expiry', label: 'Claim Expiry', default: false, render: r => esc(r.claim_expiry || '-'), sort: r => r.claim_expiry || '' },
   { key: 'reason', label: 'Reason', default: true, render: r => esc(BG_REASON_LABEL[r.trigger_reason] || r.trigger_reason), sort: r => BG_REASON_LABEL[r.trigger_reason] || r.trigger_reason || '' },
@@ -511,7 +565,8 @@ function bgReminderTableHTML() {
     <tr>${cols.map(c => `<td>${c.render(r)}</td>`).join('')}
     <td>${actionButtonsCell(`
       ${r.status === 'PendingReview' ? `<button class="btn small" onclick="verifyBGReminder(${r.id})">Verify</button>` : ''}
-      ${r.status === 'Verified' ? `<button class="btn small green" onclick="sendBGReminderEmail(${r.id})">Send Reminder Email</button>` : ''}
+      ${r.status === 'Verified' && r.recipient_email ? `<button class="btn small green" onclick="sendBGReminderEmail(${r.id})">Send Reminder Email</button>` : ''}
+      ${!r.recipient_email ? `<span class="badge Rejected">No email</span> <button class="btn small" onclick="openEditBG(${r.bg_id})">Edit</button>` : ''}
       <button class="btn small outline" onclick="dismissBGReminder(${r.id})">Dismiss</button>
     `)}</td></tr>`,
   html => { document.getElementById('bg-rem-wrap').innerHTML = html; });
@@ -606,6 +661,9 @@ window.bgToggleOrderMode = () => {
   document.getElementById('bg-order').style.display = manual ? 'none' : '';
   document.getElementById('bg-legacy-ref').style.display = manual ? '' : 'none';
   document.getElementById('bg-client-wrap').style.display = manual ? '' : 'none';
+  // Never carry one order's PO details / email over into the other mode.
+  ['bg-po-no', 'bg-po-date', 'bg-email'].forEach(id => { document.getElementById(id).value = ''; });
+  bgPrefill();
 };
 window.addBG = async () => {
   const manual = document.querySelector('input[name="bg-order-mode"]:checked').value === 'manual';
@@ -621,6 +679,7 @@ window.addBG = async () => {
       bg_no: val('bg-no'), bg_type: val('bg-type'), order_type, order_id,
       issuing_bank: val('bg-bank'), value: val('bg-value'), issue_date: val('bg-issue'),
       validity_expiry: val('bg-expiry'), claim_expiry: val('bg-claim'), milestone_link: val('bg-milestone'),
+      customer_po_no: val('bg-po-no'), customer_po_date: val('bg-po-date'), reminder_email: val('bg-email'),
     })});
     // The BG record needs to exist before a file can be attached to it (the
     // generic attachments table is keyed by entity id) - so this uploads
@@ -653,8 +712,11 @@ window.openEditBG = (id) => {
   const body = `
     <div class="form-grid">
       ${bg.order_type === 'LEGACY' ? `<div><label>Manual / Legacy Order No.</label><input id="ebg-legacy-ref" value="${esc(bg.legacy_ref)}"></div>
-      <div><label>Client</label><select id="ebg-client">${bgClientOptionsHTML(bg.client_id)}</select></div>` : ''}
+      <div><label>Client</label><select id="ebg-client" onchange="bgEditClientChanged()">${bgClientOptionsHTML(bg.client_id)}</select></div>` : ''}
       <div><label>BG No</label><input id="ebg-no" value="${esc(bg.bg_no)}"></div>
+      <div><label>Customer PO No.</label><input id="ebg-po-no" value="${esc(bg.customer_po_no)}"></div>
+      <div><label>Customer PO Date</label><input id="ebg-po-date" type="date" value="${esc(bg.customer_po_date)}"></div>
+      <div><label>Reminder / Contact Email</label><input id="ebg-email" type="email" multiple value="${esc(bg.reminder_email)}" placeholder="${esc(bg.recipient_email || 'name@company.com')}"></div>
       <div><label>Issuing Bank</label><input id="ebg-bank" value="${esc(bg.issuing_bank)}"></div>
       <div><label>Value (₹)</label><input id="ebg-value" type="number" value="${bg.value}"></div>
       <div><label>Issue Date</label><input id="ebg-issue" type="date" value="${esc(bg.issue_date)}"></div>
@@ -678,6 +740,7 @@ window.saveEditBG = async (id) => {
       bg_no: val('ebg-no'), issuing_bank: val('ebg-bank'), value: val('ebg-value'),
       issue_date: val('ebg-issue'), validity_expiry: val('ebg-expiry'), claim_expiry: val('ebg-claim'),
       milestone_link: val('ebg-milestone'),
+      customer_po_no: val('ebg-po-no'), customer_po_date: val('ebg-po-date'), reminder_email: val('ebg-email'),
       ...(document.getElementById('ebg-legacy-ref') ? { legacy_ref: val('ebg-legacy-ref'), client_id: val('ebg-client') || undefined } : {}),
     })});
     closeMiniModal();
@@ -705,7 +768,7 @@ window.rejectBGChange = async (id) => {
 // Current-vs-proposed table (changed fields bolded) + order/project context,
 // replacing a one-line "field: value, ..." dump of every editable field
 // regardless of whether it actually changed.
-const BG_FIELD_LABELS = { bg_no: 'BG No', issuing_bank: 'Issuing Bank', value: 'Value (₹)', issue_date: 'Issue Date', validity_expiry: 'Validity Expiry', claim_expiry: 'Claim Expiry', milestone_link: 'Release Condition / Milestone Link', legacy_ref: 'Manual / Legacy Order No.', client_id: 'Client' };
+const BG_FIELD_LABELS = { bg_no: 'BG No', issuing_bank: 'Issuing Bank', value: 'Value (₹)', issue_date: 'Issue Date', validity_expiry: 'Validity Expiry', claim_expiry: 'Claim Expiry', milestone_link: 'Release Condition / Milestone Link', legacy_ref: 'Manual / Legacy Order No.', client_id: 'Client', customer_po_no: 'Customer PO No.', customer_po_date: 'Customer PO Date', reminder_email: 'Reminder / Contact Email' };
 function renderBGPendingChangeCard(c) {
   const proposed = c.change_type === 'Edit' ? JSON.parse(c.proposed_fields || '{}') : {};
   const compareRows = Object.keys(proposed).map(k => {
