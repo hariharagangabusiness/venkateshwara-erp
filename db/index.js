@@ -368,6 +368,16 @@ const MIGRATIONS = [
   `ALTER TABLE bank_guarantees ADD COLUMN customer_po_date TEXT`,
   `ALTER TABLE bank_guarantees ADD COLUMN reminder_email TEXT`,
   `ALTER TABLE bg_reminder_log ADD COLUMN closed_for_date TEXT`,
+  // ABG / PBG "apply now" reminders, once per Sales Order and type (lib/soBgReminders.js). No FK, so it never blocks an order delete.
+  `CREATE TABLE IF NOT EXISTS so_bg_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sales_order_id INTEGER NOT NULL,
+    bg_type TEXT NOT NULL,
+    triggered_at TEXT,
+    todo_created_at TEXT,
+    notified_at TEXT,
+    UNIQUE (sales_order_id, bg_type)
+  )`,
   // ---- Round 19: To-Do List (action items logged against a department HOD
   // and handed to whoever actually has the action) - see routes/todos.js.
   `CREATE TABLE IF NOT EXISTS todos (
@@ -2598,6 +2608,11 @@ try {
     } catch (e) { raw.exec('ROLLBACK'); throw e; }
   }
 } catch (e) { console.error('[db] Sales order content backfill failed:', e.message); }
+
+// ABG / PBG reminders only look at proformas and dispatch approvals from the first boot with this feature onwards.
+try {
+  raw.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('so_bg_due_since', json_quote(datetime('now','localtime')))`).run();
+} catch (e) { console.error('[db] ABG / PBG go-live stamp failed:', e.message); }
 
 // Bank Guarantee one-time upgrade: copy the customer PO onto existing SO BGs, and stamp already dismissed / sent reminders with the
 // BG date they were closed against so the scan does not raise them again. Flag-guarded so a later blank stays blank.

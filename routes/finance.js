@@ -12,6 +12,7 @@ const { generateProformaInvoicePdf } = require('../lib/proformaInvoicePdf');
 const { generateFocAnnexurePdf } = require('../lib/focAnnexurePdf');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { getCompanySettings, getPaidVia } = require('../lib/settings');
+const { soBgEvent, hasBg } = require('../lib/soBgReminders');
 const { loadOpexSummary, buildOpexXlsx, buildOpexPptx } = require('../lib/opexSummary');
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { sendMail } = require('../lib/mailer');
@@ -1350,29 +1351,12 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
   });
   const id = tx();
 
-  // An Advance proforma is a request for the advance payment an ABG is
-  // meant to secure - if the SO's commercial terms say one is required and
-  // no live BG covers it yet, don't block the proforma (Finance may
-  // legitimately need to invoice before the bank paperwork clears) but
-  // raise a clear warning, both inline in this response and as a standing
-  // notification so it isn't lost the moment this screen closes. Guarded
-  // the same way lib/bgReminderScan.js guards its own notifications, so
-  // raising a second Advance proforma against the same SO doesn't spam a
-  // duplicate unread one.
-  let bgWarning = null;
-  if (invoice_type === 'Advance' && so.abg_required) {
-    const hasLiveAbg = db.prepare(`
-      SELECT id FROM bank_guarantees WHERE order_type = 'SO' AND order_id = ? AND bg_type = 'Advance' AND status IN ('Active', 'PendingRelease', 'Extended')
-    `).get(so.id);
-    if (!hasLiveAbg) {
-      bgWarning = `This order's commercial terms require an Advance Bank Guarantee, and none is on file yet - raise it on the Bank Guarantee Dashboard before releasing goods against this advance.`;
-      const alreadyNotified = db.prepare(`SELECT id FROM notifications WHERE source_type = 'BG_PENDING' AND source_id = ? AND is_read = 0`).get(so.id);
-      if (!alreadyNotified) {
-        db.prepare(`INSERT INTO notifications (user_id, source_type, source_id, message) VALUES (?,?,?,?)`)
-          .run(req.user.id, 'BG_PENDING', so.id, `Sales Order ${so.order_no}: Advance proforma ${proformaNo} raised, but the required Advance Bank Guarantee is not yet on file.`);
-      }
-    }
-  }
+  // Don't block the proforma when the agreed ABG isn't on file yet (bank paperwork takes time) - warn here; Finance gets the
+  // To-Do and email from lib/soBgReminders.js.
+  const bgWarning = invoice_type === 'Advance' && so.abg_required && !hasBg(so, 'Advance')
+    ? 'This order\'s commercial terms require an Advance Bank Guarantee, and none is on file yet - raise it on the Bank Guarantee Dashboard before releasing goods against this advance.'
+    : null;
+  soBgEvent(so.id);
 
   res.json({ id, proforma_no: proformaNo, bgWarning });
 });
@@ -1453,6 +1437,7 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), re
     if (milestone) db.prepare(`UPDATE payment_milestones SET status = 'Invoiced' WHERE id = ?`).run(milestone.id);
   });
   tx();
+  soBgEvent(pf.sales_order_id); // a Draft can be switched to Advance here
   res.json({ ok: true });
 });
 

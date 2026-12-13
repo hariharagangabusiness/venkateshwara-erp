@@ -590,6 +590,7 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
   // every other order-header-changing route already applies.
   await regenerateAnnexureIfUnlocked(order.id);
   logSalesOrderEvent(req.user.id, 'order_edited', req.params.id, 'Order header edited by Admin.');
+  require('../lib/soBgReminders').closeSoBgTodos(); // a cancelled order owes no ABG / PBG
   res.json({ ok: true });
 });
 
