@@ -13,6 +13,7 @@ const { formatDate } = require('../lib/dateFormat');
 const { LIVE_BG_SQL, reminderDate } = require('../lib/bgStatus');
 const { parseEmailList, getBgLeadDays } = require('../lib/settings');
 const { resolveUploadPath } = require('../lib/paths');
+const { closeSoBgTodos } = require('../lib/soBgReminders');
 const router = express.Router();
 router.use(authRequired);
 
@@ -92,6 +93,7 @@ function saveBGContact(bgId, c) {
   db.prepare('UPDATE bank_guarantees SET customer_po_no = ?, customer_po_date = ?, reminder_email = ? WHERE id = ?')
     .run(c.customer_po_no, c.customer_po_date, c.reminder_email, bgId);
   if (c.reminder_email) fillBlankClientEmail(bgId);
+  closeSoBgTodos(); // the ABG / PBG To-Do for this order is done
 }
 router.get('/orders/:type/:id/context', canView, (req, res) => {
   const ctx = resolveOrderContext(req.params.type, req.params.id);
