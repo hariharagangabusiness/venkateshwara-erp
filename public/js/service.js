@@ -195,7 +195,9 @@ function srActions(r) {
     return '<span class="muted" style="font-size:11px;">Awaiting HOD/Supervisor approval (My Approvals)</span>';
   }
   if (r.can_schedule) parts.push(`<button class="btn small outline" onclick="openScheduleSR(${r.id})">${r.scheduled_date ? 'Reschedule' : 'Open & Schedule'}</button>`);
-  if (r.status !== 'Closed' && r.status !== 'Rejected') {
+  if (r.status === 'PendingSignOff') {
+    parts.push('<span class="muted" style="font-size:11px;">Awaiting report sign-off (Reconciliation)</span>');
+  } else if (r.status !== 'Closed' && r.status !== 'Rejected') {
     parts.push(`<select onchange="updateSR(${r.id}, this.value)"><option value="">Update status...</option>${['Open','Scheduled','InProgress','PartsOrdered','Resolved','Closed'].filter(s=>s!==r.status).map(s=>`<option value="${s}">${s}</option>`).join('')}</select>`);
   }
   if (r.status === 'Closed' && r.can_reopen) {
@@ -424,22 +426,24 @@ PAGES['service-mine'] = async (el) => {
     ${tableHTML(['SR No', 'Customer', 'Scheduled', 'Issue', 'Status', 'Job Status', 'Report', 'Actions'], reqs, r => `
       <tr><td>${esc(r.sr_no)}</td><td>${esc(r.client_master_name || r.customer_name)}</td><td>${r.scheduled_date||'-'}</td>
       <td>${esc(r.issue_description)}</td><td>${badge(r.status)}</td><td>${badge(r.job_status||'Assigned')}</td>
-      <td>${r.report_status ? badge(r.report_status) : '-'}</td>
+      <td>${r.report_status ? svcReportBadge(r.report_status) : '-'}</td>
       <td>${svcMineActions(r)}</td></tr>`)}
   </div>
   <div class="panel" id="svc-report-panel" style="display:none;"><h3>Service Report</h3><div id="svc-report-body"></div></div>`;
 };
+// Report status 'Reconciliation' means it is waiting for the Service HOD's sign-off.
+function svcReportBadge(s) { return s === 'Reconciliation' ? '<span class="badge PendingSignOff">Pending HOD Sign-Off</span>' : badge(s); }
 function svcMineActions(r) {
   const parts = [];
   const js = r.job_status || 'Assigned';
-  if (r.status === 'Closed') return '<span class="muted">Closed</span>';
+  if (r.status === 'Closed') return r.report_status ? `<button class="btn small outline" onclick="openServiceReport(${r.id})">Open Report</button>` : '<span class="muted">Closed</span>';
   if (js === 'Assigned' || js === 'OnHold') {
     parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'${js==='OnHold'?'restart':'start'}')">${js==='OnHold'?'Restart':'Start Work'}</button>`);
   }
   if (js === 'InProgress') {
     parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'hold')">Hold</button>`);
   }
-  const reportEditable = !r.report_status || r.report_status === 'Draft' || r.report_status === 'Submitted';
+  const reportEditable = !r.report_status || ['Draft', 'Submitted', 'SentBack'].includes(r.report_status);
   parts.push(`<button class="btn small outline" onclick="openServiceReport(${r.id})">${!r.report_status ? 'Fill Report' : (reportEditable ? 'Re-edit Report' : 'Open Report')}</button>`);
   return parts.join(' ');
 }
@@ -475,7 +479,7 @@ window.openServiceReport = async (srId) => {
   SVC_SPARES = report && report.spares && report.spares.length
     ? report.spares.map(s => ({ item_id: s.item_id, quantity: s.quantity, unit_rate: s.unit_rate }))
     : [];
-  const editable = !report || report.status === 'Draft' || report.status === 'Submitted';
+  const editable = !report || ['Draft', 'Submitted', 'SentBack'].includes(report.status);
   const machineTypes = ['Simple Bagging Machine', 'Duplex Bagging Machine', 'Stitching Machine', 'Conveyor / Loader', 'Hyd. Loader / Stacker', 'Others'];
   const visitTypes = ['Installation/Commissioning', 'Warranty', 'AMC', 'Emergency', 'Additional'];
   const g = (field, fallback) => (report && report[field] != null && report[field] !== '') ? report[field] : (fallback != null ? fallback : '');
@@ -483,6 +487,7 @@ window.openServiceReport = async (srId) => {
   const dis = editable ? '' : 'disabled';
   const sigPath = report ? report.customer_signature_path : null;
   body.innerHTML = `
+    ${report && report.status === 'SentBack' ? `<div class="msg err" style="display:block;">Sent back for correction: ${esc(report.signoff_remarks)}</div>` : ''}
     <h4 style="margin-top:0;">Visit / Customer Details</h4>
     <div class="form-grid">
       <div><label>SL. No</label><input value="${report&&report.sl_no?esc(report.sl_no):'(auto-generated on save)'}" disabled></div>
@@ -528,6 +533,11 @@ window.openServiceReport = async (srId) => {
       <div><label>Up/Down &amp; Food (₹)</label><input id="svc-amt-updown" type="number" value="${v('amount_updown_food', 0)}" ${dis}></div>
       <div><label>Amount Claimed - Travel (₹)</label><input id="svc-amt-travel" type="number" value="${report?report.amount_travel||0:0}" ${dis}></div>
       <div><label>Amount Claimed - Spares (₹)</label><input id="svc-amt-spares" type="number" value="${report?report.amount_spares||0:0}" ${dis}></div>
+      <div><label>Payment Mode (required if charges &gt; 0)</label><select id="svc-pay-mode" ${dis}>
+        <option value="">- Select -</option>
+        ${['Cash','UPI','Bank','Cheque','Not collected'].map(m => `<option value="${m}" ${g('payment_mode')===m?'selected':''}>${m}</option>`).join('')}
+      </select></div>
+      <div><label>Payment Reference (required for UPI / Bank / Cheque)</label><input id="svc-pay-ref" value="${v('payment_reference')}" ${dis}></div>
       <div><label>Hand Written Report (image/PDF)</label><input id="svc-file" type="file" accept="image/*,.pdf" ${dis}></div>
     </div>
     ${report && report.handwritten_report_path ? `<p><a href="${report.handwritten_report_path}" target="_blank">View uploaded hand-written report</a></p>` : ''}
@@ -574,7 +584,7 @@ window.openServiceReport = async (srId) => {
         <button class="btn outline" onclick="saveServiceReport(${srId}, false)">Save Draft</button>
         <button class="btn green" onclick="saveServiceReport(${srId}, true)">Submit</button>
       </div>
-    ` : `<p class="muted">This report is ${esc(report.status)} and can no longer be edited.</p>`}
+    ` : `<p class="muted">This report is ${esc(report.status === 'Reconciliation' ? 'awaiting HOD sign-off' : report.status)} and can no longer be edited.</p>`}
     ${report ? `<button class="btn outline" onclick="downloadSvcReportPdf(${srId})">Download PDF</button>` : ''}
     <div id="svc-err" class="msg err" style="display:none;margin-top:10px;"></div>`;
   window.__SVC_HAS_EXISTING_SIG = !!sigPath;
@@ -672,6 +682,10 @@ window.saveServiceReport = async (srId, submit) => {
     const missing = SVC_REQUIRED_FIELDS.filter(([id]) => !val(id) || !val(id).trim()).map(([, label]) => label);
     const hasSig = window.__SVC_SIG_DIRTY || window.__SVC_HAS_EXISTING_SIG;
     if (!hasSig) missing.push('Customer Signature');
+    if (['svc-amt-service', 'svc-amt-travel', 'svc-amt-spares'].reduce((n, id) => n + (Number(val(id)) || 0), 0) > 0) {
+      if (!val('svc-pay-mode')) missing.push('Payment Mode');
+      else if (['UPI', 'Bank', 'Cheque'].includes(val('svc-pay-mode')) && !val('svc-pay-ref').trim()) missing.push('Payment Reference');
+    }
     if (missing.length) {
       errEl.textContent = 'Please fill all required fields before submitting: ' + missing.join(', ');
       errEl.style.display = 'block';
@@ -696,6 +710,8 @@ window.saveServiceReport = async (srId, submit) => {
     fd.append('amount_travel', val('svc-amt-travel'));
     fd.append('amount_service', val('svc-amt-service'));
     fd.append('amount_spares', val('svc-amt-spares'));
+    fd.append('payment_mode', val('svc-pay-mode'));
+    fd.append('payment_reference', val('svc-pay-ref'));
     fd.append('customer_name', val('svc-cust-name'));
     fd.append('customer_address', val('svc-cust-address'));
     fd.append('contact_person', val('svc-contact-person'));
@@ -724,10 +740,9 @@ window.saveServiceReport = async (srId, submit) => {
     fd.append('engineer_signatory_mobile', val('svc-eng-mobile'));
     fd.append('submit', submit ? '1' : '0');
     const spareLines = SVC_SPARES.filter(l => l.item_id && Number(l.quantity) > 0);
-    if (spareLines.length) {
-      fd.append('spares', JSON.stringify(spareLines));
-      fd.append('service_center_id', val('svc-spares-center'));
-    }
+    // Always sent, so removing every line returns the stock.
+    fd.append('spares', JSON.stringify(spareLines));
+    fd.append('service_center_id', val('svc-spares-center'));
     const fileEl = document.getElementById('svc-file');
     if (fileEl.files.length) fd.append('handwritten_report', fileEl.files[0]);
     const sigCanvas = document.getElementById('svc-sig-canvas');
@@ -739,30 +754,59 @@ window.saveServiceReport = async (srId, submit) => {
 
 // ---- Reconciliation (amount review) ----
 PAGES['service-recon'] = async (el) => {
-  const queue = await api('/service/reconciliation/queue');
   const month = window.RECON_MONTH || thisMonth();
-  const monthly = await api('/service/reconciliation/monthly?month=' + month);
+  const [queue, collections, monthly] = await Promise.all([
+    api('/service/reconciliation/queue'), api('/service/reconciliation/collections'), api('/service/reconciliation/monthly?month=' + month),
+  ]);
+  const total = r => (r.amount_travel||0) + (r.amount_service||0) + (r.amount_spares||0);
+  const pay = r => esc(r.payment_mode || '-') + (r.payment_reference ? '<br><span class="muted">' + esc(r.payment_reference) + '</span>' : '');
+  const pdfBtn = r => `<button class="btn small outline" onclick="downloadSvcReportPdf(${r.service_request_id})">PDF</button>`;
+  const unverified = collections.filter(r => !r.collection_verified_at);
+  const verified = collections.filter(r => r.collection_verified_at);
   el.innerHTML = `
-    <div class="panel"><h3>Awaiting Amount Reconciliation (${queue.length})</h3>
-      ${tableHTML(['SR No', 'Employee', 'Customer', 'Travel', 'Service', 'Spares', 'Total', 'Action'], queue, r => `
-        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.employee_name)}</td><td>${esc(r.client_name)||'-'}</td>
+    <div class="panel"><h3>Pending HOD Sign-Off (${queue.length})</h3>
+      ${tableHTML(['SR No', 'Technician', 'Customer', 'Travel', 'Service', 'Spares', 'Total', 'Payment', 'Action'], queue, r => `
+        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.technician)}</td><td>${esc(r.customer)||'-'}</td>
         <td>₹${fmt(r.amount_travel)}</td><td>₹${fmt(r.amount_service)}</td><td>₹${fmt(r.amount_spares)}</td>
-        <td>₹${fmt((r.amount_travel||0)+(r.amount_service||0)+(r.amount_spares||0))}</td>
-        <td><button class="btn small green" onclick="approveReconciliation(${r.id})">Approve</button></td></tr>`)}
+        <td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
+        <td>${actionButtonsCell(pdfBtn(r) + (r.can_sign_off ? ` <button class="btn small green" onclick="approveReconciliation(${r.id})">Sign Off</button>
+          <button class="btn small outline" onclick="sendBackReport(${r.id})">Send Back</button>` : ''))}</td></tr>`)}
     </div>
+    <div class="panel"><h3>Collections to Verify (${unverified.length})</h3>
+      ${tableHTML(['SR No', 'Customer', 'Technician', 'Total', 'Payment', 'Signed Off By', 'Action'], unverified, r => `
+        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.customer)||'-'}</td><td>${esc(r.technician)}</td><td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
+        <td>${esc(r.signoff_by_name)||'-'}<br><span class="muted">${esc(r.signoff_at)}</span></td>
+        <td>${actionButtonsCell(pdfBtn(r) + (r.can_verify ? ` <button class="btn small green" onclick="verifyCollection(${r.id})">Mark Verified</button>` : '')
+          + (r.can_unlock ? ` <button class="btn small outline" onclick="unlockReport(${r.id})">Unlock</button>` : ''))}</td></tr>`)}
+    </div>
+    ${collapsiblePanel('service-recon-verified', `Verified Collections (${verified.length})`,
+      tableHTML(['SR No', 'Customer', 'Total', 'Payment', 'Verified By', 'Note'], verified, r => `
+        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.customer)||'-'}</td><td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
+        <td>${esc(r.verified_by_name)||'-'}<br><span class="muted">${esc(r.collection_verified_at)}</span></td><td>${esc(r.collection_verify_note)||'-'}</td></tr>`))}
     <div class="panel"><h3>Monthly Reconciliation</h3>
       <div class="form-grid"><div><label>Month</label><input type="month" value="${month}" onchange="window.RECON_MONTH=this.value;navigate('service-recon')"></div></div>
       <p>Total approved for ${esc(month)}: <b>₹${fmt(monthly.total)}</b> (${monthly.rows.length} reports)</p>
       ${tableHTML(['SR No', 'Employee', 'Total', 'Status'], monthly.rows, r => `
-        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.employee_name)}</td><td>₹${fmt((r.amount_travel||0)+(r.amount_service||0)+(r.amount_spares||0))}</td><td>${badge(r.status)}</td></tr>`)}
+        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.employee_name)}</td><td>₹${fmt(total(r))}</td><td>${badge(r.status)}</td></tr>`)}
       ${monthly.rows.length && !monthly.submitted ? `<button class="btn" onclick="submitToAccounts('${month}')">Submit to Accounts</button>` : ''}
       ${monthly.submitted ? '<p class="muted">Already submitted to Accounts.</p>' : ''}
     </div>`;
 };
-window.approveReconciliation = async (reportId) => {
-  try { await api(`/service/reconciliation/${reportId}/approve`, { method: 'POST' }); navigate('service-recon'); }
+// Every sign-off / verification action: ask for the note when there is one, post, reload. Cancel on the prompt does nothing.
+async function reconAction(reportId, action, field, question) {
+  const body = {};
+  if (question) {
+    const answer = prompt(question);
+    if (answer === null) return;
+    body[field] = answer;
+  }
+  try { await api(`/service/reconciliation/${reportId}/${action}`, { method: 'POST', body: JSON.stringify(body) }); navigate('service-recon'); }
   catch (e) { alert(e.message); }
-};
+}
+window.approveReconciliation = (id) => reconAction(id, 'approve');
+window.sendBackReport = (id) => reconAction(id, 'send-back', 'remarks', 'What should the technician correct?');
+window.verifyCollection = (id) => reconAction(id, 'verify-collection', 'note', 'Verification note (receipt no., bank entry) - optional:');
+window.unlockReport = (id) => reconAction(id, 'unlock', 'reason', 'Reason for unlocking this signed-off report:');
 window.submitToAccounts = async (month) => {
   try { await api(`/service/reconciliation/monthly/${month}/submit-to-accounts`, { method: 'POST' }); navigate('service-recon'); }
   catch (e) { alert(e.message); }
@@ -806,7 +850,7 @@ PAGES['service-reports-dashboard'] = async (el) => {
     },
     sr_delayed: async () => {
       const today = localDateStr(new Date());
-      const rows = (await api('/service')).filter(r => r.scheduled_date && r.scheduled_date < today && !['Resolved','Closed'].includes(r.status));
+      const rows = (await api('/service')).filter(r => r.scheduled_date && r.scheduled_date < today && !['Resolved','Closed','PendingSignOff'].includes(r.status));
       return `<h3>Delayed (${rows.length})</h3><p class="muted">Scheduled date has passed and the request is still open, oldest first.</p>
         ${tableHTML(srCols, rows.sort((a,b) => a.scheduled_date.localeCompare(b.scheduled_date)), srRow)}`;
     },

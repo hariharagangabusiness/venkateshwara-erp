@@ -231,7 +231,8 @@ window.toggleApprovalBucket = (bid) => {
   body.style.display = showing ? 'none' : '';
   chev.innerHTML = showing ? '&#9654;' : '&#9660;';
 };
-function badge(status) { return `<span class="badge ${esc(status)}">${esc(status)}</span>`; }
+const BADGE_LABELS = { PendingSignOff: 'Pending Sign-Off', SentBack: 'Sent Back' };
+function badge(status) { return `<span class="badge ${esc(status)}">${esc(BADGE_LABELS[status] || status)}</span>`; }
 // Sales Order money is shown only to users holding so.view_amounts (ME.can_view_so_amounts, from /auth/me); the server already nulls the values.
 function canSoAmt() { return !!(ME && ME.can_view_so_amounts); }
 function soAmt(n) { return canSoAmt() ? '₹' + fmt(n) : '—'; }
