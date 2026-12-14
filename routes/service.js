@@ -10,6 +10,7 @@ const { getCompanySettings, getServiceSettings, getServiceAckMailSettings, setSe
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { runInboundMailScan } = require('../lib/inboundMail');
 const { makeUpload } = require('../lib/upload');
+const signoff = require('../lib/serviceSignoff');
 const router = express.Router();
 router.use(authRequired);
 
@@ -32,6 +33,10 @@ const upload = makeUpload('service-reports', 15);
 function isServiceHOD(user) {
   return user.role_name === 'Admin' || (user.role_name === 'Service' && !!user.is_hod);
 }
+const canSignOff = (user) => isServiceHOD(user) || user.role_name === 'Management';
+const canVerifyCollection = (user) => user.role_name === 'Admin' || user.role_name === 'Accounts';
+// The report being worked on: a 15-day reopen supersedes the earlier one, so the technician starts a new report.
+const currentReport = (srId) => db.prepare('SELECT * FROM service_reports WHERE service_request_id = ? AND superseded = 0 ORDER BY id DESC LIMIT 1').get(srId);
 
 router.get('/', (req, res) => {
   const rows = db.prepare(`
@@ -223,6 +228,10 @@ router.patch('/:id', requirePermission('service_request.manage'), (req, res) => 
     const clientRow = db.prepare('SELECT id FROM clients WHERE id = ?').get(client_id);
     if (!clientRow) return res.status(400).json({ error: 'Selected customer not found.' });
   }
+  // Sign-off owns this state: only the report's Sign Off / Send Back actions move a request in or out of it.
+  if (status !== undefined && status !== existing.status && (status === 'PendingSignOff' || existing.status === 'PendingSignOff')) {
+    return res.status(400).json({ error: 'This request is waiting for Service Report sign-off - use Sign Off or Send Back on the Reconciliation page.' });
+  }
   const fields = { status, assigned_to, employee_id, scheduled_date, client_id, customer_name, contact_person, contact_phone, issue_description, spare_parts_needed };
   const updates = [], params = [];
   Object.entries(fields).forEach(([k, v]) => { if (v !== undefined) { updates.push(`${k} = ?`); params.push(v === '' ? null : v); } });
@@ -295,6 +304,7 @@ router.post('/:id/reopen', requirePermission('service_request.manage'), (req, re
       VALUES (?,?,?,?,?)
     `).run(sr.id, sr.closed_at, req.user.id, sr.employee_id || null, reason || null);
     db.prepare(`UPDATE service_requests SET status = 'Open', job_status = 'Assigned', closed_at = NULL WHERE id = ?`).run(sr.id);
+    db.prepare('UPDATE service_reports SET superseded = 1 WHERE service_request_id = ?').run(sr.id);
     // Folds into the same activity timeline as ordinary notes (below) so
     // "why was this reopened" shows up right alongside everything else
     // support/ops logs against the SR, not only in the separate reopenings report.
@@ -381,8 +391,8 @@ router.get('/mine', (req, res) => {
   if (!req.user.employee_id) return res.json([]);
   const rows = db.prepare(`
     SELECT sr.*, c.name as client_master_name,
-      (SELECT id FROM service_reports WHERE service_request_id = sr.id ORDER BY id DESC LIMIT 1) as report_id,
-      (SELECT status FROM service_reports WHERE service_request_id = sr.id ORDER BY id DESC LIMIT 1) as report_status
+      (SELECT id FROM service_reports WHERE service_request_id = sr.id AND superseded = 0 ORDER BY id DESC LIMIT 1) as report_id,
+      (SELECT status FROM service_reports WHERE service_request_id = sr.id AND superseded = 0 ORDER BY id DESC LIMIT 1) as report_status
     FROM service_requests sr
     LEFT JOIN clients c ON c.id = sr.client_id
     WHERE sr.employee_id = ?
@@ -397,7 +407,7 @@ router.get('/mine', (req, res) => {
 router.get('/:id/report', (req, res) => {
   const report = db.prepare(`
     SELECT sr.*, e.full_name as employee_name FROM service_reports sr LEFT JOIN employees e ON e.id = sr.employee_id
-    WHERE sr.service_request_id = ? ORDER BY sr.id DESC LIMIT 1
+    WHERE sr.service_request_id = ? AND sr.superseded = 0 ORDER BY sr.id DESC LIMIT 1
   `).get(req.params.id);
   if (!report) return res.json(null);
   const spares = db.prepare(`
@@ -425,19 +435,21 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     machine_type, machine_capacity, type_of_visit, reason_for_visit, faults_found, action_taken,
     completion_remarks, amount_updown_food, machine_working_satisfactorily, visit_rating,
     overall_feedback, customer_remarks, customer_signatory_mobile, engineer_remarks, engineer_signatory_mobile,
-    customer_signature_data, end_lat, end_lng,
+    customer_signature_data, end_lat, end_lng, payment_mode, payment_reference,
   } = req.body;
-  const existing = db.prepare(`SELECT * FROM service_reports WHERE service_request_id = ? ORDER BY id DESC LIMIT 1`).get(sr.id);
-  // "Re-edit" (part B): a report stays editable while it's Draft or Submitted
-  // (i.e. has pending items and is back in the assigner's queue) - once it
-  // reaches Reconciliation/Approved it's locked for amount-review integrity.
-  const isDraftEditable = !existing || existing.status === 'Draft' || existing.status === 'Submitted';
-  if (existing && !isDraftEditable) {
-    return res.status(400).json({ error: 'This report has moved into reconciliation and can no longer be edited.' });
+  const existing = currentReport(sr.id);
+  // Editable while Draft, Submitted (pending items) or SentBack; locked while awaiting sign-off and after it.
+  if (existing && !['Draft', 'Submitted', 'SentBack'].includes(existing.status)) {
+    return res.status(400).json({ error: 'This report has been submitted for sign-off and can no longer be edited.' });
   }
+  const sentBack = !!existing && existing.status === 'SentBack';
   const pendingFlag = pending_items === true || pending_items === 'true' || pending_items === '1' || pending_items === 1 ? 1 : 0;
   const isSubmit = submit === true || submit === 'true' || submit === '1';
-  const status = isSubmit ? (pendingFlag ? 'Submitted' : 'Reconciliation') : 'Draft';
+  const status = isSubmit ? (pendingFlag ? 'Submitted' : 'Reconciliation') : (sentBack ? 'SentBack' : 'Draft');
+  const total = signoff.chargesTotal({ amount_service, amount_travel, amount_spares });
+  const mode = total > 0 ? (payment_mode || null) : null;
+  const reference = total > 0 ? (String(payment_reference || '').trim() || null) : null;
+  if (mode && !signoff.PAYMENT_MODES.includes(mode)) return res.status(400).json({ error: 'Unknown payment mode.' });
   const handwrittenPath = req.file ? '/uploads/service-reports/' + req.file.filename : (existing ? existing.handwritten_report_path : null);
 
   // Mandatory fields (part D): every field is required on FINAL submission,
@@ -454,6 +466,8 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     const hasSignature = (existing && existing.customer_signature_path) ||
       (customer_signature_data && /^data:image\/png;base64,/.test(customer_signature_data));
     if (!hasSignature) missing.push('customer_signature');
+    if (total > 0 && !mode) missing.push('payment_mode');
+    if (signoff.REFERENCE_MODES.includes(mode) && !reference) missing.push('payment_reference');
     if (missing.length) {
       return res.status(400).json({ error: `The following field(s) are required to submit the report: ${missing.join(', ')}.` });
     }
@@ -483,27 +497,28 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     slNo = String((maxRow && maxRow.m ? maxRow.m : 0) + 1);
   }
 
-  // Spares lines (multipart form field, so JSON-encoded) - only meaningful
-  // on Submit, which deducts from that service center's stock. Draft saves
-  // never touch stock, and a report can only be submitted once (guarded
-  // above), so this deduction can never double-count.
-  let spareLines = [];
-  if (spares) {
-    try { spareLines = JSON.parse(spares); } catch (e) { spareLines = []; }
-    spareLines = (Array.isArray(spareLines) ? spareLines : []).filter(l => l && l.item_id && Number(l.quantity) > 0);
+  // Spares lines (multipart form field, so JSON-encoded). Draft saves never touch stock. Every Submit reconciles stock
+  // with what this report already took: the old lines go back to their center, the new ones come out. Field not sent = unchanged.
+  const oldSpares = existing ? db.prepare('SELECT item_id, quantity, unit_rate, service_center_id FROM service_report_spares WHERE service_report_id = ?').all(existing.id) : [];
+  let spareLines = null;
+  if (isSubmit && spares !== undefined) {
+    try { spareLines = JSON.parse(spares); } catch (e) { return res.status(400).json({ error: 'Invalid spares list.' }); }
+    spareLines = (Array.isArray(spareLines) ? spareLines : []).filter(l => l && l.item_id && Number(l.quantity) > 0)
+      .map(l => ({ item_id: Number(l.item_id), quantity: Number(l.quantity), unit_rate: Number(l.unit_rate) || 0, service_center_id: Number(service_center_id) || null }));
+    const key = list => list.map(l => [l.item_id, l.quantity, l.unit_rate || 0, l.service_center_id].join(':')).sort().join();
+    if (key(spareLines) === key(oldSpares)) spareLines = null;
   }
-  const isFirstSubmitCheck = !existing || existing.status === 'Draft';
-  if (isSubmit && isFirstSubmitCheck && spareLines.length) {
-    if (!service_center_id) return res.status(400).json({ error: 'Pick the service center the spares were drawn from.' });
-    const center = db.prepare('SELECT * FROM service_centers WHERE id = ?').get(service_center_id);
-    if (!center) return res.status(400).json({ error: 'That service center no longer exists.' });
+  if (spareLines && spareLines.length) {
+    const center = db.prepare('SELECT * FROM service_centers WHERE id = ?').get(service_center_id || 0);
+    if (!center) return res.status(400).json({ error: 'Pick the service center the spares were drawn from.' });
     const qtyByItem = {};
-    spareLines.forEach(l => { qtyByItem[l.item_id] = (qtyByItem[l.item_id] || 0) + Number(l.quantity); });
+    spareLines.forEach(l => { qtyByItem[l.item_id] = (qtyByItem[l.item_id] || 0) + l.quantity; });
     for (const itemId of Object.keys(qtyByItem)) {
       const item = db.prepare('SELECT * FROM items WHERE id = ?').get(itemId);
       if (!item) return res.status(400).json({ error: 'One of the spares no longer exists in the Item Master.' });
-      const stockRow = db.prepare('SELECT quantity FROM service_center_stock WHERE service_center_id = ? AND item_id = ?').get(service_center_id, itemId);
-      const available = stockRow ? stockRow.quantity : 0;
+      const stockRow = db.prepare('SELECT quantity FROM service_center_stock WHERE service_center_id = ? AND item_id = ?').get(center.id, itemId);
+      const returning = oldSpares.filter(l => l.service_center_id === center.id && l.item_id === Number(itemId)).reduce((n, l) => n + l.quantity, 0);
+      const available = (stockRow ? stockRow.quantity : 0) + returning;
       if (available < qtyByItem[itemId]) {
         return res.status(400).json({ error: `Insufficient stock at ${center.name} for "${item.name}" - only ${available} ${item.unit || ''} available.` });
       }
@@ -549,26 +564,20 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
         ...extraCols.map(c => extra[c]));
       reportId = info.lastInsertRowid;
     }
-    // Spares are only deducted from stock on the FIRST submit of a report -
-    // a later re-edit/resubmit (status was already 'Submitted') never
-    // re-deducts, so this can never double-count stock.
-    const isFirstSubmit = !existing || existing.status === 'Draft';
-    if (isSubmit && isFirstSubmit && spareLines.length) {
-      const insertSpare = db.prepare(`
-        INSERT INTO service_report_spares (service_report_id, item_id, quantity, unit_rate, service_center_id) VALUES (?,?,?,?,?)
-      `);
-      const deductStock = db.prepare(`
-        UPDATE service_center_stock SET quantity = quantity - ? WHERE service_center_id = ? AND item_id = ?
-      `);
-      const insertMove = db.prepare(`
-        INSERT INTO stock_movements (item_id, movement_type, quantity, reference, moved_by, service_center_id) VALUES (?, 'OUT', ?, ?, ?, ?)
-      `);
+    db.prepare('UPDATE service_reports SET payment_mode = ?, payment_reference = ? WHERE id = ?').run(mode, reference, reportId);
+    if (spareLines) {
+      const adjustStock = db.prepare('UPDATE service_center_stock SET quantity = quantity + ? WHERE service_center_id = ? AND item_id = ?');
+      const insertMove = db.prepare(`INSERT INTO stock_movements (item_id, movement_type, quantity, reference, moved_by, service_center_id) VALUES (?,?,?,?,?,?)`);
+      const move = (l, type) => {
+        adjustStock.run(type === 'IN' ? l.quantity : -l.quantity, l.service_center_id, l.item_id);
+        insertMove.run(l.item_id, type, l.quantity, 'SVC-report-' + reportId, req.user.id, l.service_center_id);
+      };
+      oldSpares.forEach(l => move(l, 'IN'));
+      db.prepare('DELETE FROM service_report_spares WHERE service_report_id = ?').run(reportId);
+      const insertSpare = db.prepare('INSERT INTO service_report_spares (service_report_id, item_id, quantity, unit_rate, service_center_id) VALUES (?,?,?,?,?)');
       spareLines.forEach(l => {
-        const qty = Number(l.quantity);
-        const rate = Number(l.unit_rate) || 0;
-        insertSpare.run(reportId, l.item_id, qty, rate, service_center_id);
-        deductStock.run(qty, service_center_id, l.item_id);
-        insertMove.run(l.item_id, qty, 'SVC-report-' + reportId, req.user.id, service_center_id);
+        insertSpare.run(reportId, l.item_id, l.quantity, l.unit_rate, l.service_center_id);
+        move(l, 'OUT');
       });
     }
     if (isSubmit) {
@@ -584,21 +593,28 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
             end_lat = ?, end_lng = ?, end_captured_at = (datetime('now','localtime'))
           WHERE id = ?
         `).run(pending_items_comments || null, endLat, endLng, sr.id);
+      } else if (sentBack) {
+        // A paperwork correction: the visit already ended, so keep its end time and location.
+        db.prepare(`UPDATE service_requests SET status = 'PendingSignOff', job_status = 'Completed' WHERE id = ?`).run(sr.id);
       } else {
         db.prepare(`
-          UPDATE service_requests SET status = 'Resolved', job_status = 'Completed',
+          UPDATE service_requests SET status = 'PendingSignOff', job_status = 'Completed',
             end_lat = ?, end_lng = ?, end_captured_at = (datetime('now','localtime'))
           WHERE id = ?
         `).run(endLat, endLng, sr.id);
       }
-      db.prepare(`
-        INSERT INTO service_request_status_log (sr_id, from_status, to_status, changed_by, lat, lng)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(sr.id, sr.job_status || 'InProgress', pendingFlag ? 'Assigned' : 'Completed', req.user.id, endLat, endLng);
+      if (pendingFlag || !sentBack) {
+        db.prepare(`
+          INSERT INTO service_request_status_log (sr_id, from_status, to_status, changed_by, lat, lng)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(sr.id, sr.job_status || 'InProgress', pendingFlag ? 'Assigned' : 'Completed', req.user.id, endLat, endLng);
+      }
     }
     return reportId;
   });
-  res.json({ id: tx() });
+  const reportId = tx();
+  if (isSubmit && !pendingFlag) signoff.notifySignoffPending(reportId);
+  res.json({ id: reportId });
 });
 
 // Generate PDF (part D) - reuses the same puppeteer/Chrome-based pattern as
@@ -628,37 +644,77 @@ router.get('/:id/report/pdf', async (req, res) => {
   }
 });
 
-// ===================== Reconciliation (amount review) =====================
-// Reports with status='Reconciliation' - reviewed/approved by Service
-// HOD/Supervisor or Accounts, then consolidated under Monthly Reconciliation.
+// ===================== Sign-off (report status 'Reconciliation' = Pending HOD Sign-Off) =====================
 router.get('/reconciliation/queue', requirePermission('service_request.manage', 'expense_voucher.approve'), (req, res) => {
-  const rows = db.prepare(`
-    SELECT sr.*, e.full_name as employee_name, req.sr_no, req.issue_description, req.client_id,
-      c.name as client_name
-    FROM service_reports sr
-    LEFT JOIN employees e ON e.id = sr.employee_id
-    LEFT JOIN service_requests req ON req.id = sr.service_request_id
-    LEFT JOIN clients c ON c.id = req.client_id
-    WHERE sr.status = 'Reconciliation'
-    ORDER BY sr.id DESC
-  `).all();
-  res.json(rows);
+  const rows = db.prepare(signoff.REPORT_SQL + " WHERE r.status = 'Reconciliation' ORDER BY r.id DESC").all();
+  res.json(rows.map(r => ({ ...r, can_sign_off: canSignOff(req.user) })));
 });
-router.post('/reconciliation/:reportId/approve', requirePermission('service_request.manage', 'expense_voucher.approve'), (req, res) => {
+function pendingReport(req, res) {
+  if (!canSignOff(req.user)) { res.status(403).json({ error: 'Only the Service HOD, Management or Admin can sign off a Service Report.' }); return null; }
+  const report = db.prepare('SELECT * FROM service_reports WHERE id = ?').get(req.params.reportId);
+  if (!report) { res.status(404).json({ error: 'Not found' }); return null; }
+  if (report.status !== 'Reconciliation') { res.status(400).json({ error: 'This report is not waiting for sign-off.' }); return null; }
+  return report;
+}
+router.post('/reconciliation/:reportId/approve', (req, res) => {
+  const report = pendingReport(req, res);
+  if (!report) return;
+  db.transaction(() => {
+    db.prepare(`UPDATE service_reports SET status = 'Approved', signoff_by = ?, signoff_at = (datetime('now','localtime')),
+      signoff_remarks = NULL, updated_at = (datetime('now','localtime')) WHERE id = ?`).run(req.user.id, report.id);
+    if (report.payment_mode !== 'Not collected') signoff.postCollection(report, req.user.id);
+    // Signing off closes the request (and starts the 15-day reopen window), unless it was reopened since this report.
+    if (!report.superseded) {
+      db.prepare(`UPDATE service_requests SET status = 'Closed', closed_at = COALESCE(closed_at, ?) WHERE id = ?`).run(localDateTimeStr(), report.service_request_id);
+    }
+  })();
+  signoff.syncCollectionTodos();
+  res.json({ ok: true });
+});
+router.post('/reconciliation/:reportId/send-back', (req, res) => {
+  const report = pendingReport(req, res);
+  if (!report) return;
+  const remarks = String(req.body.remarks || '').trim();
+  if (!remarks) return res.status(400).json({ error: 'Say what needs to be corrected.' });
+  db.prepare(`UPDATE service_reports SET status = 'SentBack', signoff_remarks = ?, updated_at = (datetime('now','localtime')) WHERE id = ?`).run(remarks, report.id);
+  signoff.notifySentBack(report.id, remarks);
+  res.json({ ok: true });
+});
+// Admin only: undo a sign-off made in error. Not possible once Accounts has verified or the month was submitted.
+router.post('/reconciliation/:reportId/unlock', (req, res) => {
+  if (req.user.role_name !== 'Admin') return res.status(403).json({ error: 'Admin only.' });
   const report = db.prepare('SELECT * FROM service_reports WHERE id = ?').get(req.params.reportId);
   if (!report) return res.status(404).json({ error: 'Not found' });
-  if (report.status !== 'Reconciliation') return res.status(400).json({ error: 'Must be in Reconciliation status.' });
-  db.prepare(`UPDATE service_reports SET status = 'Approved', updated_at = (datetime('now','localtime')) WHERE id = ?`).run(report.id);
-  // Round 3 finance hook: record the amount collected against this service visit.
-  try {
-    const total = (report.amount_travel || 0) + (report.amount_service || 0) + (report.amount_spares || 0);
-    const dept = db.prepare('SELECT department_id FROM employees WHERE id = ?').get(report.employee_id);
-    db.prepare(`
-      INSERT INTO finance_ledger (type, reference_table, reference_id, department_id, amount, direction, description, created_by)
-      VALUES ('ServiceCollection', 'service_reports', ?, ?, ?, 'Inflow', 'Service report amount approved', ?)
-    `).run(report.id, dept ? dept.department_id : null, total, req.user.id);
-  } catch (e) { /* best-effort ledger hook */ }
-  db.prepare(`UPDATE service_requests SET status = 'Resolved' WHERE id = ?`).run(report.service_request_id);
+  if (report.status !== 'Approved' || !report.signoff_at || report.collection_verified_at || report.superseded) {
+    return res.status(400).json({ error: 'Only a signed-off, unverified report that has not been submitted or reopened can be unlocked.' });
+  }
+  const reason = String(req.body.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'A reason is required to unlock.' });
+  db.transaction(() => {
+    db.prepare(`UPDATE service_reports SET status = 'SentBack', signoff_remarks = ?, signoff_by = NULL, signoff_at = NULL,
+      unlocked_by = ?, unlocked_at = (datetime('now','localtime')), updated_at = (datetime('now','localtime')) WHERE id = ?`).run(reason, req.user.id, report.id);
+    db.prepare(`DELETE FROM finance_ledger WHERE type = 'ServiceCollection' AND reference_table = 'service_reports' AND reference_id = ?`).run(report.id);
+    db.prepare(`UPDATE service_requests SET status = 'PendingSignOff', closed_at = NULL WHERE id = ?`).run(report.service_request_id);
+    signoff.voidCollectionTodo(report.id);
+  })();
+  signoff.notifySentBack(report.id, reason);
+  res.json({ ok: true });
+});
+
+// ===================== Collection verification (Accounts) =====================
+router.get('/reconciliation/collections', requirePermission('service_request.manage', 'expense_voucher.approve'), (req, res) => {
+  const rows = db.prepare(signoff.REPORT_SQL + ` WHERE r.signoff_at IS NOT NULL
+    AND COALESCE(r.amount_service,0) + COALESCE(r.amount_travel,0) + COALESCE(r.amount_spares,0) > 0
+    ORDER BY r.id DESC`).all();
+  res.json(rows.map(r => ({ ...r, can_verify: canVerifyCollection(req.user), can_unlock: req.user.role_name === 'Admin' && r.status === 'Approved' && !r.superseded })));
+});
+router.post('/reconciliation/:reportId/verify-collection', requirePermission('expense_voucher.approve'), (req, res) => {
+  if (!canVerifyCollection(req.user)) return res.status(403).json({ error: 'Only Accounts or Admin can verify a collection.' });
+  const report = db.prepare('SELECT * FROM service_reports WHERE id = ?').get(req.params.reportId);
+  if (!report) return res.status(404).json({ error: 'Not found' });
+  if (!report.signoff_at || !signoff.chargesTotal(report)) return res.status(400).json({ error: 'There is no signed-off collection to verify on this report.' });
+  if (report.collection_verified_at) return res.status(400).json({ error: 'Already verified.' });
+  signoff.verifyCollection(report, req.user.id, String(req.body.note || '').trim());
   res.json({ ok: true });
 });
 
@@ -700,7 +756,7 @@ router.get('/dashboard/summary', requirePermission('service_request.manage', 're
     if (r.status === 'Pending Items') counts.pendingItems++;
     if (r.status === 'Resolved') counts.resolved++;
     if (r.status === 'Closed') counts.closed++;
-    if (r.scheduled_date && r.scheduled_date < today && !['Resolved','Closed'].includes(r.status)) counts.delayed++;
+    if (r.scheduled_date && r.scheduled_date < today && !['Resolved','Closed','PendingSignOff'].includes(r.status)) counts.delayed++;
   });
   const trendRows = db.prepare(`SELECT created_at FROM service_requests`).all();
   const byWeek = {}, byMonth = {}, byYear = {};
@@ -744,7 +800,7 @@ function dailySchedule(date) {
   srs.forEach(s => {
     const reported = !!s.visit_from && s.visit_from <= date && date <= s.visit_to;
     const scheduled = s.scheduled_date === date && !(s.visit_from && s.scheduled_date <= s.visit_to);
-    const ongoing = s.job_status === 'InProgress' && !['Resolved', 'Closed'].includes(s.status)
+    const ongoing = s.job_status === 'InProgress' && !['Resolved', 'Closed', 'PendingSignOff'].includes(s.status)
       && !!s.scheduled_date && s.scheduled_date <= date && date <= today;
     if (!reported && !scheduled && !ongoing) return;
     const id = reported && s.rep_employee_id ? s.rep_employee_id : s.employee_id;
@@ -818,7 +874,7 @@ function currentPeriodKey(kind) {
   const fy = mo >= 4 ? y : y - 1, fm = mo >= 4 ? mo - 4 : mo + 8;
   return `${fy}-Q${Math.floor(fm / 3) + 1}`;
 }
-// Attended + collected: the latest Approved / SubmittedToAccounts report per request, dated by approval (updated_at,
+// Attended + collected: every Approved / SubmittedToAccounts report (a reopen adds a second one), dated by approval (updated_at,
 // the same basis as the monthly reconciliation). Timed: requests whose first Start and last Completed log rows both
 // exist (finish after start), counted by finish date and credited to the employee on the request's latest report.
 function technicianMetricsFor(range) {
@@ -826,10 +882,9 @@ function technicianMetricsFor(range) {
   const get = (id, name) => { if (!techs.has(id)) techs.set(id, { employee_id: id, name: name || '-', schedules: 0, collected: 0, timed_visits: 0, total_minutes: 0 }); return techs.get(id); };
   db.prepare(`
     SELECT r.employee_id, e.full_name AS name, COUNT(*) AS n,
-           COALESCE(SUM(COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0)), 0) AS collected
+           COALESCE(SUM(CASE WHEN ${signoff.RECEIVED_SQL('r')} THEN COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0) ELSE 0 END), 0) AS collected
     FROM service_reports r LEFT JOIN employees e ON e.id = r.employee_id
     WHERE r.status IN ('Approved','SubmittedToAccounts') AND date(r.updated_at) >= ? AND date(r.updated_at) < ?
-      AND r.id = (SELECT MAX(x.id) FROM service_reports x WHERE x.service_request_id = r.service_request_id AND x.status IN ('Approved','SubmittedToAccounts'))
     GROUP BY r.employee_id
   `).all(range.from, range.to).forEach(r => { const t = get(r.employee_id, r.name); t.schedules = r.n; t.collected = r.collected; });
   db.prepare(`

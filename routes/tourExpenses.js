@@ -3,6 +3,7 @@ const { db } = require('../db');
 const { authRequired, requirePermission } = require('../middleware/auth');
 const { makeUpload } = require('../lib/upload');
 const { localDateStr, localMonthStr } = require('../lib/dateUtil');
+const { RECEIVED_SQL } = require('../lib/serviceSignoff');
 const router = express.Router();
 router.use(authRequired);
 
@@ -303,7 +304,7 @@ router.get('/review-bundle', requireReviewer, (req, res) => {
   `).all(employeeId, month + '%');
   const collectedRow = db.prepare(`
     SELECT COALESCE(SUM(amount_travel + amount_service + amount_spares), 0) as n
-    FROM service_reports WHERE employee_id = ? AND activity_date LIKE ? AND status IN ('Approved','SubmittedToAccounts')
+    FROM service_reports WHERE employee_id = ? AND activity_date LIKE ? AND status IN ('Approved','SubmittedToAccounts') AND ${RECEIVED_SQL('service_reports')}
   `).get(employeeId, month + '%');
   const advanceRow = db.prepare(`SELECT COALESCE(SUM(amount), 0) as n FROM tour_advances WHERE employee_id = ?`).get(employeeId);
   const approvedDaySum = daysWithLegs.reduce((s, d) => s + (d.approved_amount != null ? d.approved_amount : 0), 0);

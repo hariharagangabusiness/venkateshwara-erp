@@ -1854,6 +1854,18 @@ const MIGRATIONS = [
   `ALTER TABLE service_reports ADD COLUMN updown_food_reason TEXT`,
   `ALTER TABLE service_reports ADD COLUMN updown_food_reviewed_by INTEGER`,
   `ALTER TABLE service_reports ADD COLUMN updown_food_reviewed_at TEXT`,
+  // 2026-12-14: Service Report sign-off and Accounts collection check (lib/serviceSignoff.js). superseded = replaced by a 15-day reopen.
+  `ALTER TABLE service_reports ADD COLUMN payment_mode TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN payment_reference TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN signoff_by INTEGER`,
+  `ALTER TABLE service_reports ADD COLUMN signoff_at TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN signoff_remarks TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN unlocked_by INTEGER`,
+  `ALTER TABLE service_reports ADD COLUMN unlocked_at TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN collection_verified_by INTEGER`,
+  `ALTER TABLE service_reports ADD COLUMN collection_verified_at TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN collection_verify_note TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0`,
 
   // Sales Return (2026-11-16) - a customer sending goods back, standalone
   // or tied to a Sale Rejection MRN for context (both supported, per the
@@ -2610,6 +2622,17 @@ try {
     } catch (e) { raw.exec('ROLLBACK'); throw e; }
   }
 } catch (e) { console.error('[db] Sales order content backfill failed:', e.message); }
+
+// One-time: reports replaced by an earlier reopen are superseded, and requests whose report still awaits review move to PendingSignOff.
+try {
+  if (!raw.prepare(`SELECT 1 FROM settings WHERE key = 'service_signoff_upgraded'`).get()) {
+    raw.exec(`UPDATE service_reports SET superseded = 1 WHERE EXISTS (SELECT 1 FROM service_request_reopenings o
+      WHERE o.sr_id = service_reports.service_request_id AND o.reopened_at >= service_reports.updated_at)`);
+    raw.exec(`UPDATE service_requests SET status = 'PendingSignOff' WHERE status = 'Resolved' AND EXISTS (SELECT 1 FROM service_reports r
+      WHERE r.service_request_id = service_requests.id AND r.status = 'Reconciliation' AND r.superseded = 0)`);
+    raw.prepare(`INSERT INTO settings (key, value) VALUES ('service_signoff_upgraded', 'true')`).run();
+  }
+} catch (e) { console.error('[db] Service sign-off upgrade failed:', e.message); }
 
 // ABG / PBG reminders only look at proformas and dispatch approvals from the first boot with this feature onwards.
 try {
