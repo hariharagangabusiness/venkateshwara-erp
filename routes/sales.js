@@ -1332,7 +1332,7 @@ router.get('/orders/:id/dispatchable-lines', requirePermission('sales_order.mana
 // itself is still soLineDispatchableQty().
 router.get('/orders/:id/active-dispatches', requirePermission('sales_order.manage'), (req, res) => {
   const rows = db.prepare(`
-    SELECT id, dispatch_no, dispatch_date, status FROM fg_dispatches
+    SELECT id, dispatch_no, dispatch_date, status, dispatch_notes FROM fg_dispatches
     WHERE sales_order_id = ? AND status IN ('Dispatched', 'PendingApproval', 'InfoRequested') ORDER BY id
   `).all(req.params.id);
   const itemStmt = db.prepare(`
@@ -1354,12 +1354,17 @@ function unpaidPreDispatchProforma(salesOrderId) {
     ORDER BY id DESC LIMIT 1
   `).get(salesOrderId);
 }
+const DISPATCH_NOTES_MAX = 1000;
+const dispatchNotes = (v) => String(v || '').replace(/\r\n/g, '\n').trim() || null;
+const DISPATCH_NOTES_TOO_LONG = `Comments / Notes can be at most ${DISPATCH_NOTES_MAX} characters.`;
 router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) => {
   const { sales_order_id, vehicle_no, transporter_name, eway_bill_no } = req.body;
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
   const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(sales_order_id);
   if (!so) return res.status(400).json({ error: 'That sales order no longer exists - refresh the page and pick again.' });
   if (!lines.length) return res.status(400).json({ error: 'Add at least one line item to dispatch.' });
+  const notes = dispatchNotes(req.body.dispatch_notes);
+  if (notes && notes.length > DISPATCH_NOTES_MAX) return res.status(400).json({ error: DISPATCH_NOTES_TOO_LONG });
   const soItems = new Map(db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ?').all(so.id).map(i => [i.id, i]));
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
@@ -1398,10 +1403,10 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   const tx = db.transaction(() => {
     const info = db.prepare(`
       INSERT INTO fg_dispatches (dispatch_no, sales_order_id, project_id, client_id, vehicle_no, transporter_name, eway_bill_no,
-        status, payment_override_by, payment_override_note, created_by)
-      VALUES (?,?,?,?,?,?,?, 'PendingApproval', ?,?,?)
+        status, payment_override_by, payment_override_note, created_by, dispatch_notes)
+      VALUES (?,?,?,?,?,?,?, 'PendingApproval', ?,?,?,?)
     `).run(dispatchNo, so.id, project ? project.id : null, so.client_id, vehicle_no || null, transporter_name || null, eway_bill_no || null,
-      paymentOverrideNote ? req.user.id : null, paymentOverrideNote, req.user.id);
+      paymentOverrideNote ? req.user.id : null, paymentOverrideNote, req.user.id, notes);
     const dispatchId = info.lastInsertRowid;
     const insertItem = db.prepare(`INSERT INTO fg_dispatch_items (dispatch_id, sales_order_item_id, quantity, sort_order) VALUES (?,?,?,?)`);
     lines.forEach((l, i) => insertItem.run(dispatchId, l.sales_order_item_id, Number(l.quantity), i));
@@ -1552,8 +1557,11 @@ router.post('/dispatches/:id/finalize-logistics', requirePermission('sales_order
     return res.status(400).json({ error: `This dispatch is ${dispatch.status} and cannot be updated.` });
   }
   const t = (k) => String((req.body && req.body[k]) || '').trim() || null;
-  db.prepare(`UPDATE fg_dispatches SET invoice_number = ?, eway_bill_no = ?, vehicle_no = ?, transporter_name = ?, insurance_number = ? WHERE id = ?`)
-    .run(t('invoice_number'), t('eway_bill_no'), t('vehicle_no'), t('transporter_name'), t('insurance_number'), dispatch.id);
+  // Notes are touched only when sent, so a save that omits them keeps the existing remark.
+  const notes = req.body && req.body.dispatch_notes !== undefined ? dispatchNotes(req.body.dispatch_notes) : dispatch.dispatch_notes;
+  if (req.body && req.body.dispatch_notes !== undefined && notes && notes.length > DISPATCH_NOTES_MAX) return res.status(400).json({ error: DISPATCH_NOTES_TOO_LONG });
+  db.prepare(`UPDATE fg_dispatches SET invoice_number = ?, eway_bill_no = ?, vehicle_no = ?, transporter_name = ?, insurance_number = ?, dispatch_notes = ? WHERE id = ?`)
+    .run(t('invoice_number'), t('eway_bill_no'), t('vehicle_no'), t('transporter_name'), t('insurance_number'), notes, dispatch.id);
   res.json({ ok: true });
 });
 // Shared by the covering letter and envelope downloads.

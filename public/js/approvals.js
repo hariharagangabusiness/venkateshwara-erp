@@ -504,6 +504,7 @@ async function renderApprovalDrilldown(key) {
           <b>Transporter:</b> ${esc(dispatch.transporter_name)||'-'} &nbsp; <b>E-Way Bill:</b> ${esc(dispatch.eway_bill_no)||'-'}
         </p>
         ${dispatch.payment_override_note ? `<p class="msg err" style="display:block;">${esc(dispatch.payment_override_note)}</p>` : ''}
+        ${dispatchNotesHTML(dispatch.dispatch_notes)}
         <h5 style="margin:8px 0 4px;">Line Items (${items.length})</h5>
         ${tableHTML(['Description', 'Qty', 'Unit', 'HSN', 'Rate (₹)'], items, it => `
           <tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td><td>${soAmt(it.rate)}</td></tr>`)}

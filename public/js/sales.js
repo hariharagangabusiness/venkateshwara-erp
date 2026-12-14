@@ -824,6 +824,13 @@ window.removeSOItem = async (orderId, itemId) => {
 };
 
 // ---- FG Packing & Dispatch ----
+// Internal remarks, shown with their line breaks (also used by the My Approvals drilldown).
+function dispatchNotesHTML(notes) {
+  return notes ? `<div class="disp-notes" style="flex-basis:100%;white-space:pre-wrap;overflow-wrap:anywhere;margin:2px 0;"><b>Comments / Notes:</b> ${esc(notes)}</div>` : '';
+}
+function dispatchNotesFieldHTML(id, value) {
+  return `<div style="margin:10px 0;"><label for="${id}">Comments / Notes (internal)</label><textarea id="${id}" rows="3" maxlength="1000" style="width:100%;box-sizing:border-box;" placeholder="Remarks for approvers. Not shown to the customer.">${esc(value)}</textarea></div>`;
+}
 let DISPATCH_LINES = [];
 // Amber "this order already has dispatches" banner under the New Dispatch form (2026-11-27). Display only: the over-shipment guard
 // is still soLineDispatchableQty() on the server, which is what the Dispatchable figures below the banner come from.
@@ -842,6 +849,7 @@ async function renderPriorDispatches(soId) {
       <span class="disp-prior-no">${esc(d.dispatch_no)}</span><span>${fmtDMY(d.dispatch_date)}</span>
       <span class="badge ${esc(d.status)}">${esc(PRIOR_DISPATCH_LABEL[d.status] || d.status)}</span>
       <span class="disp-prior-lines">${d.lines.map(l => `${esc(l.description)} &times; ${fmt(l.quantity)}${l.unit ? ' ' + esc(l.unit) : ''}`).join('; ')} <b>(total ${fmt(d.total_qty)})</b></span>
+      ${dispatchNotesHTML(d.dispatch_notes)}
     </div>`).join('')}
     <div class="disp-prior-note">The Dispatchable quantities below are already net of these dispatches, so this order cannot be over-shipped.</div>
   </div>`;
@@ -894,6 +902,7 @@ PAGES['fg-dispatches'] = async (el) => {
       </div>
       <div id="disp-prior"></div>
       <div id="disp-lines"><p class="muted">Pick a sales order with dispatchable lines.</p></div>
+      ${dispatchNotesFieldHTML('disp-notes', '')}
       <div class="hig-savebar"><button type="button" class="btn" onclick="submitDispatch()">Dispatch</button></div>
     </div>
     ${collapsiblePanel('dispatches-list', `Dispatches (${dispatches.length})`, `
@@ -925,7 +934,7 @@ window.submitDispatch = async () => {
   try {
     await api('/sales/dispatches', { method: 'POST', body: JSON.stringify({
       sales_order_id: val('disp-so'), vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'),
-      eway_bill_no: val('disp-eway'), lines,
+      eway_bill_no: val('disp-eway'), dispatch_notes: val('disp-notes'), lines,
     })});
     alert('Dispatch submitted for approval - Accounts, then Management.');
     navigate('fg-dispatches');
@@ -944,6 +953,7 @@ window.toggleDispatchDetail = async (id) => {
       ${dispatch.payment_override_note ? `<p class="msg err">${esc(dispatch.payment_override_note)}</p>` : ''}
       ${!['Cancelled', 'Rejected'].includes(dispatch.status) ? `<p><button class="btn small" type="button" onclick="openSendDispatchEmail(${id})">Send Email</button></p>` : ''}
       <p><b>Vehicle:</b> ${esc(dispatch.vehicle_no)||'-'} &nbsp; <b>Transporter:</b> ${esc(dispatch.transporter_name)||'-'} &nbsp; <b>E-Way Bill:</b> ${esc(dispatch.eway_bill_no)||'-'} &nbsp; <b>Invoice:</b> ${esc(dispatch.invoice_number)||'-'} &nbsp; <b>Insurance:</b> ${esc(dispatch.insurance_number)||'-'}</p>
+      ${dispatchNotesHTML(dispatch.dispatch_notes)}
       ${tableHTML(['Description', 'Qty', 'Unit', 'HSN'], items, it => `<tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td></tr>`)}
     </div>`;
 };
@@ -1042,6 +1052,7 @@ window.openUpdateDispatchInfo = async (id, dispatchNo) => {
     openAppModal('Update Dispatch Info - ' + dispatchNo, `
       <p class="muted">Documents upload as soon as you pick them (a new file replaces the previous one for that slot). Use Save for the text fields.</p>
       ${DISPATCH_DOC_SLOTS.map(row).join('')}
+      ${dispatchNotesFieldHTML('udi-notes', d.dispatch_notes)}
       <div class="hig-savebar"><button type="button" class="btn" id="udi-save" onclick="saveDispatchInfo(${id})">Save</button></div>`);
   } catch (e) { alert(e.message); }
 };
@@ -1065,7 +1076,7 @@ window.saveDispatchInfo = async (id) => {
   try {
     await api(`/sales/dispatches/${id}/finalize-logistics`, { method: 'POST', body: JSON.stringify({
       invoice_number: val('udi-invoice'), eway_bill_no: val('udi-eway'), vehicle_no: val('udi-vehicle'),
-      transporter_name: val('udi-transporter'), insurance_number: val('udi-insurance'),
+      transporter_name: val('udi-transporter'), insurance_number: val('udi-insurance'), dispatch_notes: val('udi-notes'),
     })});
     confirmSavedThenClose('udi-save', 'fg-dispatches');
   } catch (e) { alert(e.message); }

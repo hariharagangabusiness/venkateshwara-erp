@@ -170,12 +170,13 @@ function describeEntity(entityType, entityId, viewer) {
       const r = db.prepare(`
         SELECT fd.dispatch_no as ref, so.order_no, c.name as client_name, u.full_name as raised_by_name, u.department_id as department_id, d.name as department_name,
           (SELECT COUNT(*) FROM fg_dispatch_items WHERE dispatch_id = fd.id) as item_count,
-          fd.payment_override_note
+          fd.payment_override_note, fd.dispatch_notes
         FROM fg_dispatches fd JOIN sales_orders so ON so.id = fd.sales_order_id LEFT JOIN clients c ON c.id = fd.client_id
         LEFT JOIN users u ON u.id = fd.created_by LEFT JOIN departments d ON d.id = u.department_id WHERE fd.id = ?`).get(entityId);
       if (!r) return {};
+      const note = String(r.dispatch_notes || '').replace(/\s+/g, ' ').trim();
       return {
-        ref: r.ref, summary: `${r.item_count} line(s) - ${r.order_no} for ${r.client_name || 'customer'}${r.payment_override_note ? ' (payment override)' : ''}`,
+        ref: r.ref, summary: `${r.item_count} line(s) - ${r.order_no} for ${r.client_name || 'customer'}${r.payment_override_note ? ' (payment override)' : ''}${note ? ` - Note: ${note.length > 80 ? note.slice(0, 80) + '...' : note}` : ''}`,
         department_id: r.department_id, department_name: r.department_name, raised_by_name: r.raised_by_name,
       };
     }
