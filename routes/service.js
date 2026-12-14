@@ -4,6 +4,7 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { localDateStr, localMonthStr, localDateTimeStr } = require('../lib/dateUtil');
+const { siteVisitOn, srOngoingOn } = require('../lib/visitDays');
 const { authRequired, requirePermission } = require('../middleware/auth');
 const { generateServiceReportPdf } = require('../lib/serviceReportPdf');
 const { getCompanySettings, getServiceSettings, getServiceAckMailSettings, setServiceAckMailSettings, getInboundMailSettings } = require('../lib/settings');
@@ -776,7 +777,7 @@ router.get('/dashboard/summary', requirePermission('service_request.manage', 're
 // ===================== Daily attendance & technician assignments (Service Reports Dashboard) =====================
 // An SR is on date D when its report's visit_from..visit_to covers D, or it is scheduled for D (unless that schedule
 // is already covered by the report's visit dates), or it is still in progress (scheduled date up to today).
-// A site visit runs arrival..close; open ones: Working = arrival up to today, Hold = never, otherwise arrival date only.
+// The site visit and in-progress rules live in lib/visitDays.js (shared with the tour-expense compliance summary).
 // shortcut: a reschedule overwrites scheduled_date/employee_id, so a past day with no report shows the latest plan; log schedule history if that matters.
 function dailySchedule(date) {
   const today = localDateStr();
@@ -800,8 +801,7 @@ function dailySchedule(date) {
   srs.forEach(s => {
     const reported = !!s.visit_from && s.visit_from <= date && date <= s.visit_to;
     const scheduled = s.scheduled_date === date && !(s.visit_from && s.scheduled_date <= s.visit_to);
-    const ongoing = s.job_status === 'InProgress' && !['Resolved', 'Closed', 'PendingSignOff'].includes(s.status)
-      && !!s.scheduled_date && s.scheduled_date <= date && date <= today;
+    const ongoing = srOngoingOn(s, date, today);
     if (!reported && !scheduled && !ongoing) return;
     const id = reported && s.rep_employee_id ? s.rep_employee_id : s.employee_id;
     const name = reported && s.rep_employee_id ? s.rep_employee_name : s.employee_name;
@@ -817,9 +817,7 @@ function dailySchedule(date) {
     WHERE v.arrival_date <> '' AND v.arrival_date <= ?
     ORDER BY v.site_name, v.id
   `).all(date).forEach(v => {
-    const on = v.close_date ? date <= v.close_date
-      : v.status !== 'Hold' && (v.arrival_date === date || (v.status === 'Working' && date <= today));
-    if (!on) return;
+    if (!siteVisitOn(v, date, today)) return;
     visits.push({ type: 'site', id: v.id, client_id: v.client_id, customer: v.client_name || v.site_name, location: v.site_name,
       issue_description: v.purpose, status: v.status, arrival_date: v.arrival_date, close_date: v.close_date,
       expenses_note: v.expenses_note, report_status: null, amount: null, technicians: engineers.all(v.id) });
