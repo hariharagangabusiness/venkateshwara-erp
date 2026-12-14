@@ -1588,6 +1588,8 @@ const MIGRATIONS = [
   // the externally-issued invoice number and the insurance reference are new.
   `ALTER TABLE fg_dispatches ADD COLUMN invoice_number TEXT`,
   `ALTER TABLE fg_dispatches ADD COLUMN insurance_number TEXT`,
+  // Dispatcher's internal remarks for approvers - never printed or sent to the customer.
+  `ALTER TABLE fg_dispatches ADD COLUMN dispatch_notes TEXT`,
   `CREATE TABLE IF NOT EXISTS offer_annexures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     offer_id INTEGER NOT NULL REFERENCES offers(id),
