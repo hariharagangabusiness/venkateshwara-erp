@@ -771,14 +771,59 @@ window.saveTemAllowance = async () => {
 };
 
 // ---- Technician Expense Review (Accounts/HOD) ----
+const TER_STATUS_BADGE = { 'Not Started': 'Cancelled', Draft: 'Draft', Submitted: 'PendingReview', Finalized: 'Approved' };
+function terComplianceHTML(data) {
+  const rows = data.rows;
+  const count = (...statuses) => rows.filter(r => statuses.includes(r.status)).length;
+  const kpis = [
+    ['Total Technicians', rows.length], ['Submitted / Finalized', count('Submitted', 'Finalized')], ['In Draft', count('Draft')],
+    ['Not Started', count('Not Started')], ['Unclaimed Site-Visit Days', rows.reduce((s, r) => s + r.missing_dates.length, 0)],
+  ];
+  const dates = (list) => list.map(fmtDMY).join(', ');
+  const visitCell = (r) => {
+    if (!r.missing_dates.length && !r.report_claim_dates.length) return '-';
+    const head = r.missing_dates.length
+      ? `<span class="badge Pending">${r.missing_dates.length} missing</span>`
+      : `<span class="muted">claimed via report</span>`;
+    return `<details><summary>${head}</summary>
+      ${r.missing_dates.length ? `<div>${dates(r.missing_dates)}</div>` : ''}
+      ${r.report_claim_dates.length ? `<div class="muted">claimed via report: ${dates(r.report_claim_dates)}</div>` : ''}
+    </details>`;
+  };
+  return `
+    <div class="form-grid">
+      <div><label>Month</label><input type="month" id="ter-comp-month" value="${data.month}" onchange="if(this.value){window.__TER_MONTH=this.value;navigate('tour-expenses-review')}"></div>
+      ${kpis.map(([label, n]) => `<div><label>${label}</label><input value="${n}" disabled></div>`).join('')}
+    </div>
+    <p class="muted">Missing = a day on site (up to yesterday) with no expense entry. A submitted month is locked, so its missing days can no longer be filled.</p>
+    ${rows.length ? tableHTML(['Technician', 'Status', 'Days Filled', 'Site-Visit Days', 'Missing Expense Days', 'Claimed (&#8377;)', 'Last Entry', ''], rows, (r) => `
+      <tr>
+        <td>${esc(r.name)}${r.type === 'Other' ? ' <span class="badge OnHold">Other</span>' : ''}${r.active ? '' : ' <span class="muted">(left)</span>'}</td>
+        <td><span class="badge ${TER_STATUS_BADGE[r.status]}">${r.status}</span></td>
+        <td>${r.days_filled}</td>
+        <td>${r.site_visit_days}</td>
+        <td>${visitCell(r)}</td>
+        <td>&#8377;${fmt(r.total_claimed)}</td>
+        <td>${fmtDMY(r.last_entry_date)}</td>
+        <td>${actionButtonsCell(`<button class="btn small outline" onclick="openTerSheet(${r.employee_id})">Open</button>`)}</td>
+      </tr>`) : '<p class="muted">No Service technicians or activity for this month.</p>'}`;
+}
+window.openTerSheet = async (employeeId) => {
+  window.__TER_EMPLOYEE_ID = employeeId;
+  await navigate('tour-expenses-review');
+  const sheet = document.getElementById('ter-sheet');
+  // After navigate()'s own frame, which puts the previous scroll position back.
+  if (sheet) requestAnimationFrame(() => sheet.scrollIntoView({ block: 'start' }));
+};
 PAGES['tour-expenses-review'] = async (el) => {
-  const employees = await api('/hr/employees');
+  const month = window.__TER_MONTH || thisMonth();
+  const [employees, compliance] = await Promise.all([api('/hr/employees'), api(`/tour-expenses/compliance?month=${month}`)]);
   window.__TER_EMPLOYEES = employees;
   const employeeId = window.__TER_EMPLOYEE_ID || (employees[0] && employees[0].id);
-  const month = window.__TER_MONTH || thisMonth();
   window.__TER_EMPLOYEE_ID = employeeId; window.__TER_MONTH = month;
   el.innerHTML = `
-    <div class="panel">
+    ${collapsiblePanel('ter-compliance', 'Compliance Summary', terComplianceHTML(compliance))}
+    <div class="panel" id="ter-sheet">
       <h3>Technician Expense Review</h3>
       <div class="form-grid">
         <div><label>Technician</label><select id="ter-emp" onchange="window.__TER_EMPLOYEE_ID=Number(this.value);navigate('tour-expenses-review')">

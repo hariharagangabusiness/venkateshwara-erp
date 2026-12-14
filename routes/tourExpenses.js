@@ -4,6 +4,7 @@ const { authRequired, requirePermission } = require('../middleware/auth');
 const { makeUpload } = require('../lib/upload');
 const { localDateStr, localMonthStr } = require('../lib/dateUtil');
 const { RECEIVED_SQL } = require('../lib/serviceSignoff');
+const { tourCompliance, claimedTotal: monthClaimedTotal } = require('../lib/tourCompliance');
 const router = express.Router();
 router.use(authRequired);
 
@@ -196,6 +197,13 @@ router.post('/months/submit', (req, res) => {
   res.json({ ok: true });
 });
 
+// ===================== Reviewer: who has / has not filled the month =====================
+router.get('/compliance', requireReviewer, (req, res) => {
+  const month = String(req.query.month || todayMonth());
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: 'Invalid month.' });
+  res.json(tourCompliance(month));
+});
+
 // ===================== Reviewer: per-day decision =====================
 router.post('/days/:id/decide', requireReviewer, (req, res) => {
   const day = db.prepare('SELECT * FROM tour_expense_days WHERE id = ?').get(req.params.id);
@@ -310,7 +318,7 @@ router.get('/review-bundle', requireReviewer, (req, res) => {
   const approvedDaySum = daysWithLegs.reduce((s, d) => s + (d.approved_amount != null ? d.approved_amount : 0), 0);
   const allowanceApproved = (monthRow && monthRow.allowance_approved_amount != null) ? monthRow.allowance_approved_amount : 0;
   const svcApproved = serviceReports.reduce((s, r) => s + (r.updown_food_approved_amount != null ? r.updown_food_approved_amount : 0), 0);
-  const claimedTotal = daysWithLegs.reduce((s, d) => s + d.claimed_amount, 0) + (monthRow && monthRow.allowance_amount ? monthRow.allowance_amount : 0) + serviceReports.reduce((s, r) => s + (r.amount_updown_food || 0), 0);
+  const claimedTotal = monthClaimedTotal(daysWithLegs, monthRow, serviceReports);
   const approvedTotal = approvedDaySum + allowanceApproved + svcApproved;
   res.json({
     month, days: daysWithLegs, monthRow, serviceReports,
