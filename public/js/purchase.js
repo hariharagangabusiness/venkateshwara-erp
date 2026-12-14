@@ -2920,18 +2920,46 @@ const CHALLAN_PARTY_FIELDS = {
 function challanPartyHTML(p, c) {
   const field = (key, label, extra = '') => `<div><label>${label}</label><input id="${p}-${CHALLAN_PARTY_FIELDS[key]}" value="${esc(c[key] || '')}" ${extra}></div>`;
   const stateField = (who) => `<div><label>State</label>${statePickerHTML(`${p}-${CHALLAN_PARTY_FIELDS[who + '_state']}`, c[who + '_state'])}</div>${field(who + '_state_code', 'State Code')}`;
-  const vendors = (window.__CH_VENDORS || []).filter(v => !['Inactive', 'Blacklisted'].includes(v.status) || v.id === c.vendor_id);
+  const source = c.sales_order_id ? 'sales_order' : c.client_id ? 'client' : 'vendor';
+  const sourceRadio = (value, label) => `<label style="display:inline-flex;align-items:center;gap:5px;margin:0;"><input type="radio" name="${p}-source" value="${value}" ${source === value ? 'checked' : ''} onchange="chSetSource('${p}', this.value)" style="width:auto;margin:0;">${label}</label>`;
   return `
     <h4 style="margin:14px 0 8px;">Consignor (Sender)</h4>
     <div class="form-grid">${field('consignor_name', 'Consignor Name')}${field('consignor_gstin', 'Consignor GSTIN')}${field('consignor_address', 'Consignor Address')}${field('consignor_phone', 'Consignor Phone')}${stateField('consignor')}</div>
     <h4 style="margin:14px 0 8px;">Consignee (Receiver)</h4>
+    <div style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-bottom:8px;"><span class="muted">Fill from:</span>${sourceRadio('vendor', 'Vendor')}${sourceRadio('sales_order', 'Sales Order')}${sourceRadio('client', 'Customer (Legacy / No SO)')}</div>
+    <div id="${p}-source-picker" style="max-width:560px;margin-bottom:12px;">${challanSourceHTML(p, source, c)}</div>
     <div class="form-grid">
-      <div><label>Fill from Vendor (optional)</label>${searchPickerHTML(`${p}-vendor`, vendors, c.vendor_id,
-        (sel, list) => '<option value="">— type manually —</option>' + list.map(v => `<option value="${v.id}" ${String(sel) === String(v.id) ? 'selected' : ''}>${esc(v.name)}</option>`).join(''),
-        (v, q) => [v.name, v.legal_name, v.gstin].some(x => String(x || '').toLowerCase().includes(q)),
-        `onchange="chPickVendor('${p}', this.value)"`, 'Search vendor by name or GSTIN...')}</div>
       ${field('consignee_name', 'Consignee Name')}${field('consignee_gstin', 'Consignee GSTIN')}${field('consignee_address', 'Consignee Address')}${field('consignee_phone', 'Consignee Phone')}${stateField('consignee')}</div>`;
 }
+// The one search picker for the chosen consignee source. `linked` = the saved challan (Edit), so its current link stays listed.
+function challanSourceHTML(p, source, linked = {}) {
+  const { clients = [], orders = [] } = window.__CH_PARTIES || {};
+  const clientName = new Map(clients.map(x => [x.id, x.name]));
+  const [label, records, text, haystack, hint] = {
+    vendor: ['Vendor', (window.__CH_VENDORS || []).filter(v => !['Inactive', 'Blacklisted'].includes(v.status) || v.id === linked.vendor_id),
+      v => v.name, v => [v.name, v.legal_name, v.gstin], 'Search vendor by name or GSTIN...'],
+    sales_order: ['Sales Order', orders.filter(o => o.status !== 'Cancelled' || o.id === linked.sales_order_id),
+      o => [o.order_no, clientName.get(o.client_id), o.po_number && 'PO ' + o.po_number].filter(Boolean).join(' - '),
+      o => [o.order_no, clientName.get(o.client_id), o.po_number], 'Search SO no, customer or PO no...'],
+    client: ['Customer', clients, x => [x.name, [x.city, x.state].filter(Boolean).join(', ')].filter(Boolean).join(' - '),
+      x => [x.name, x.city, x.state, x.gstin], 'Search customer, city, state or GSTIN...'],
+  }[source];
+  // The current selection stays listed while searching, so typing in the box never drops the saved link.
+  const options = (sel, list) => {
+    const kept = records.find(r => String(r.id) === String(sel));
+    const rows = kept && !list.includes(kept) ? [kept, ...list] : list;
+    return '<option value="">— type manually —</option>' + rows.map(r => `<option value="${r.id}" ${r === kept ? 'selected' : ''}>${esc(text(r))}</option>`).join('');
+  };
+  return `<label>${label} (optional)</label>` + searchPickerHTML(`${p}-${source}`, records, linked[source + '_id'], options,
+    (r, q) => haystack(r).some(x => String(x || '').toLowerCase().includes(q)),
+    `onchange="chPickParty('${p}', '${source}', this.value)"`, hint);
+}
+// Switching source drops the previous link (and a PO number it auto-filled); the typed consignee text stays.
+window.chSetSource = (p, source) => {
+  document.getElementById(`${p}-source-picker`).innerHTML = challanSourceHTML(p, source);
+  const po = document.getElementById(`${p}-po`);
+  if (po.dataset.auto && po.value === po.dataset.auto) po.value = '';
+};
 // A saved or vendor-supplied state outside the fixed GST list is added as an option, so it is never silently blanked.
 function challanSetState(id, state) {
   const sel = document.getElementById(id);
@@ -2943,17 +2971,23 @@ function challanSetState(id, state) {
 function challanPartyValues(p) {
   const out = {};
   for (const [key, id] of Object.entries(CHALLAN_PARTY_FIELDS)) out[key] = val(`${p}-${id}`);
-  out.vendor_id = val(`${p}-vendor`) || null;
+  for (const source of ['vendor', 'sales_order', 'client']) out[source + '_id'] = document.getElementById(`${p}-${source}`)?.value || null;
   return out;
 }
-window.chPickVendor = (p, vendorId) => {
-  const v = (window.__CH_VENDORS || []).find(x => String(x.id) === String(vendorId));
+window.chPickParty = (p, source, id) => {
+  const { clients = [], orders = [] } = window.__CH_PARTIES || {};
+  const find = (list, wanted) => list.find(x => String(x.id) === String(wanted));
+  const order = source === 'sales_order' ? find(orders, id) : null;
+  const v = source === 'vendor' ? find(window.__CH_VENDORS || [], id) : find(clients, order ? order.client_id : source === 'client' ? id : null);
   if (!v) return;
-  // Every field is overwritten, blanks included, so nothing from a previously picked vendor is left behind.
+  // Every field is overwritten, blanks included, so nothing from a previously picked party is left behind.
   const fill = {
-    consignee_name: v.legal_name || v.name, consignee_gstin: v.gstin, consignee_phone: v.phone, consignee_state_code: v.state_code,
-    consignee_address: [v.address_line1, v.address_line2, v.city, v.pincode].filter(Boolean).join(', ') || v.address,
+    consignee_name: v.legal_name || v.name, consignee_gstin: v.gstin, consignee_phone: (order && order.contact_phone) || v.phone, consignee_state_code: v.state_code,
+    consignee_address: source === 'vendor' ? [v.address_line1, v.address_line2, v.city, v.pincode].filter(Boolean).join(', ') || v.address : v.address,
   };
+  // The customer's PO number fills a blank PO / Reference (or replaces one an earlier pick filled), never a typed one.
+  const po = document.getElementById(`${p}-po`);
+  if (order && (!po.value || po.value === po.dataset.auto)) po.value = po.dataset.auto = order.po_number || '';
   for (const [key, value] of Object.entries(fill)) document.getElementById(`${p}-${CHALLAN_PARTY_FIELDS[key]}`).value = value || '';
   challanSetState(`${p}-estate`, v.state);
 };
@@ -2970,11 +3004,12 @@ function challanConsignorDefaults() {
   };
 }
 async function loadChallanLookups() {
-  [window.__CH_COMPANY, window.__CH_ADDRESSES, window.__CH_VENDORS, window.__CH_ITEMS] = await Promise.all([
+  [window.__CH_COMPANY, window.__CH_ADDRESSES, window.__CH_VENDORS, window.__CH_ITEMS, window.__CH_PARTIES] = await Promise.all([
     api('/settings/company').catch(() => ({})),
     api('/settings/company-addresses').catch(() => []),
     api('/masters/vendors').catch(() => []),
     api('/masters/items').then(list => list.filter(i => !['Pending', 'Discontinued'].includes(i.status))).catch(() => []),
+    api('/purchase/store/challan-parties').catch(() => ({})),
   ]);
   CHALLAN_DEFAULT_GST = Number(window.__CH_COMPANY.default_gst_rate) || 18;
 }
@@ -3236,6 +3271,8 @@ let EDIT_CHALLAN_ITEMS = [];
 window.editChallan = async (id) => {
   const { challan: c, items } = await api('/purchase/store/challans/' + id);
   if (!window.__CH_COMPANY) await loadChallanLookups();
+  // Always fresh: saving with the linked record missing from the list would silently drop the link. A failed load stops the edit.
+  window.__CH_PARTIES = await api('/purchase/store/challan-parties');
   const posted = !!c.stock_posted || items.some(it => it.returned_qty > 0); // lines are locked by a stock movement or a receipt
   EDIT_CHALLAN_ITEMS = items.map(it => ({ description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0, item_id: it.item_id || null, locked: posted }));
   openAppModal('Edit Challan — ' + c.challan_no, `
