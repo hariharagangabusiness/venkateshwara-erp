@@ -1910,7 +1910,7 @@ function challanDigestPanelHTML(cfg, channels, workflows) {
       <button class="btn outline" id="rcd-${kind}-send" type="button" onclick="sendChallanDigestNow('${kind}')">Send ${label} Now</button>`;
   };
   return collapsiblePanel('returnable-challan-digests', 'Returnable Challan Digests', `
-    <p class="muted">Email summaries (with an Excel attachment) of returnable challans not yet fully received back. Daily: what is overdue or falling due; skipped when nothing is open. Weekly: aging, parties, movement in the last 7 days and Job Work challans open over 300 days.</p>
+    <p class="muted">Email summaries (with an Excel attachment) of returnable challans not yet fully received back. Daily: what is overdue or falling due; skipped when nothing is open. Weekly: the same lists plus aging, parties, a comparison with last week and Job Work challans open over 300 days. On the Weekly\'s day the Daily is not sent, and the Weekly also goes to the Daily recipients.</p>
     <div class="form-grid">
       <div><label>Default return period (days) when no Expected Return Date</label><input type="number" id="rcd-days" min="1" max="365" value="${esc(cfg.default_return_days)}"></div>
       <div><label><input type="checkbox" id="rcd-hod" ${cfg.include_hod_management ? 'checked' : ''}> Send to Store and Purchase HOD(s) and Management</label></div>
