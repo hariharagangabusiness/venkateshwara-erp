@@ -1961,6 +1961,9 @@ const MIGRATIONS = [
   `ALTER TABLE challans ADD COLUMN consignee_state TEXT`,
   `ALTER TABLE challans ADD COLUMN consignee_state_code TEXT`,
   `ALTER TABLE challans ADD COLUMN vendor_id INTEGER`,
+  // Consignee source. The SO link has a real FK on purpose: a challan means goods may have left, so DELETE /orders/:id must block on it.
+  `ALTER TABLE challans ADD COLUMN sales_order_id INTEGER REFERENCES sales_orders(id)`,
+  `ALTER TABLE challans ADD COLUMN client_id INTEGER`,
   `CREATE TABLE IF NOT EXISTS challan_receive_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     challan_id INTEGER NOT NULL REFERENCES challans(id),

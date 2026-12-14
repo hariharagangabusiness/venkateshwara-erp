@@ -2685,16 +2685,43 @@ function challanGstSplit(items, supplyType) {
 }
 
 const CHALLAN_PARTY_COLUMNS = ['consignor_address', 'consignor_phone', 'consignor_state', 'consignor_state_code',
-  'consignee_address', 'consignee_phone', 'consignee_state', 'consignee_state_code', 'vendor_id'];
-// Omitted = keep what is stored; blank = clear. A vendor that no longer exists is dropped, not an error.
-function saveChallanParty(id, body) {
-  const cols = CHALLAN_PARTY_COLUMNS.filter(c => body[c] !== undefined);
-  if (!cols.length) return;
-  const values = cols.map(c => (c === 'vendor_id'
-    ? db.prepare('SELECT id FROM vendors WHERE id = ?').get(Number(body[c]) || 0)?.id ?? null
-    : String(body[c] ?? '').trim() || null));
-  db.prepare(`UPDATE challans SET ${cols.map(c => c + ' = ?').join(', ')} WHERE id = ?`).run(...values, id);
+  'consignee_address', 'consignee_phone', 'consignee_state', 'consignee_state_code'];
+// The consignee is linked to at most one source: Sales Order (its client comes from the order), else Customer, else Vendor.
+// A link to a record that no longer exists is dropped, not an error.
+function challanPartyLinks(body) {
+  const sent = ['sales_order_id', 'client_id', 'vendor_id'].filter(k => body[k] !== undefined);
+  if (!sent.some(k => body[k])) return Object.fromEntries(sent.map(k => [k, null]));
+  const find = (sql, v) => db.prepare(sql).get(Number(v) || 0);
+  const so = find('SELECT id, client_id FROM sales_orders WHERE id = ?', body.sales_order_id);
+  const client = !so && find('SELECT id FROM clients WHERE id = ?', body.client_id);
+  const vendor = !so && !client && find('SELECT id FROM vendors WHERE id = ?', body.vendor_id);
+  return { sales_order_id: so?.id ?? null, client_id: so?.client_id ?? (client?.id || null), vendor_id: vendor?.id || null };
 }
+// Omitted = keep what is stored; blank = clear.
+function saveChallanParty(id, body) {
+  const set = challanPartyLinks(body);
+  CHALLAN_PARTY_COLUMNS.filter(c => body[c] !== undefined).forEach(c => { set[c] = String(body[c] ?? '').trim() || null; });
+  const cols = Object.keys(set);
+  if (!cols.length) return;
+  db.prepare(`UPDATE challans SET ${cols.map(c => c + ' = ?').join(', ')} WHERE id = ?`).run(...cols.map(c => set[c]), id);
+}
+
+// Consignee lookups for the challan form. Deliberately carries no order money, so Store users without so.view_amounts see none.
+router.get('/store/challan-parties', requirePermission('store.manage'), (req, res) => {
+  // First row per client wins: default Shipping, else any Shipping, else default / any Billing.
+  const addresses = new Map();
+  db.prepare("SELECT * FROM client_addresses ORDER BY client_id, address_type = 'Shipping' DESC, is_default DESC, id").all()
+    .forEach(a => { if (!addresses.has(a.client_id)) addresses.set(a.client_id, a); });
+  const clients = db.prepare('SELECT id, name, phone, gstin, address FROM clients ORDER BY name COLLATE NOCASE').all().map(c => {
+    const a = addresses.get(c.id) || {};
+    return {
+      id: c.id, name: c.name, phone: c.phone, gstin: a.gstin || c.gstin, city: a.city, state: a.state, state_code: a.state_code,
+      address: [a.line1, a.line2, a.city, a.pincode].filter(Boolean).join(', ') || c.address,
+    };
+  });
+  const orders = db.prepare('SELECT id, order_no, client_id, po_number, contact_phone, status FROM sales_orders ORDER BY id DESC').all();
+  res.json({ clients, orders });
+});
 
 router.post('/store/challans', requirePermission('store.manage'), (req, res) => {
   const {
