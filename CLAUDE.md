@@ -79,6 +79,7 @@ New page: add its `PAGES[...]` in the domain file that owns its NAV group, add t
 
 ## Frontend conventions
 - Pages are `PAGES['id']` render functions; shared helpers: `api`, `esc`, `tableHTML`, `gridLineTableHTML`, `sortableTableHTML`, `actionButtonsCell` (wrap every row-action cell), `collapsiblePanel`, `reorderablePanelsHTML`, `searchPickerHTML`/`itemPickerHTML`, `openAppModal`/`closeAppModal`/`confirmSavedThenClose` (Edit actions are popups with "Saved ✓" confirmation).
+- List search with a clear button: `listSearchBoxHTML(key, placeholder, onChange)` + `listQuery(key)` + `listMatches(query, text)` in `ui.js` (every typed word must match; the text is kept per key across `navigate()`). Used by the Bank Guarantee and Proforma lists, which each define ONE visible-rows function (BG: tab then search). Search text fields only, never money (2026-12-15).
 - Panel drag-reorder is gated behind "Edit Widget Layout" mode. Sidebar: groups A-Z, per-session expand state, Admin-configurable global order, live count badges via `PAGE_PENDING_COUNT_ENDPOINTS` baked into `renderSidebar()`.
 - Lazy-build heavy per-row forms on first open; keep modal forms out of the initial DOM.
 - Run `node --check` on every file in `public/js/` before every commit (a parse error blanks the whole app).

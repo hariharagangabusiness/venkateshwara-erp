@@ -1149,7 +1149,7 @@ function nextProformaNo() {
 // edit routes below.
 router.get('/proforma-invoices', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
   res.json(db.prepare(`
-    SELECT pf.*, c.name as client_name, so.order_no, m.milestone_name
+    SELECT pf.*, c.name as client_name, so.order_no, so.po_number as customer_po_no, m.milestone_name
     FROM proforma_invoices pf
     LEFT JOIN sales_orders so ON so.id = pf.sales_order_id
     LEFT JOIN clients c ON c.id = so.client_id

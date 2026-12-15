@@ -393,6 +393,37 @@ function renderListSearch(key, allRows, fields, onFilter, placeholder) {
     oninput="filterList('${key}', this.value)"
     style="margin:8px 0;width:100%;max-width:360px;padding:7px 10px;border:1px solid var(--border);border-radius:5px;font-size:13px;">`;
 }
+// Search box with a clear (x) button for a list that re-draws itself: the caller's `onChange` re-renders from listQuery(key).
+// The typed text is kept per key, so it survives navigate() (an action on the page that reloads it) and is put back in the box.
+const LIST_QUERY = {}, LIST_QUERY_HANDLERS = {};
+const listQuery = (key) => (LIST_QUERY[key] || '').trim();
+// Every typed word must appear somewhere in the row's text (case-insensitive): "adani performance" narrows, never widens.
+function listMatches(query, text) {
+  const hay = String(text || '').toLowerCase();
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every(t => hay.includes(t));
+}
+function listSearchBoxHTML(key, placeholder, onChange) {
+  LIST_QUERY_HANDLERS[key] = onChange;
+  const has = !!LIST_QUERY[key];
+  return `<div class="list-search-box" style="position:relative;margin:8px 0;width:100%;max-width:360px;">
+    <input type="text" id="lsb-${key}" class="list-search" value="${esc(LIST_QUERY[key] || '')}" placeholder="${esc(placeholder || 'Search...')}" autocomplete="off"
+      oninput="listSearchChanged('${key}')" style="width:100%;box-sizing:border-box;margin:0;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:5px;font-size:13px;">
+    <button type="button" id="lsb-clear-${key}" aria-label="Clear search" title="Clear search" onclick="clearListSearch('${key}')"
+      style="display:${has ? 'block' : 'none'};position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:none;font-size:18px;line-height:1;padding:2px 7px;cursor:pointer;color:var(--muted,#6b7686);">&times;</button>
+  </div>`;
+}
+window.listSearchChanged = (key) => {
+  const input = document.getElementById('lsb-' + key);
+  LIST_QUERY[key] = input.value;
+  document.getElementById('lsb-clear-' + key).style.display = input.value ? 'block' : 'none';
+  LIST_QUERY_HANDLERS[key]();
+};
+window.clearListSearch = (key) => {
+  const input = document.getElementById('lsb-' + key);
+  input.value = '';
+  window.listSearchChanged(key);
+  input.focus();
+};
 window.filterList = (key, query) => {
   const st = LIST_SEARCH_STATE[key];
   if (!st) return;

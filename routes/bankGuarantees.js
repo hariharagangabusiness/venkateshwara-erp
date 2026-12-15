@@ -55,7 +55,7 @@ function resolveOrderContext(orderType, orderId) {
     `).get(orderId);
     if (!so) return null;
     const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(orderId);
-    return { partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value, clientId: so.client_id,
+    return { orderNo: so.order_no, partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value, clientId: so.client_id,
       poNumber: so.po_number, poDate: so.po_date, prefillEmail: (so.contact_email || '').trim() || so.party_email };
   }
   const po = db.prepare(`
@@ -68,7 +68,7 @@ function resolveOrderContext(orderType, orderId) {
     const pr = db.prepare('SELECT project_id FROM purchase_requests WHERE id = ?').get(po.purchase_request_id);
     projectId = pr ? pr.project_id : null;
   }
-  return { partyName: po.party_name, partyEmail: po.po_email || po.party_email, projectId, orderValue: po.total_value };
+  return { orderNo: po.po_no, partyName: po.party_name, partyEmail: po.po_email || po.party_email, projectId, orderValue: po.total_value };
 }
 // Where a BG's customer reminder goes: the BG's own address first, else the client / vendor master.
 function bgRecipient(bg, ctx = resolveOrderContext(bg.order_type, bg.order_id)) {
@@ -127,6 +127,7 @@ router.get('/', canView, (req, res) => {
     const ctx = resolveOrderContext(r.order_type, r.order_id);
     r.order_label = ctx ? ctx.partyName : (r.order_type === 'LEGACY' ? (r.legacy_ref || r.beneficiary || 'Legacy / manual record') : null);
     r.recipient_email = bgRecipient(r, ctx).email;
+    r.order_no = ctx ? ctx.orderNo : null;
   });
   res.json(rows);
 });

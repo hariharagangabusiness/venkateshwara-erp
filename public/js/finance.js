@@ -344,6 +344,7 @@ PAGES['bg-dashboard'] = async (el) => {
   window.__BG_ORDERS = orders;
   window.__BG_REM = [...reminders, ...verified];
   BG_CURRENT_FILTER = '';
+  window.__BG_ALL = bgs;
   el.innerHTML = `
     <div class="cards">
       <div class="card"><div class="num">${summary.live_count}</div><div class="label">Live Bank Guarantees</div></div>
@@ -406,7 +407,7 @@ PAGES['bg-dashboard'] = async (el) => {
       <div class="hig-savebar"><button class="btn" onclick="addBG()">Add Bank Guarantee</button></div>
     </div>
 
-    ${collapsiblePanel('bg-list', `List of Bank Guarantees (${bgs.length})`, `
+    ${collapsiblePanel('bg-list', `<span id="bg-count">${bgCountText(bgVisibleRows().length, bgs.length)}</span>`, `
       <div class="form-grid">
         <div style="grid-column:1/-1;">
           <div class="tabs" id="bg-tabs">
@@ -415,15 +416,15 @@ PAGES['bg-dashboard'] = async (el) => {
             <div class="tab" onclick="filterBGTab(this,'Performance')">Performance</div>
             <div class="tab" onclick="filterBGTab(this,'PendingRelease')">Pending Release</div>
           </div>
+          ${listSearchBoxHTML('bg-list', 'Search BG no, customer / vendor, order no, customer PO, bank, type, status...', bgRenderList)}
         </div>
         <div><label><input type="checkbox" id="bg-show-released" ${showReleased ? 'checked' : ''} onchange="toggleBGShowReleased(this.checked)"> Show Released</label></div>
         <div><button class="btn small outline" type="button" onclick="openBGColumnPicker()">Customize Columns</button></div>
         ${ME.role === 'Admin' ? `<div><button class="btn small outline" type="button" onclick="exportBGAttachments()" title="Downloads a small .tar.gz of every BG scanned-document row and file - for migrating BG attachments to another server without a full DB backup.">Export BG Attachments</button></div>` : ''}
       </div>
       ${!showReleased ? `<p class="muted">Showing live Bank Guarantees only (Active / Pending Release). Check "Show Released" above to include closed ones.</p>` : ''}
-      <div id="bg-table-wrap">${bgTableHTML(bgs)}</div>
+      <div id="bg-table-wrap">${bgListHTML()}</div>
     `)}`;
-  window.__BG_ALL = bgs;
   bgPrefill();
 };
 window.saveBGLeadDays = async () => {
@@ -460,9 +461,11 @@ window.bgEditClientChanged = () => {
 // time from the linked SO/PO's party). Documents/Action stay fixed - they're
 // controls, not data attributes, so they're not part of the toggle set.
 // Order cell: [SO]/[PO] + party, or for a manual order the typed number as plain text (no link, no id).
-function bgOrderText(bg) {
-  return bg.order_type === 'LEGACY' ? `[Manual] ${esc(bg.legacy_ref || bg.order_label || '-')}` : `[${esc(bg.order_type)}] ${esc(bg.order_label || '')}`;
+function bgOrderLabel(bg) {
+  if (bg.order_type === 'LEGACY') return `[Manual] ${bg.legacy_ref || bg.order_label || '-'}`;
+  return `[${bg.order_type}] ${[bg.order_no, bg.order_label].filter(Boolean).join(' \u00b7 ')}`;
 }
+function bgOrderText(bg) { return esc(bgOrderLabel(bg)); }
 const BG_COLUMN_REGISTRY = [
   { key: 'bg_no', label: 'BG No', default: true, render: bg => esc(bg.bg_no || '#' + bg.id) },
   { key: 'bg_type', label: 'Type', default: true, render: bg => esc(bg.bg_type) },
@@ -644,13 +647,32 @@ window.exportBGAttachments = () => {
   downloadTemplateFile('/bg/export-attachments', 'bg-attachments-export.tar.gz');
 };
 let BG_CURRENT_FILTER = '';
+// The one definition of which BGs the list shows: the active tab, then the search box. The tabs, the column picker,
+// the search box and the first render all go through it.
+function bgSearchText(bg) {
+  const status = bg.status || '';
+  return [bg.bg_no || '#' + bg.id, bg.beneficiary, bg.client_name, bg.order_label, bgOrderLabel(bg), bg.customer_po_no, bg.issuing_bank, bg.bg_type,
+    status, status.replace(/([a-z])([A-Z])/g, '$1 $2')].filter(Boolean).join(' ');
+}
+function bgVisibleRows() {
+  const all = window.__BG_ALL || [], f = BG_CURRENT_FILTER, q = listQuery('bg-list');
+  const tab = !f ? all : (f === 'PendingRelease' ? all.filter(b => b.status === 'PendingRelease') : all.filter(b => b.bg_type === f));
+  return q ? tab.filter(b => listMatches(q, bgSearchText(b))) : tab;
+}
+const bgCountText = (shown, total) => `List of Bank Guarantees (${shown === total ? total : shown + ' of ' + total})`;
+function bgListHTML() {
+  const rows = bgVisibleRows(), q = listQuery('bg-list');
+  return !rows.length && q ? `<div class="empty">No Bank Guarantees match "${esc(q)}".</div>` : bgTableHTML(rows);
+}
+function bgRenderList() {
+  document.getElementById('bg-table-wrap').innerHTML = bgListHTML();
+  document.getElementById('bg-count').textContent = bgCountText(bgVisibleRows().length, (window.__BG_ALL || []).length);
+}
 window.filterBGTab = (tabEl, filter) => {
   BG_CURRENT_FILTER = filter;
   document.querySelectorAll('#bg-tabs .tab').forEach(t => t.classList.remove('active'));
   if (tabEl) tabEl.classList.add('active');
-  const all = window.__BG_ALL || [];
-  const filtered = !filter ? all : (filter === 'PendingRelease' ? all.filter(b => b.status === 'PendingRelease') : all.filter(b => b.bg_type === filter));
-  document.getElementById('bg-table-wrap').innerHTML = bgTableHTML(filtered);
+  bgRenderList();
 };
 // Add-BG order mode: an existing system order, or a manually typed (legacy) order number tied to a client.
 function bgClientOptionsHTML(selectedId) {
@@ -1359,6 +1381,7 @@ window.focAction = async (id, action) => {
 // ===================== Round 5: Sales Invoices =====================
 PAGES['sales-invoices'] = async (el) => {
   const [invoices, orders, proformas] = await Promise.all([api('/finance/invoices'), api('/sales/orders').catch(() => api('/sales')), api('/finance/proforma-invoices')]);
+  window.__PF_ALL = proformas;
   window.__INV_ORDERS = orders || [];
   el.innerHTML = `
     <div class="panel"><h3>Generate Invoice from Sales Order</h3>
@@ -1415,9 +1438,33 @@ PAGES['sales-invoices'] = async (el) => {
       <div class="hig-savebar"><button class="btn" onclick="generateProforma()">Generate Proforma Invoice</button></div>
       <div id="pf-err" class="msg err" style="display:none;margin-top:8px;"></div>
     </div>
-    ${collapsiblePanel('proforma-invoices-list', `Proforma Invoices (${proformas.length})`, `
-      ${tableHTML(['Proforma No', 'Client', 'Order', 'Type', 'Milestone', 'Total', 'Status', ''], proformas, p => `
-        <tr><td>${esc(p.proforma_no)}</td><td>${esc(p.client_name)}</td><td>${esc(p.order_no)}</td><td>${p.invoice_type === 'Advance' ? 'Advance' : 'Pre-Dispatch'}</td>
+    ${collapsiblePanel('proforma-invoices-list', `<span id="pf-count">${pfCountText(pfVisibleRows().length, proformas.length)}</span>`, `
+      ${listSearchBoxHTML('pf-list', 'Search proforma no, order no, client, customer PO, type, status...', pfRenderList)}
+      <div id="pf-list-wrap">${pfListHTML()}</div>
+    `)}`;
+  invoiceSOChanged();
+  pfSOChanged();
+};
+// The proforma list: newest first as the server returns it. The search reads text fields only (never an amount), so a user
+// without so.view_amounts cannot narrow the list by, or infer, a masked figure.
+function pfTypeLabel(p) { return p.invoice_type === 'Advance' ? 'Advance' : 'Pre-Dispatch'; }
+function pfSearchText(p) {
+  return [p.proforma_no, p.order_no, p.client_name, p.customer_po_no, pfTypeLabel(p), p.invoice_type, p.status].filter(Boolean).join(' ');
+}
+function pfVisibleRows() {
+  const all = window.__PF_ALL || [], q = listQuery('pf-list');
+  return q ? all.filter(p => listMatches(q, pfSearchText(p))) : all;
+}
+const pfCountText = (shown, total) => `Proforma Invoices (${shown === total ? total : shown + ' of ' + total})`;
+function pfRenderList() {
+  document.getElementById('pf-list-wrap').innerHTML = pfListHTML();
+  document.getElementById('pf-count').textContent = pfCountText(pfVisibleRows().length, (window.__PF_ALL || []).length);
+}
+function pfListHTML() {
+  const rows = pfVisibleRows(), q = listQuery('pf-list');
+  if (!rows.length && q) return `<div class="empty">No proforma invoices match "${esc(q)}".</div>`;
+  return tableHTML(['Proforma No', 'Client', 'Order', 'Type', 'Milestone', 'Total', 'Status', ''], rows, p => `
+        <tr><td>${esc(p.proforma_no)}</td><td>${esc(p.client_name)}</td><td>${esc(p.order_no)}</td><td>${pfTypeLabel(p)}</td>
         <td>${esc(p.milestone_name)||'-'}</td><td>₹${fmt(p.total_value)}</td><td>${badge(p.status)}</td>
         <td>${actionButtonsCell(`
           <button class="btn small outline" type="button" onclick="downloadTemplateFile('/finance/proforma-invoices/${p.id}/pdf', '${esc(p.proforma_no).replace(/\//g,'-')}.pdf')">PDF</button>
@@ -1425,11 +1472,8 @@ PAGES['sales-invoices'] = async (el) => {
           ${p.status === 'Draft' ? `<button class="btn small outline" type="button" onclick="openEditProforma(${p.id})">Edit</button>
           <button class="btn small" type="button" onclick="markProformaReceived(${p.id})">Mark Received</button>
           <button class="btn small outline" type="button" onclick="cancelProforma(${p.id})">Cancel</button>` : ''}
-        `)}</td></tr>`)}
-    `)}`;
-  invoiceSOChanged();
-  pfSOChanged();
-};
+        `)}</td></tr>`);
+}
 window.loadPFMilestones = async () => {
   const sel = document.getElementById('pf-milestone');
   sel.innerHTML = '<option value="">-- None / manual amount --</option>';
