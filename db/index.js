@@ -2333,6 +2333,39 @@ function migrateOffersClientIdNullable() {
 }
 migrateOffersClientIdNullable();
 
+// Project-level material requests (2026-12-16): store_material_requests.job_card_id was NOT NULL; a request raised against a
+// project (no job card) leaves it NULL. SQLite cannot drop NOT NULL in place, so rebuild off the live table (nothing has an FK into it).
+// Self-detecting (only runs while the column is still NOT NULL), so it is idempotent on fresh and upgraded databases.
+function migrateStoreMaterialRequestsJobCardNullable() {
+  const cols = raw.prepare(`PRAGMA table_info(store_material_requests)`).all();
+  const jc = cols.find(c => c.name === 'job_card_id');
+  if (!jc || !jc.notnull) return;
+  const fkTableByColumn = new Map(raw.prepare(`PRAGMA foreign_key_list(store_material_requests)`).all().map(fk => [fk.from, fk.table]));
+  const colDefs = cols.map(c => {
+    if (c.pk) return `${c.name} INTEGER PRIMARY KEY AUTOINCREMENT`;
+    let def = `${c.name} ${c.type}`;
+    if (c.name !== 'job_card_id' && c.notnull) def += ' NOT NULL';
+    if (fkTableByColumn.has(c.name)) def += ` REFERENCES ${fkTableByColumn.get(c.name)}(id)`;
+    if (c.dflt_value !== null && c.dflt_value !== undefined) def += ` DEFAULT (${c.dflt_value})`; // expression defaults need the parentheses; harmless on a literal;
+    return def;
+  });
+  const colNames = cols.map(c => c.name).join(', ');
+  raw.exec('PRAGMA foreign_keys = OFF');
+  raw.exec(`
+    BEGIN;
+    CREATE TABLE store_material_requests_new (${colDefs.join(',\n      ')});
+    INSERT INTO store_material_requests_new (${colNames}) SELECT ${colNames} FROM store_material_requests;
+    DROP TABLE store_material_requests;
+    ALTER TABLE store_material_requests_new RENAME TO store_material_requests;
+    COMMIT;
+  `);
+  const violations = raw.prepare(`PRAGMA foreign_key_check(store_material_requests)`).all();
+  raw.exec('PRAGMA foreign_keys = ON');
+  if (violations.length) throw new Error('migrateStoreMaterialRequestsJobCardNullable: foreign_key_check failed: ' + JSON.stringify(violations));
+}
+migrateStoreMaterialRequestsJobCardNullable();
+
+
 // FOC Material Request: multi-line items (2026-10-13, requested directly by
 // the owner) - foc_requests.foc_no was originally UNIQUE (one row = one
 // request = one item), but a multi-item FOC request is now several rows

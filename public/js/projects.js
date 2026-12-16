@@ -19,7 +19,8 @@ PAGES.projects = async (el) => {
       ${tableHTML(['Code', 'Title', 'Client', 'Status', 'PM', 'Target Completion', ''], projects, p => `
         <tr data-project-row="${p.id}"><td>${esc(p.project_code)}</td><td>${esc(p.title)}</td><td>${esc(p.client_name)||'-'}</td><td>${badge(p.status)}</td><td>${esc(p.pm_name)}</td>
         <td class="pr-target">${p.target_date ? `<b>${fmtDMY(p.target_date)}</b>` : '<span class="muted">Not planned yet</span>'}</td>
-        <td><button class="btn small outline" onclick="viewProjectCards(${p.id}, '${esc(p.project_code)}')">View Pipeline</button></td></tr>`)}
+        <td>${actionButtonsCell(`<button class="btn small outline" onclick="viewProjectCards(${p.id}, '${esc(p.project_code)}')">View Pipeline</button>
+          ${p.status !== 'Completed' && p.status !== 'Cancelled' && !p.order_closed && !p.order_cancelled ? `<button class="btn small" type="button" onclick="openProjectRequestMaterial(${p.id}, '${esc(p.project_code)}')">Request Material</button>` : ''}`)}</td></tr>`)}
       <p class="muted" style="margin-top:10px;">Set or edit each project's department targets from the <a href="#" onclick="navigate('targets');return false;">Targets</a> tab.</p>
     `)}
     <div class="panel" id="pj-cards-panel" style="display:none;"><h3 id="pj-cards-title"></h3><div id="pj-cards"></div></div>
@@ -172,6 +173,8 @@ window.viewProjectCards = async (id, code) => {
     rows,
     row => (row.parentId !== undefined ? pjChildRowHTML(row.card, row.parentId) : pjParentRowHTML(row.card, row.children))
   );
+  document.getElementById('pj-cards').insertAdjacentHTML('beforeend', '<div id="pj-material-issued" style="margin-top:12px;"></div>');
+  renderProjectMaterialIssued(id).catch(() => {});
   document.getElementById('pj-cards-panel').scrollIntoView({ behavior: 'smooth' });
 };
 
@@ -858,6 +861,52 @@ window.uploadJobCardFile = async (id) => {
     openJobCardDetail(id);
   } catch (e) { alert(e.message); }
 };
+// ---- Project-level Request Material + Material Issued panel (2026-12-16) ----
+async function renderProjectMaterialIssued(id) {
+  const box = document.getElementById('pj-material-issued');
+  if (!box) return;
+  const d = await api(`/projects/${id}/material-issued`);
+  box.innerHTML = collapsiblePanel('pj-material-issued-' + id, `Material Issued (${d.items.length} item${d.items.length === 1 ? '' : 's'})`, `
+    <p class="muted" style="font-size:12px;">Net = Store issues, direct stock issues and challan-outs tagged to this project, minus challan returns. GRN receipts and manual stock-in against the project are not counted.</p>
+    ${tableHTML(['Item', 'Issued', 'Returned', 'Net', ...(d.can_see_value ? ['Net Value (₹)'] : [])], d.items, i => `
+      <tr><td>${esc(i.item_code) || ''} ${esc(i.item_name)}</td><td>${i.issued} ${esc(i.unit || '')}</td><td>${i.returned}</td><td><b>${i.net}</b> ${esc(i.unit || '')}</td>
+      ${d.can_see_value ? `<td>${i.net_value === null || i.net_value === undefined ? '-' : fmt(i.net_value)}</td>` : ''}</tr>`)}
+    ${d.can_see_value ? `<p style="text-align:right;margin:6px 0 0;"><b>Total net value:</b> ₹${fmt(d.total_value)}</p>` : ''}
+  `);
+}
+window.openProjectRequestMaterial = async (projectId, code) => {
+  let items, departments;
+  try { [items, departments] = await Promise.all([api('/masters/items'), api('/masters/departments')]); } catch (e) { alert(e.message); return; }
+  window.__RM_ITEMS = items.filter(i => !['Pending', 'Discontinued'].includes(i.status));
+  RM_LINES = [{ item_id: '', quantity_requested: 1, request_notes: '' }];
+  openAppModal('Request Material - ' + code, `
+    <p class="muted">Goes to Store Q against this project (no job card). Store issues or rejects it.</p>
+    <div class="form-grid">
+      <div><label>Department</label><select id="rm-dept">${departments.map(d => `<option value="${d.id}" ${d.id === ME.department_id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></div>
+      <div><label>Remarks (optional)</label><input id="rm-notes" placeholder="e.g. long-lead item, needed by ..."></div>
+    </div>
+    <div id="rm-lines"></div>
+    <button class="btn small outline" type="button" onclick="addRMLine()">+ Add Line Item</button>
+    <div id="rm-err" class="msg err" style="display:none;margin-top:8px;"></div>
+    <div class="hig-savebar"><button class="btn" id="rm-submit" onclick="submitProjectRequestMaterial(${projectId})">Submit Request</button></div>
+  `);
+  renderRMLines();
+};
+window.submitProjectRequestMaterial = async (projectId) => {
+  const errEl = document.getElementById('rm-err');
+  const fail = (m) => { errEl.textContent = m; errEl.style.display = 'block'; };
+  for (let i = 0; i < RM_LINES.length; i++) {
+    const l = RM_LINES[i], prefix = RM_LINES.length > 1 ? `Line ${i + 1}: ` : '';
+    if (!l.item_id) return fail(prefix + 'Pick an item.');
+    if (!(Number(l.quantity_requested) > 0)) return fail(prefix + 'Enter a quantity greater than 0.');
+  }
+  const btn = document.getElementById('rm-submit'); btn.disabled = true;
+  try {
+    await api(`/projects/${projectId}/request-material`, { method: 'POST', body: JSON.stringify({ department_id: val('rm-dept'), notes: val('rm-notes'), lines: RM_LINES }) });
+    closeAppModal();
+    alert('Material request sent to Store Q.');
+  } catch (e) { btn.disabled = false; fail(e.message); }
+};
 // Multi-item Request Material modal (2026-10-26, replacing the original
 // one-item-at-a-time form) - same "+ Add Line Item" shape as
 // ISSUE_LINES/FOC_LINES, through gridLineTableHTML so the item/qty/notes
@@ -866,7 +915,7 @@ let RM_LINES = [];
 const RM_LINES_GRID_COLS = 'minmax(220px,1.8fr) 100px minmax(160px,1.4fr) 44px';
 function rmItemOptions(selectedId, items) {
   return `<option value="">- pick an item -</option>` + items.map(i =>
-    `<option value="${i.id}" ${i.id===selectedId?'selected':''}>${esc(i.name)} (${esc(i.unit||'Nos')})</option>`).join('');
+    `<option value="${i.id}" ${i.id===selectedId?'selected':''}>${esc(i.name)} (${esc(i.unit||'Nos')}) - stock ${i.current_stock ?? 0}</option>`).join('');
 }
 function renderRMLines() {
   const el = document.getElementById('rm-lines');

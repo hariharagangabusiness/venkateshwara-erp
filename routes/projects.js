@@ -816,6 +816,57 @@ router.delete('/job-cards/:id/attachments/:attachmentId', requirePermission('job
   res.json({ ok: true });
 });
 
+// ---- Project-level material request + Material Issued summary (2026-12-16) ----
+// A request raised straight against a project (no job card) lands in the same Store Q queue (store_material_requests,
+// job_card_id NULL); Store's Issue / Reject (routes/purchase.js) treat it exactly like a job-card one. Gated on job_card.manage
+// alone so every shop-floor department can request long-lead material without project.manage.
+router.post('/:id/request-material', requirePermission('job_card.manage'), (req, res) => {
+  const p = db.prepare(`SELECT p.*, COALESCE(so.status, '') IN (${SO_CLOSED_SQL}) AS order_closed, COALESCE(so.status, '') = 'Cancelled' AS order_cancelled
+    FROM projects p LEFT JOIN sales_orders so ON so.id = p.sales_order_id WHERE p.id = ?`).get(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found' });
+  if (p.status === 'Completed' || p.status === 'Cancelled' || p.order_closed || p.order_cancelled) return res.status(400).json({ error: 'This project is closed - material can no longer be requested against it.' });
+  const departmentId = Number(req.body.department_id) || req.user.department_id;
+  if (!departmentId || !db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentId)) return res.status(400).json({ error: 'Pick which department the material is for.' });
+  const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+  if (!lines.length) return res.status(400).json({ error: 'Add at least one line item.' });
+  const remarks = String(req.body.notes || '').trim();
+  const resolved = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i], prefix = lines.length > 1 ? `Line ${i + 1}: ` : '';
+    const item = l.item_id ? db.prepare('SELECT * FROM items WHERE id = ?').get(l.item_id) : null;
+    if (!item) return res.status(400).json({ error: `${prefix}pick an item from Item Master.` });
+    const qty = Number(l.quantity_requested);
+    if (!(qty > 0)) return res.status(400).json({ error: `${prefix}enter a quantity greater than 0.` });
+    resolved.push({ item, qty, notes: [remarks, String(l.request_notes || '').trim()].filter(Boolean).join(' - ') || null });
+  }
+  const insert = db.prepare(`INSERT INTO store_material_requests (job_card_id, project_id, department_id, item_id, item_name, quantity_requested, unit, requested_by, request_notes)
+    VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const ids = db.transaction(() => resolved.map(r => insert.run(p.id, departmentId, r.item.id, r.item.name, r.qty, r.item.unit || 'Nos', req.user.id, r.notes).lastInsertRowid))();
+  res.json({ ids });
+});
+// Net material issued: OUT (job-card / store issue, challan out, manual out) minus challan RETURNS only. GRN receipts and manual IN against a
+// project are procurement, not returns, so they are left out. Value only for stock.view_valuation holders (the ledger never creates it otherwise).
+router.get('/:id/material-issued', (req, res) => {
+  const p = db.prepare('SELECT id FROM projects WHERE id = ?').get(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found' });
+  const v = hasPermission(req.user, 'stock.view_valuation');
+  const { consolidated } = require('../lib/stockLedger');
+  const out = consolidated(db, { projectId: p.id, type: 'OUT', subType: 'ISSUE,CHALLAN_OUT,MANUAL_OUT' }, v).itemSummary;
+  const ret = consolidated(db, { projectId: p.id, type: 'IN', subType: 'CHALLAN_RETURN' }, v).itemSummary;
+  const byItem = new Map();
+  const row = (r) => { if (!byItem.has(r.item_id)) byItem.set(r.item_id, { item_id: r.item_id, item_code: r.item_code, item_name: r.item_name, unit: r.unit, issued: 0, returned: 0, issued_value: 0, returned_value: 0 }); return byItem.get(r.item_id); };
+  out.forEach(r => { const x = row(r); x.issued = r.total_out; x.issued_value = r.out_value || 0; });
+  ret.forEach(r => { const x = row(r); x.returned = r.total_in; x.returned_value = r.in_value || 0; });
+  const items = [...byItem.values()].map(x => {
+    const o = { item_id: x.item_id, item_code: x.item_code, item_name: x.item_name, unit: x.unit, issued: x.issued, returned: x.returned, net: Math.round((x.issued - x.returned) * 1e6) / 1e6 };
+    if (v) o.net_value = Math.round((x.issued_value - x.returned_value) * 100) / 100;
+    return o;
+  }).sort((a, b) => String(a.item_code || '').localeCompare(String(b.item_code || '')));
+  const res_ = { items, can_see_value: v };
+  if (v) res_.total_value = Math.round(items.reduce((s, i) => s + (i.net_value || 0), 0) * 100) / 100;
+  res.json(res_);
+});
+
 // ---- Material Requisition (Store Q) ----
 // A shop-floor department's request for raw material against this job card,
 // routed to Store for direct issue - same "Store acts directly, no approval

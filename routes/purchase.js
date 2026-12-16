@@ -2390,7 +2390,7 @@ router.get('/store/material-requests', requirePermission('store.manage'), (req, 
       d.name as department_name, i.unit as item_master_unit,
       ur.full_name as requested_by_name, ui.full_name as issued_by_name
     FROM store_material_requests smr
-    JOIN job_cards jc ON jc.id = smr.job_card_id
+    LEFT JOIN job_cards jc ON jc.id = smr.job_card_id
     LEFT JOIN projects p ON p.id = smr.project_id
     LEFT JOIN departments d ON d.id = smr.department_id
     LEFT JOIN items i ON i.id = smr.item_id
@@ -2420,7 +2420,7 @@ router.post('/store/material-requests/:id/action', requirePermission('store.mana
     const moveInfo = db.prepare(`
       INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, moved_by)
       VALUES (?, 'OUT', ?, ?, ?, ?, ?)
-    `).run(reqRow.item_id, reqRow.quantity_requested, 'JobCard#' + reqRow.job_card_id, reqRow.project_id || null, reqRow.department_id || null, req.user.id);
+    `).run(reqRow.item_id, reqRow.quantity_requested, reqRow.job_card_id ? 'JobCard#' + reqRow.job_card_id : 'Project#' + reqRow.project_id, reqRow.project_id || null, reqRow.department_id || null, req.user.id);
     db.prepare('UPDATE items SET current_stock = current_stock - ? WHERE id = ?').run(reqRow.quantity_requested, reqRow.item_id);
     db.prepare(`
       UPDATE store_material_requests SET status = 'Issued', issued_by = ?, decision_notes = ?, stock_movement_id = ?, updated_at = (datetime('now','localtime')) WHERE id = ?

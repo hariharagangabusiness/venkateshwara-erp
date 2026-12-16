@@ -2478,10 +2478,10 @@ async function renderStockInOutSheet(el) {
           <tr id="grn-attach-row-${g.id}" style="display:none;"><td colspan="9"><div id="grn-attach-${g.id}"></div></td></tr>`;
       })}
     `),
-    'material-requests': collapsiblePanel('material-requests', `Store Q — Job Card Material Requests (${materialRequests.filter(m => m.status === 'Pending').length} pending)`, `
-      <p class="muted">Material requisitions raised against a Job Card ("Request Material" button in the Job Card detail view). Issuing one decrements stock and logs a stock movement tagged against that job card's own project, same as a normal Issue.</p>
+    'material-requests': collapsiblePanel('material-requests', `Store Q — Material Requests (${materialRequests.filter(m => m.status === 'Pending').length} pending)`, `
+      <p class="muted">Material requisitions raised against a Job Card ("Request Material" in the Job Card detail) or straight against a Project ("Request Material" on the Projects page). Issuing one decrements stock and logs a stock movement tagged to the project, same as a normal Issue.</p>
       ${tableHTML(['Job Card', 'Project', 'Department', 'Item', 'Qty', 'Requested By', 'Notes', 'Status', ''], materialRequests, r => `
-        <tr><td>${esc(r.job_card_stage)||'-'} #${r.job_card_id}</td><td>${esc(r.project_code)||'-'}</td><td>${esc(r.department_name)||'-'}</td>
+        <tr><td>${r.job_card_id ? `${esc(r.job_card_stage)||'-'} #${r.job_card_id}` : `<span class="badge Draft">[Project] ${esc(r.project_code)||'-'}</span>`}</td><td>${esc(r.project_code)||'-'}</td><td>${esc(r.department_name)||'-'}</td>
           <td>${esc(r.item_master_name || r.item_name)}</td><td>${r.quantity_requested} ${esc(r.unit || r.item_master_unit || '')}</td>
           <td>${esc(r.requested_by_name)||'-'}</td><td>${esc(r.request_notes)||'-'}</td><td>${badge(r.status)}</td>
           <td>${actionButtonsCell(r.status === 'Pending' ? `
