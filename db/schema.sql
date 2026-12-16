@@ -498,7 +498,7 @@ CREATE TABLE IF NOT EXISTS stock_movements (
 -- the movement, not by re-joining through the job card.
 CREATE TABLE IF NOT EXISTS store_material_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  job_card_id INTEGER NOT NULL REFERENCES job_cards(id),
+  job_card_id INTEGER REFERENCES job_cards(id),   -- NULL = a project-level request (no job card)
   project_id INTEGER REFERENCES projects(id),
   department_id INTEGER REFERENCES departments(id),
   item_id INTEGER NOT NULL REFERENCES items(id),
