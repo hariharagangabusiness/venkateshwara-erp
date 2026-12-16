@@ -505,6 +505,7 @@ async function renderApprovalDrilldown(key) {
         </p>
         ${dispatch.payment_override_note ? `<p class="msg err" style="display:block;">${esc(dispatch.payment_override_note)}</p>` : ''}
         ${dispatchNotesHTML(dispatch.dispatch_notes)}
+        ${dispatchStep2HTML(dispatch, await api(`/attachments/fg_dispatch/${r.entity_id}`))}
         <h5 style="margin:8px 0 4px;">Line Items (${items.length})</h5>
         ${tableHTML(['Description', 'Qty', 'Unit', 'HSN', 'Rate (₹)'], items, it => `
           <tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td><td>${soAmt(it.rate)}</td></tr>`)}
