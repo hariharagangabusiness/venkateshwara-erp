@@ -917,9 +917,10 @@ function renderDispatchRows(dispatches) {
         <tr><td>${esc(d.dispatch_no)}</td><td>${esc(d.order_no)}</td><td>${esc(d.client_name)}</td><td>${fmtDMY(d.dispatch_date)}</td><td>${badge(d.status)}</td>
         <td>${actionButtonsCell(`
           ${!['Cancelled', 'Rejected'].includes(d.status) ? `<button class="btn small grey-outline" type="button" onclick="openRequestVehicle(${d.id}, '${esc(d.dispatch_no)}')">1. Request Vehicle</button>
-          <button class="btn small" type="button" onclick="openUpdateDispatchInfo(${d.id}, '${esc(d.dispatch_no)}')">2. Update Dispatch Info</button>
-          <a class="btn small green" href="#" onclick="return downloadDispatchDoc(event, ${d.id}, 'customer-bundle')">3. Customer Bundle PDF</a>` : ''}
-          <a class="btn small dark-outline" href="#" onclick="return downloadDispatchDoc(event, ${d.id}, 'envelope')">4. Print Envelope</a>
+          <button class="btn small" type="button" onclick="openPackingLoading(${d.id}, '${esc(d.dispatch_no)}')">2. Packing &amp; Loading</button>
+          <button class="btn small" type="button" onclick="openUpdateDispatchInfo(${d.id}, '${esc(d.dispatch_no)}')">3. Update Dispatch Info</button>
+          <a class="btn small green" href="#" onclick="return downloadDispatchDoc(event, ${d.id}, 'customer-bundle')">4. Customer Bundle PDF</a>` : ''}
+          <a class="btn small dark-outline" href="#" onclick="return downloadDispatchDoc(event, ${d.id}, 'envelope')">5. Print Envelope</a>
           <a class="btn small outline" href="/api/sales/dispatches/${d.id}/pdf" onclick="return downloadDispatchPdf(event, ${d.id})">Challan</a>
           ${!['Cancelled', 'Rejected'].includes(d.status) ? `<button class="btn small outline" type="button" onclick="openSendDispatchEmail(${d.id})">Send Email</button>` : ''}
           <button class="btn small outline" type="button" onclick="toggleDispatchDetail(${d.id})">Details</button>
@@ -947,13 +948,14 @@ window.toggleDispatchDetail = async (id) => {
   if (showing) return;
   const box = document.getElementById(`disp-detail-${id}`);
   box.innerHTML = '<p class="muted">Loading...</p>';
-  const { dispatch, items } = await api(`/sales/dispatches/${id}`);
+  const [{ dispatch, items }, atts] = await Promise.all([api(`/sales/dispatches/${id}`), api(`/attachments/fg_dispatch/${id}`)]);
   box.innerHTML = `
     <div class="panel">
       ${dispatch.payment_override_note ? `<p class="msg err">${esc(dispatch.payment_override_note)}</p>` : ''}
       ${!['Cancelled', 'Rejected'].includes(dispatch.status) ? `<p><button class="btn small" type="button" onclick="openSendDispatchEmail(${id})">Send Email</button></p>` : ''}
       <p><b>Vehicle:</b> ${esc(dispatch.vehicle_no)||'-'} &nbsp; <b>Transporter:</b> ${esc(dispatch.transporter_name)||'-'} &nbsp; <b>E-Way Bill:</b> ${esc(dispatch.eway_bill_no)||'-'} &nbsp; <b>Invoice:</b> ${esc(dispatch.invoice_number)||'-'} &nbsp; <b>Insurance:</b> ${esc(dispatch.insurance_number)||'-'}</p>
       ${dispatchNotesHTML(dispatch.dispatch_notes)}
+      ${dispatchStep2HTML(dispatch, atts)}
       ${tableHTML(['Description', 'Qty', 'Unit', 'HSN'], items, it => `<tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td></tr>`)}
     </div>`;
 };
@@ -986,18 +988,22 @@ window.changeDispatchEmailTemplate = async (id) => {
     document.getElementById('de-subject').value = d.subject; document.getElementById('de-body').value = d.body;
   } catch (e) { alert(e.message); }
 };
-window.sendDispatchEmail = async (id) => {
+window.sendDispatchEmail = async (id, confirmLarge) => {
   const btn = document.getElementById('de-send'), err = document.getElementById('de-err');
   btn.disabled = true; btn.textContent = 'Generating PDF & sending...'; err.style.display = 'none';
   try {
     await api(`/sales/dispatches/${id}/send-email`, { method: 'POST', body: JSON.stringify({
       to: emailChipsValue('de-to'), cc: emailChipsValue('de-cc'), bcc: emailChipsValue('de-bcc'),
       subject: document.getElementById('de-subject').value, body: document.getElementById('de-body').value,
-      attach_challan: document.getElementById('de-challan').checked, attach_bundle: document.getElementById('de-bundle').checked }) });
+      attach_challan: document.getElementById('de-challan').checked, attach_bundle: document.getElementById('de-bundle').checked, confirm_large_bundle: confirmLarge }) });
     closeAppModal();
     alert('Email sent.');
     if (document.getElementById('fg-dispatches-rows') && typeof PAGES !== 'undefined') navigate('fg-dispatches');
-  } catch (e) { err.textContent = e.message; err.style.display = ''; btn.disabled = false; btn.textContent = 'Send'; }
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'Send';
+    if (e.data && e.data.needs_confirm) { if (confirm(e.message + '\n\nSend it anyway?')) return sendDispatchEmail(id, true); return; }
+    err.textContent = e.message; err.style.display = '';
+  }
 };
 window.downloadDispatchPdf = async (ev, id) => {
   ev.preventDefault();
@@ -1020,9 +1026,101 @@ window.downloadDispatchDoc = async (ev, id, kind) => {
     const cd = res.headers.get('Content-Disposition') || '';
     const match = cd.match(/filename="?([^"]+)"?/);
     openOrDownloadBlob(await res.blob(), match ? match[1] : `dispatch-${id}-${kind}.pdf`);
-    if (skipped) alert('Customer bundle opened without: ' + skipped);
+    const warn = res.headers.get('X-Bundle-Warning');
+    if (skipped || warn) alert([warn, skipped && 'Customer bundle opened without: ' + skipped].filter(Boolean).join('\n'));
   } catch (e) { alert(e.message); }
   return false;
+};
+// ---- Step 2: Packing & Loading ----
+const STEP2_LIMIT = 1024 * 1024;
+const STEP2_KINDS = {
+  packing_list_xlsx: { label: 'Packing List (Excel)', accept: '.xlsx,.xls,.csv', exts: ['xlsx', 'xls', 'csv'] },
+  vehicle_photo: { label: 'Vehicle Pictures', accept: '.jpg,.jpeg,.png,.webp', exts: ['jpg', 'jpeg', 'png', 'webp'], image: true },
+  weighment_receipt: { label: 'Weighment Receipt', accept: '.pdf,.jpg,.jpeg,.png,.webp', exts: ['pdf', 'jpg', 'jpeg', 'png', 'webp'], image: true },
+};
+const STEP2_MEASURES = [['load_length_mm', 'Total Length (mm)'], ['load_width_mm', 'Total Width (mm)'], ['load_height_mm', 'Total Height after loading (mm)'], ['load_weight_kg', 'Total Weight (kg)']];
+const isImgFile = (a) => /\.(jpe?g|png|webp)$/i.test(a.file_path);
+// Read-only view shared by the dispatch Details row and the My Approvals drilldown.
+function dispatchStep2HTML(d, atts) {
+  const by = (t) => atts.filter(a => a.document_type === t);
+  const measures = STEP2_MEASURES.map(([k, l]) => `<b>${esc(l)}:</b> ${d[k] === null || d[k] === undefined ? '-' : esc(String(d[k]))}`).join(' &nbsp; ');
+  const one = (t) => by(t).map(a => isImgFile(a)
+    ? `<a href="${esc(a.file_path)}" target="_blank" rel="noopener"><img src="${esc(a.file_path)}" alt="" style="height:48px;vertical-align:middle;border:1px solid var(--border);border-radius:4px;margin-right:6px;">${esc(a.original_name)}</a>`
+    : `<a href="${esc(a.file_path)}" target="_blank" rel="noopener" download>${esc(a.original_name)}</a>`).join('') || '<span class="muted">-</span>';
+  const photos = by('vehicle_photo');
+  return `<div class="disp-step2" style="margin:6px 0;font-size:13px;">
+    <div><b>Packing &amp; Loading</b></div>
+    <div style="margin:2px 0;">${measures}</div>
+    <div><b>Packing List (Excel):</b> ${one('packing_list_xlsx')} &nbsp; <b>Weighment Receipt:</b> ${one('weighment_receipt')}</div>
+    <details style="margin-top:4px;"><summary style="cursor:pointer;"><b>Vehicle Pictures (${photos.length})</b></summary>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">${photos.map(a => `<a href="${esc(a.file_path)}" target="_blank" rel="noopener" title="${esc(a.original_name)}"><img src="${esc(a.file_path)}" alt="${esc(a.original_name)}" style="height:80px;border:1px solid var(--border);border-radius:4px;"></a>`).join('') || '<span class="muted">None uploaded</span>'}</div>
+    </details></div>`;
+}
+// Pre-upload check. Images up to 15 MB are sent and shrunk to 1 MB by the server; everything else must already fit.
+function step2FileCheck(kind, file) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!kind.exts.includes(ext)) return `${file.name}: only ${kind.exts.map(x => '.' + x).join(', ')} files are accepted.`;
+  if (file.size > STEP2_LIMIT && !(kind.image && ext !== 'pdf' && file.size <= 15 * STEP2_LIMIT)) {
+    return `${file.name} is ${(file.size / STEP2_LIMIT).toFixed(1)} MB - the limit is 1 MB. Reduce the file size and try again.`;
+  }
+  return '';
+}
+async function renderPackingLoading(id) {
+  const box = document.getElementById('pl-body');
+  if (!box) return;
+  const [{ dispatch: d }, atts] = await Promise.all([api(`/sales/dispatches/${id}`), api(`/attachments/fg_dispatch/${id}`)]);
+  const by = (t) => atts.filter(a => a.document_type === t);
+  const slot = (tag, multi) => {
+    const k = STEP2_KINDS[tag], list = by(tag);
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--border);">
+      <label>${k.label} <span class="muted">(max 1 MB${k.image ? '; large photos are shrunk automatically' : ''})</span></label>
+      ${list.map(a => `<div style="display:flex;gap:8px;align-items:center;font-size:13px;margin:3px 0;">
+        ${isImgFile(a) ? `<img src="${esc(a.file_path)}" alt="" style="height:40px;border:1px solid var(--border);border-radius:4px;">` : ''}
+        <a href="${esc(a.file_path)}" target="_blank" rel="noopener" download>${esc(a.original_name)}</a>
+        <button class="btn small outline" type="button" onclick="removeStep2File(${id}, ${a.id})">Remove</button></div>`).join('') || '<div class="muted" style="font-size:13px;">No file yet</div>'}
+      <label class="btn small outline" style="display:inline-block;margin:4px 0 0;cursor:pointer;">${list.length && !multi ? 'Replace' : multi ? 'Add Photos' : 'Upload'}
+        <input type="file" accept="${k.accept}" ${multi ? 'multiple' : ''} style="display:none;" onchange="uploadStep2Files(${id}, '${tag}', this)"></label>
+      <div id="pl-msg-${tag}" style="font-size:12px;color:var(--red);"></div></div>`;
+  };
+  box.innerHTML = `
+    <div class="form-grid" style="margin-bottom:6px;">
+      ${STEP2_MEASURES.map(([k, l]) => `<div><label>${l}</label><input id="pl-${k}" type="number" min="0" step="any" value="${d[k] === null || d[k] === undefined ? '' : esc(d[k])}"></div>`).join('')}
+    </div>
+    <div class="hig-savebar" style="margin-bottom:8px;"><button type="button" class="btn" id="pl-save" onclick="saveLoadingDetails(${id})">Save Measurements</button></div>
+    ${slot('packing_list_xlsx', false)}${slot('vehicle_photo', true)}${slot('weighment_receipt', false)}`;
+}
+window.openPackingLoading = (id, dispatchNo) => {
+  openAppModal('Step 2: Packing & Loading - ' + dispatchNo, `<p class="muted">Files upload as soon as you pick them. Measurements are saved with the button. All files are limited to 1 MB.</p><div id="pl-body"><p class="muted">Loading...</p></div>`);
+  renderPackingLoading(id).catch(e => alert(e.message));
+};
+window.saveLoadingDetails = async (id) => {
+  try {
+    const body = {};
+    STEP2_MEASURES.forEach(([k]) => { body[k] = val('pl-' + k); });
+    await api(`/sales/dispatches/${id}/loading-details`, { method: 'POST', body: JSON.stringify(body) });
+    confirmSavedThenClose('pl-save', 'fg-dispatches');
+  } catch (e) { alert(e.message); }
+};
+window.uploadStep2Files = async (id, tag, input) => {
+  const files = [...input.files];
+  input.value = '';
+  const errs = [];
+  for (const f of files) {
+    const bad = step2FileCheck(STEP2_KINDS[tag], f);
+    if (bad) { errs.push(bad); continue; }
+    try {
+      const fd = new FormData(); fd.append('file', f);
+      await apiUpload(`/sales/dispatches/${id}/step2-files/${tag}`, fd, 'POST');
+    } catch (e) { errs.push(f.name + ': ' + e.message); }
+  }
+  await renderPackingLoading(id);
+  const m = document.getElementById('pl-msg-' + tag);
+  if (m) m.innerHTML = errs.map(esc).join('<br>');
+};
+window.removeStep2File = async (id, attId) => {
+  if (!confirm('Remove this file?')) return;
+  try { await api(`/sales/dispatches/${id}/step2-files/${attId}`, { method: 'DELETE' }); await renderPackingLoading(id); }
+  catch (e) { alert(e.message); }
 };
 const DISPATCH_DOC_SLOTS = [
   { tag: 'invoice_file', btn: 'Upload Invoice PDF', fields: [['udi-invoice', 'Invoice Number', 'invoice_number']] },

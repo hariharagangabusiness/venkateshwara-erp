@@ -1590,6 +1590,11 @@ const MIGRATIONS = [
   `ALTER TABLE fg_dispatches ADD COLUMN insurance_number TEXT`,
   // Dispatcher's internal remarks for approvers - never printed or sent to the customer.
   `ALTER TABLE fg_dispatches ADD COLUMN dispatch_notes TEXT`,
+  // Step 2 loading measurements (mm / kg), nullable: filled after the truck is loaded.
+  `ALTER TABLE fg_dispatches ADD COLUMN load_length_mm REAL`,
+  `ALTER TABLE fg_dispatches ADD COLUMN load_width_mm REAL`,
+  `ALTER TABLE fg_dispatches ADD COLUMN load_height_mm REAL`,
+  `ALTER TABLE fg_dispatches ADD COLUMN load_weight_kg REAL`,
   `CREATE TABLE IF NOT EXISTS offer_annexures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     offer_id INTEGER NOT NULL REFERENCES offers(id),

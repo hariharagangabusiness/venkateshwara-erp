@@ -10,6 +10,8 @@ const { generateAnnexurePdf, pickGaDrawing } = require('../lib/annexurePdf');
 const { createJobCardsForProject } = require('../lib/pipeline');
 const { localDateTimeStr, localDateFromValue, localDateStr } = require('../lib/dateUtil');
 const { resolveUploadPath } = require('../lib/paths');
+const { makeUpload } = require('../lib/upload');
+const { compressImageToLimit } = require('../lib/imageCompress');
 const { recomputePoTermsStatus } = require('../lib/poTerms');
 const { getCompanySettings, getEmailChannel, getWorkflowChannel } = require('../lib/settings');
 const ANNEXURE_FIXED_CC = 'anand1917@venkateshwaraengineers.com';
@@ -1478,6 +1480,7 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
     WHERE fdi.dispatch_id = ? ORDER BY fdi.sort_order, fdi.id
   `).all(d.id);
   const lineSummary = lines.map(l => `${l.description} x ${l.quantity}${l.unit ? ' ' + l.unit : ''}`).join('; ') || 'no lines';
+  const step2Files = [];
   const result = db.transaction(() => {
     const approvalIds = db.prepare(`SELECT id FROM approvals WHERE entity_type = 'fg_dispatch' AND entity_id = ?`).all(d.id).map(r => r.id);
     if (d.approval_id && !approvalIds.includes(d.approval_id)) approvalIds.push(d.approval_id);
@@ -1487,6 +1490,7 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
       : null;
     db.prepare('DELETE FROM fg_dispatch_items WHERE dispatch_id = ?').run(d.id);
     db.prepare('DELETE FROM fg_dispatch_emails WHERE dispatch_id = ?').run(d.id);
+    step2Files.push(...db.prepare(`SELECT file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type IN (${STEP2_TAG_LIST.map(() => '?').join(',')})`).all(d.id, ...STEP2_TAG_LIST).map(r => r.file_path));
     db.prepare(`DELETE FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ?`).run(d.id);
     db.prepare('DELETE FROM fg_dispatches WHERE id = ?').run(d.id);
     approvalIds.forEach(id => {
@@ -1505,6 +1509,7 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
     audit.run(req.user.id, 'dispatch_deleted', 'fg_dispatch', d.id, `${d.order_no}: ${details}`);
     return { orderStatus, jobCards };
   })();
+  step2Files.forEach(f => dropFile(resolveUploadPath(f))); // Step 2 files go with the dispatch (the older document slots keep theirs)
   res.json({ ok: true, dispatch_no: d.dispatch_no, order_no: d.order_no, previous_status: d.status, previous_order_status: d.order_status,
     order_status: result.orderStatus, job_cards_reopened: result.jobCards.reopened, job_cards_kept: result.jobCards.kept });
 });
@@ -1562,6 +1567,87 @@ router.post('/dispatches/:id/finalize-logistics', requirePermission('sales_order
   if (req.body && req.body.dispatch_notes !== undefined && notes && notes.length > DISPATCH_NOTES_MAX) return res.status(400).json({ error: DISPATCH_NOTES_TOO_LONG });
   db.prepare(`UPDATE fg_dispatches SET invoice_number = ?, eway_bill_no = ?, vehicle_no = ?, transporter_name = ?, insurance_number = ?, dispatch_notes = ? WHERE id = ?`)
     .run(t('invoice_number'), t('eway_bill_no'), t('vehicle_no'), t('transporter_name'), t('insurance_number'), notes, dispatch.id);
+  res.json({ ok: true });
+});
+// ---- Step 2: Packing & Loading (2026-12-16) ----
+// Loading measurements (mm / kg) plus three attachment kinds, each capped at 1 MB. These tags are NOT in the generic
+// attachments route's VALID_DOCUMENT_TYPES on purpose, so the 1 MB rule cannot be bypassed through it.
+const STEP2_MAX_BYTES = 1024 * 1024;
+const STEP2_TAGS = {
+  packing_list_xlsx: { exts: ['.xlsx', '.xls', '.csv'], multi: false, label: 'Packing list' },
+  vehicle_photo: { exts: ['.jpg', '.jpeg', '.png', '.webp'], multi: true, label: 'Vehicle photo' },
+  weighment_receipt: { exts: ['.pdf', '.jpg', '.jpeg', '.png', '.webp'], multi: false, label: 'Weighment receipt' },
+};
+const STEP2_MAX_PHOTOS = 10;
+const STEP2_TAG_LIST = Object.keys(STEP2_TAGS);
+// Multer's ceiling is only a disk guard (phone photos are shrunk to 1 MB below); the 1 MB rule is enforced per file in the handler.
+const step2Upload = makeUpload('attachments', 15).single('file');
+const tooBig = (name, bytes) => `${name} is ${(bytes / 1048576).toFixed(1)} MB - the limit is 1 MB. Reduce the file size and upload it again.`;
+const dropFile = (p) => { try { fs.unlinkSync(p); } catch (e) { /* already gone */ } };
+router.post('/dispatches/:id/loading-details', requirePermission('sales_order.manage'), (req, res) => {
+  const d = db.prepare('SELECT * FROM fg_dispatches WHERE id = ?').get(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Not found' });
+  if (['Cancelled', 'Rejected'].includes(d.status)) return res.status(400).json({ error: `This dispatch is ${d.status} and cannot be updated.` });
+  const out = {};
+  for (const [k, label] of [['load_length_mm', 'Total length'], ['load_width_mm', 'Total width'], ['load_height_mm', 'Total height'], ['load_weight_kg', 'Total weight']]) {
+    const v = req.body && req.body[k];
+    // blank never overwrites a stored value
+    if (v === undefined || v === null || String(v).trim() === '') { out[k] = d[k]; continue; }
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 1e9) return res.status(400).json({ error: `${label} must be a positive number.` });
+    out[k] = n;
+  }
+  db.prepare('UPDATE fg_dispatches SET load_length_mm = ?, load_width_mm = ?, load_height_mm = ?, load_weight_kg = ? WHERE id = ?')
+    .run(out.load_length_mm, out.load_width_mm, out.load_height_mm, out.load_weight_kg, d.id);
+  res.json({ ok: true });
+});
+router.post('/dispatches/:id/step2-files/:tag', requirePermission('sales_order.manage'), (req, res) => {
+  step2Upload(req, res, async (mErr) => {
+    const file = req.file;
+    const fail = (code, msg) => { if (file) dropFile(file.path); return res.status(code).json({ error: msg }); };
+    try {
+      if (mErr) return fail(400, mErr.code === 'LIMIT_FILE_SIZE' ? 'File is larger than 15 MB - the limit for this upload is 1 MB.' : mErr.message);
+      const tag = STEP2_TAGS[req.params.tag];
+      if (!tag) return fail(400, 'Unknown upload type.');
+      if (!file) return fail(400, 'No file uploaded.');
+      const d = db.prepare('SELECT id, status FROM fg_dispatches WHERE id = ?').get(req.params.id);
+      if (!d) return fail(404, 'Not found');
+      if (['Cancelled', 'Rejected'].includes(d.status)) return fail(400, `This dispatch is ${d.status} and cannot be updated.`);
+      const ext = path.extname(file.path).toLowerCase();
+      if (!tag.exts.includes(ext)) return fail(400, `${tag.label}: only ${tag.exts.join(', ')} files are accepted.`);
+      let filename = path.basename(file.path);
+      if (file.size > STEP2_MAX_BYTES) {
+        // images are shrunk to fit; documents (Excel / PDF) cannot be, so they are refused
+        if (ext === '.pdf' || ext === '.xlsx' || ext === '.xls' || ext === '.csv') return fail(400, tooBig(file.originalname, file.size));
+        const c = await compressImageToLimit(fs.readFileSync(file.path), STEP2_MAX_BYTES);
+        if (!c) return fail(400, tooBig(file.originalname, file.size) + ' It could not be compressed enough automatically.');
+        filename = path.basename(file.path, ext) + '.jpg';
+        fs.writeFileSync(path.join(path.dirname(file.path), filename), c.buffer);
+        if (filename !== path.basename(file.path)) dropFile(file.path);
+      }
+      const filePath = '/uploads/attachments/' + filename;
+      const stale = [];
+      let id;
+      try {
+        db.transaction(() => {
+          const existing = db.prepare(`SELECT id, file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ?`).all(d.id, req.params.tag);
+          if (tag.multi && existing.length >= STEP2_MAX_PHOTOS) throw Object.assign(new Error(`At most ${STEP2_MAX_PHOTOS} vehicle photos per dispatch - remove one first.`), { http: 400 });
+          if (!tag.multi) for (const old of existing) { stale.push(old.file_path); db.prepare('DELETE FROM attachments WHERE id = ?').run(old.id); }
+          id = db.prepare(`INSERT INTO attachments (entity_type, entity_id, file_path, original_name, uploaded_by, document_type) VALUES ('fg_dispatch',?,?,?,?,?)`)
+            .run(d.id, filePath, file.originalname, req.user.id, req.params.tag).lastInsertRowid;
+        })();
+      } catch (e) { dropFile(resolveUploadPath(filePath)); if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
+      stale.filter(f => f !== filePath).forEach(f => dropFile(resolveUploadPath(f)));
+      res.json({ id, file_path: filePath, document_type: req.params.tag, original_name: file.originalname });
+    } catch (e) { console.error(e); fail(500, e.message); }
+  });
+});
+router.delete('/dispatches/:id/step2-files/:attId', requirePermission('sales_order.manage'), (req, res) => {
+  const a = db.prepare(`SELECT a.*, fd.status FROM attachments a JOIN fg_dispatches fd ON fd.id = a.entity_id WHERE a.id = ? AND a.entity_type = 'fg_dispatch' AND a.entity_id = ?`).get(req.params.attId, req.params.id);
+  if (!a || !STEP2_TAG_LIST.includes(a.document_type)) return res.status(404).json({ error: 'Not found' });
+  if (['Cancelled', 'Rejected'].includes(a.status)) return res.status(400).json({ error: `This dispatch is ${a.status} and cannot be updated.` });
+  db.prepare('DELETE FROM attachments WHERE id = ?').run(a.id);
+  dropFile(resolveUploadPath(a.file_path));
   res.json({ ok: true });
 });
 // Shared by the covering letter and envelope downloads.
@@ -1635,7 +1721,8 @@ router.get('/dispatches/:id/customer-bundle', requireSoAmounts, async (req, res)
       'Content-Disposition': `attachment; filename="${filename}"`,
       'X-Bundle-Included': out.included.join(', '),
       'X-Bundle-Skipped': out.skipped.map(s => `${s.label} (${s.reason})`).join(', '),
-      'Access-Control-Expose-Headers': 'X-Bundle-Included, X-Bundle-Skipped',
+      'X-Bundle-Warning': out.overLimit ? `Bundle is ${(out.size / 1048576).toFixed(1)} MB (over 3 MB)` : '',
+      'Access-Control-Expose-Headers': 'X-Bundle-Included, X-Bundle-Skipped, X-Bundle-Warning',
     });
     res.send(out.buffer);
   } catch (e) {
@@ -1720,6 +1807,9 @@ router.post('/dispatches/:id/send-email', requirePermission('sales_order.manage'
     }
     if (wantBundle) {
       const { out, filename } = await buildCustomerBundle(bundle);
+      if (out.overLimit && !on(req.body.confirm_large_bundle)) {
+        return res.status(409).json({ error: `Bundle is ${(out.size / 1048576).toFixed(1)} MB (over 3 MB). The recipient's mail server may reject it.`, needs_confirm: true });
+      }
       attachments.push({ filename, content: out.buffer, contentType: 'application/pdf' }); names.push(filename);
     }
     // The window is authoritative (it was pre-filled with the channel defaults), so send through the channel directly.
