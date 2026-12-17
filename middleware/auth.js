@@ -87,4 +87,19 @@ function requireRole(...roleNames) {
   };
 }
 
-module.exports = { authRequired, requirePermission, hasPermission, canViewSoAmounts, requireRole, SECRET };
+// Manufacturing (non-Admin) may only work on FG Dispatch Packing & Loading.
+function isManufacturingDispatchOnly(user) {
+  return !!user && user.role_name === 'Manufacturing';
+}
+const MFG_DISPATCH_ALLOWED = [
+  ['GET', /^\/dispatches\/?$/], ['GET', /^\/dispatches\/\d+\/?$/],
+  ['POST', /^\/dispatches\/\d+\/loading-details$/],
+  ['POST', /^\/dispatches\/\d+\/step2-files\/[^/]+$/], ['DELETE', /^\/dispatches\/\d+\/step2-files\/\d+$/],
+];
+// Router-level guard for /sales: blocks every other dispatch route for a Manufacturing user.
+function manufacturingDispatchGuard(req, res, next) {
+  if (!isManufacturingDispatchOnly(req.user) || !/^\/dispatches(\/|$)/.test(req.path)) return next();
+  if (MFG_DISPATCH_ALLOWED.some(([m, re]) => m === req.method && re.test(req.path))) return next();
+  res.status(403).json({ error: 'Manufacturing users can only update Packing & Loading details' });
+}
+module.exports = { isManufacturingDispatchOnly, manufacturingDispatchGuard, authRequired, requirePermission, hasPermission, canViewSoAmounts, requireRole, SECRET };

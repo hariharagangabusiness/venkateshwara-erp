@@ -37,6 +37,7 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function isMfgDispatchOnly() { return !!ME && ME.role === 'Manufacturing'; }
 function has(...codes) { return ME && (ME.role === 'Admin' || codes.some(c => PERMS.has(c))); }
 
 // Mirrors routes/purchase.js's isPurchaseApprover() - "approver" = anyone
