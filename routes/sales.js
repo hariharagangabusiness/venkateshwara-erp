@@ -15,7 +15,7 @@ const { compressImageToLimit } = require('../lib/imageCompress');
 const { recomputePoTermsStatus } = require('../lib/poTerms');
 const { getCompanySettings, getEmailChannel, getWorkflowChannel } = require('../lib/settings');
 const ANNEXURE_FIXED_CC = 'anand1917@venkateshwaraengineers.com';
-const { soLineDispatchableQty, dispatchItemRejectableQty, syncSalesOrderDispatchStatus, markFgDispatchApproved, reopenDispatchJobCards, soPendingExecution, SO_OPEN_STATUSES } = require('../lib/soItems');
+const { soLineDispatchableQty, dispatchItemRejectableQty, syncSalesOrderDispatchStatus, markFgDispatchApproved, reopenDispatchJobCards, soPendingExecution, soDispatchProgress, SO_OPEN_STATUSES } = require('../lib/soItems');
 const { generateFgDispatchPdf, generateTransporterRequestPdf, generateCustomerCoveringLetterPdf, generateEnvelopePdf, assembleCustomerBundle } = require('../lib/fgDispatchPdf');
 const approvals = require('../lib/approvals');
 const { buildDownloadFilename } = require('../lib/downloadFilename');
@@ -363,7 +363,8 @@ router.get('/orders', (req, res) => {
     ORDER BY so.id DESC
   `).all();
   // Pending balance for the list filter and the CSV exports: measured from APPROVED dispatches (soPendingExecution -> soDispatchProgress).
-  res.json(rows.map(o => { const p = soPendingExecution(o); return { ...o, pending_execution: p.open, pending_qty: p.qty, pending_value: p.value }; }));
+  // shipped_summary = per-unit { unit, ordered, shipped (approved dispatches only), balance, awaiting (pending approval) }; [] for an order with no lines.
+  res.json(rows.map(o => { const prog = soDispatchProgress(o.id); const p = soPendingExecution(o, prog); return { ...o, pending_execution: p.open, pending_qty: p.qty, pending_value: p.value, shipped_summary: prog.units }; }));
 });
 // `lines` is optional (Round 2026-10 addition) - an order built without any
 // keeps behaving exactly as before (manual order_value, no items row at
@@ -611,7 +612,8 @@ function soLinePriceLockReason(orderId, itemId) {
 }
 router.get('/orders/:id/items', (req, res) => {
   const items = db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ? ORDER BY sort_order, id').all(req.params.id);
-  res.json(items.map(it => ({ ...it, dispatchable_qty: soLineDispatchableQty(it), price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) })));
+  const prog = soDispatchProgress(Number(req.params.id)), byId = new Map(prog.lines.map(l => [l.id, l]));
+  res.json(items.map(it => { const l = byId.get(it.id) || {}; return { ...it, dispatchable_qty: soLineDispatchableQty(it), shipped_qty: l.shipped || 0, balance_qty: l.balance === undefined ? Number(it.quantity) : l.balance, awaiting_qty: l.awaiting || 0, price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) }; }));
 });
 // The editable Offer-content block for the Edit modal (the order's own copy, else the linked offer's rows).
 router.get('/orders/:id/content', (req, res) => {

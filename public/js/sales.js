@@ -683,9 +683,23 @@ function poTermsBadge(o) {
 // needs a one-row-at-a-time renderer so every group's rows can share one
 // <table>/<thead> instead of each group getting its own independently-sized
 // table (see customerGroupedHTML's own comment above for why that matters).
-const ORDER_LIST_COLUMNS = ['Order No', 'Client', 'Value', 'Status', 'Date', 'Promised Delivery', 'Customer PO', 'Annexure', ''];
+const ORDER_LIST_COLUMNS = ['Order No', 'Client', 'Value', 'Status', 'Shipped / Ordered', 'Date', 'Promised Delivery', 'Customer PO', 'Annexure', ''];
+// Shipped = approved (Dispatched) dispatches only; per unit of measure, never summed across units. units = shipped_summary from GET /sales/orders.
+const soQ = (n) => String(Math.round(Number(n || 0) * 1000) / 1000);
+function soUnitText(u) { return `${soQ(u.shipped)}/${soQ(u.ordered)} ${esc(u.unit)}`; }
+function soShippedBadge(units) {
+  if (!units || !units.length) return '<span class="muted">-</span>';
+  const shipped = units.reduce((n, u) => n + u.shipped, 0), done = units.every(u => u.balance <= 0.0001);
+  const color = done ? '#15803d' : shipped > 0 ? '#b45309' : '#6b7280';
+  const awaiting = units.filter(u => u.awaiting > 0).map(u => `${soQ(u.awaiting)} ${esc(u.unit)}`).join(', ');
+  const full = units.map(u => soUnitText(u)).join(' · ');
+  const shown = units.slice(0, 2).map(soUnitText).join(' · ') + (units.length > 2 ? ` <span class="muted">+${units.length - 2} more</span>` : '');
+  return `<span title="${esc(full.replace(/&amp;/g, '&'))}" style="color:${color};font-weight:600;white-space:nowrap;">${shown}</span>${awaiting ? `<div class="muted" style="font-size:11px;">+${awaiting} awaiting approval</div>` : ''}`;
+}
+// "6 Nos; 20 Kg" for the CSV export.
+function soUnitsPlain(units, key) { return (units || []).map(u => `${soQ(u[key])} ${u.unit}`).join('; '); }
 function orderRowHTML(o) {
-  return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>${soAmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${fmtDMY(o.order_date)}</td>
+  return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>${soAmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${soShippedBadge(o.shipped_summary)}</td><td>${fmtDMY(o.order_date)}</td>
     <td>${soDeliveryBadge(o.promised_delivery_date)}</td>
     <td>${poTermsBadge(o)}</td>
     <td>${actionButtonsCell(o.annexure_path ? `<a class="btn small outline" href="/api/sales/orders/${o.id}/annexure" onclick="return downloadAnnexure(event, ${o.id})">Annex- Word</a> <a class="btn small outline" href="#" onclick="return downloadAnnexure(event, ${o.id}, 'pdf')">Annex- PDF</a>` : `<a class="btn small outline" href="#" onclick="return generateAnnexure(event, ${o.id})">Generate</a>`)}</td>
@@ -701,9 +715,9 @@ function orderRowHTML(o) {
     ${driveLinkHTML(o.workdrive_folder_url)}
     ${ME.role === 'Admin' && o.status === 'Confirmed' ? `<button class="btn small red" type="button" onclick="deleteOrderRow(${o.id})">Delete</button>` : ''}
     `)}</td></tr>
-    <tr id="so-terms-row-${o.id}" style="display:none;"><td colspan="9">${soTermsForm(o)}</td></tr>
-    <tr id="so-po-row-${o.id}" style="display:none;"><td colspan="9"><div id="so-po-body-${o.id}"></div></td></tr>
-    <tr id="so-items-row-${o.id}" style="display:none;"><td colspan="9"><div id="so-items-body-${o.id}"></div></td></tr>`;
+    <tr id="so-terms-row-${o.id}" style="display:none;"><td colspan="10">${soTermsForm(o)}</td></tr>
+    <tr id="so-po-row-${o.id}" style="display:none;"><td colspan="10"><div id="so-po-body-${o.id}"></div></td></tr>
+    <tr id="so-items-row-${o.id}" style="display:none;"><td colspan="10"><div id="so-items-body-${o.id}"></div></td></tr>`;
 }
 window.openSalesOrderHistory = async (id, orderNo) => {
   const log = await api(`/sales/orders/${id}/history`).catch(() => []);
@@ -766,20 +780,28 @@ function soItemLineFieldsHTML(id, it) {
       ${canSoAmt() ? `<div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="${it.gst_rate}"></div>` : ''}
     </div>`;
 }
+// Total Ordered / Shipped / Balance pills, one per unit of measure (items come from GET /orders/:id/items).
+function soItemsSummaryHTML(items) {
+  const m = new Map();
+  items.forEach(it => { const k = (String(it.unit || '').trim() || 'Nos'); const u = m.get(k.toLowerCase()) || { unit: k, o: 0, s: 0, b: 0 }; u.o += Number(it.quantity || 0); u.s += Number(it.shipped_qty || 0); u.b += Number(it.balance_qty || 0); m.set(k.toLowerCase(), u); });
+  if (!m.size) return '';
+  const pill = (label, v, c) => `<span style="display:inline-block;margin-right:8px;padding:3px 10px;border-radius:999px;background:#f3f4f6;font-size:12px;">${label} <b style="color:${c || 'inherit'}">${v}</b></span>`;
+  return `<div style="margin:0 0 8px;">${[...m.values()].map(u => `<div style="margin-bottom:4px;">${pill('Total Ordered', soQ(u.o) + ' ' + esc(u.unit))}${pill('Total Shipped', soQ(u.s) + ' ' + esc(u.unit), '#15803d')}${pill('Balance Remaining', soQ(u.b) + ' ' + esc(u.unit), u.b > 0 ? '#b45309' : '#15803d')}</div>`).join('')}</div>`;
+}
 function renderSOItemsBody(id) {
   const body = document.getElementById(`so-items-body-${id}`);
   if (!body) return;
   const items = SO_ITEMS_CACHE[id] || [];
   const editingItemId = SO_ITEM_EDITING[id];
   body.innerHTML = `
-    ${tableHTML(['Description', 'Qty', 'Unit', 'Rate (₹)', 'Value (₹)', 'HSN', 'GST %', 'Dispatchable', ''], items, it => editingItemId === it.id ? `
-      <tr><td colspan="9">
+    ${soItemsSummaryHTML(items) + tableHTML(['Description', 'Qty', 'Unit', 'Shipped', 'Balance', 'Rate (₹)', 'Value (₹)', 'HSN', 'GST %', 'Dispatchable', ''], items, it => editingItemId === it.id ? `
+      <tr><td colspan="11">
         ${soItemLineFieldsHTML('edit-' + id, it)}
         <button class="btn small" type="button" onclick="saveSOItemEdit(${id},${it.id})">Save</button>
         <button class="btn small outline" type="button" onclick="cancelSOItemEdit(${id})">Cancel</button>
       </td></tr>` : `
-      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${soAmt(it.rate)}</td><td>${soAmt(it.value)}</td>
-      <td>${esc(it.hsn_code)||'-'}</td><td>${canSoAmt() ? it.gst_rate + '%' : '—'}</td><td>${it.dispatchable_qty}</td>
+      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${soQ(it.shipped_qty)}</td><td><b>${soQ(it.balance_qty)}</b></td><td>${soAmt(it.rate)}</td><td>${soAmt(it.value)}</td>
+      <td>${esc(it.hsn_code)||'-'}</td><td>${canSoAmt() ? it.gst_rate + '%' : '—'}</td><td>${it.dispatchable_qty}${it.awaiting_qty > 0 ? `<div class="muted" style="font-size:11px;">${soQ(it.awaiting_qty)} awaiting approval</div>` : ''}</td>
       <td>${actionButtonsCell(`
         <button class="btn small outline" type="button" onclick="startSOItemEdit(${id},${it.id})">Edit</button>
         ${it.dispatchable_qty === it.quantity ? `<button class="btn small outline" type="button" onclick="removeSOItem(${id},${it.id})">Remove</button>` : ''}
@@ -1700,7 +1722,7 @@ PAGES.orders = async (el) => {
 // order_type / pending_execution / pending_qty / pending_value come from GET /sales/orders (soPendingExecution -> soDispatchProgress on the
 // server), so the screen, the filter and both exports share one definition. Pending Qty is blank for an open order with no line items.
 const SO_EXPORT_COLUMNS = ['id', 'order_no', 'client_name', 'order_value', 'status', 'order_date', 'description'];
-const SO_EXPORT_EXTRA = ['Order Status', 'Order Type', 'Pending Qty / Balance', 'Pending Value'];
+const SO_EXPORT_EXTRA = ['Order Status', 'Order Type', 'Pending Qty / Balance', 'Pending Value', 'Shipped Qty', 'Balance Qty'];
 const SO_OPEN_STATUSES = ['Confirmed', 'InProduction', 'PartiallyDispatched'];
 let SO_VIEW = { type: 'All', pendingOnly: false };
 function soFiltered(rows, pendingOnly) {
@@ -1715,7 +1737,7 @@ window.applySOFilters = () => {
   filterList('orders', box ? box.value : '');
 };
 function soExportRows(orders) {
-  return orders.map(o => ({ ...o, 'Order Status': o.status, 'Order Type': o.order_type, 'Pending Qty / Balance': o.pending_qty, 'Pending Value': o.pending_value }));
+  return orders.map(o => ({ ...o, 'Order Status': o.status, 'Order Type': o.order_type, 'Pending Qty / Balance': o.pending_qty, 'Pending Value': o.pending_value, 'Shipped Qty': soUnitsPlain(o.shipped_summary, 'shipped'), 'Balance Qty': soUnitsPlain(o.shipped_summary, 'balance') }));
 }
 // Generate Report = every order (the Order Type choice still applies); Export Pending Orders = only what is still to be executed.
 window.reportOrders = async () => {
