@@ -910,7 +910,22 @@ PAGES['fg-dispatches'] = async (el) => {
       <div id="fg-dispatches-rows"></div>
     `)}`;
   renderDispatchRows(dispatches);
+  if (isMfgDispatchOnly()) {
+    lockDispatchUI(el.querySelector('.panel'));
+    if (dispatches[0]) toggleDispatchDetail(dispatches[0].id);
+  }
 };
+// Manufacturing: everything except Packing & Loading and Details is greyed out (server enforces the same).
+function lockDispatchUI(root) {
+  if (!root || !isMfgDispatchOnly()) return;
+  const tip = 'Restricted to Packing & Loading for Manufacturing';
+  root.querySelectorAll('input,select,textarea,button,a.btn').forEach(x => {
+    const oc = x.getAttribute('onclick') || '';
+    if (/openPackingLoading|toggleDispatchDetail/.test(oc)) return;
+    x.disabled = true; x.removeAttribute('onclick'); x.removeAttribute('href'); x.tabIndex = -1; x.title = tip;
+    x.style.opacity = '.45'; x.style.pointerEvents = 'none'; x.setAttribute('aria-disabled', 'true');
+  });
+}
 function renderDispatchRows(dispatches) {
   document.getElementById('fg-dispatches-rows').innerHTML =
       `${tableHTML(['Dispatch No', 'Order', 'Client', 'Date', 'Status', ''], dispatches, d => `
@@ -928,6 +943,7 @@ function renderDispatchRows(dispatches) {
           ${ME.role === 'Admin' ? `<button class="btn small red" type="button" onclick="openDeleteDispatch(${d.id})">Delete</button>` : ''}
         `)}</td></tr>
         <tr id="disp-detail-row-${d.id}" style="display:none;"><td colspan="6"><div id="disp-detail-${d.id}"></div></td></tr>`)}`;
+  lockDispatchUI(document.getElementById('fg-dispatches-rows'));
 }
 window.submitDispatch = async () => {
   const lines = DISPATCH_LINES.filter(l => l.dispatch_qty > 0).map(l => ({ sales_order_item_id: l.sales_order_item_id, quantity: l.dispatch_qty }));
@@ -958,6 +974,7 @@ window.toggleDispatchDetail = async (id) => {
       ${dispatchStep2HTML(dispatch, atts)}
       ${tableHTML(['Description', 'Qty', 'Unit', 'HSN'], items, it => `<tr><td>${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${esc(it.hsn_code)||'-'}</td></tr>`)}
     </div>`;
+  lockDispatchUI(box);
 };
 // Send Email window (fg_dispatch_send workflow): chip inputs for To / CC / BCC, template picker, attachment choices.
 window.openSendDispatchEmail = async (id) => {

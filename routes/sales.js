@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { db } = require('../db');
 const { EFFECTIVE_HOD_SQL } = require('../lib/hodDelegation');
-const { authRequired, requirePermission, requireRole, canViewSoAmounts } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, canViewSoAmounts, manufacturingDispatchGuard } = require('../middleware/auth');
 const { soAmountMask, requireSoAmounts } = require('../lib/soAmountMask');
 const { generateAnnexureDocx } = require('../lib/annexureDocx');
 const { generateAnnexurePdf, pickGaDrawing } = require('../lib/annexurePdf');
@@ -25,6 +25,7 @@ const { formatDate } = require('../lib/dateFormat');
 const { HEADER_FIELDS, orderContent, saveOrderContent } = require('../lib/soContent');
 const router = express.Router();
 router.use(authRequired);
+router.use(manufacturingDispatchGuard);
 // so.view_amounts: every SO money field in any /sales response is nulled for users without it (leads / analytics / targets handle their own).
 router.use(soAmountMask(['/leads', '/analytics', '/targets']));
 
