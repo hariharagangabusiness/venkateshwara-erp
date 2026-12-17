@@ -391,7 +391,7 @@ window.recordPaymentReceipt = async (clientId) => {
 };
 
 // ---- CSV report helper (used by Leads / Offers / Orders / Clients "Generate Report") ----
-function downloadCSV(filename, rows, columns) {
+function downloadCSV(filename, rows, columns, bom) {
   if (!rows.length) { alert('No records to export yet.'); return; }
   const cols = columns || Object.keys(rows[0]);
   const escCsv = (v) => {
@@ -400,7 +400,7 @@ function downloadCSV(filename, rows, columns) {
     return /[",\n]/.test(s) ? `"${s}"` : s;
   };
   const lines = [cols.join(',')].concat(rows.map(r => cols.map(c => escCsv(r[c])).join(',')));
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([(bom ? '\uFEFF' : '') + lines.join('\n')], { type: 'text/csv;charset=utf-8;' }); // bom: Excel reads UTF-8 (₹, accents) correctly
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
   URL.revokeObjectURL(url);
@@ -781,22 +781,40 @@ function soItemLineFieldsHTML(id, it) {
     </div>`;
 }
 // Total Ordered / Shipped / Balance pills, one per unit of measure (items come from GET /orders/:id/items).
-function soItemsSummaryHTML(items) {
+function soItemsSummaryHTML(items, orderId) {
   const m = new Map();
   items.forEach(it => { const k = (String(it.unit || '').trim() || 'Nos'); const u = m.get(k.toLowerCase()) || { unit: k, o: 0, s: 0, b: 0 }; u.o += Number(it.quantity || 0); u.s += Number(it.shipped_qty || 0); u.b += Number(it.balance_qty || 0); m.set(k.toLowerCase(), u); });
   if (!m.size) return '';
   const pill = (label, v, c) => `<span style="display:inline-block;margin-right:8px;padding:3px 10px;border-radius:999px;background:#f3f4f6;font-size:12px;">${label} <b style="color:${c || 'inherit'}">${v}</b></span>`;
   const sv = items.reduce((n, it) => n + Number(it.shipped_value || 0), 0), bv = items.reduce((n, it) => n + Number(it.balance_value || 0), 0);
   const money = canSoAmt() ? `<div style="margin-bottom:4px;">${pill('Shipped Value', soAmt(sv), '#15803d')}${pill('Balance Value', soAmt(bv), bv > 0 ? '#b45309' : '#15803d')}</div>` : '';
-  return `<div style="margin:0 0 8px;">${money}${[...m.values()].map(u => `<div style="margin-bottom:4px;">${pill('Total Ordered', soQ(u.o) + ' ' + esc(u.unit))}${pill('Total Shipped', soQ(u.s) + ' ' + esc(u.unit), '#15803d')}${pill('Balance Remaining', soQ(u.b) + ' ' + esc(u.unit), u.b > 0 ? '#b45309' : '#15803d')}</div>`).join('')}</div>`;
+  const btn = `<button class="btn small outline" type="button" onclick="exportSOItemsCSV(${orderId})">&#11015; Export Items CSV</button>`;
+  return `<div style="margin:0 0 8px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;"><div>${money}${[...m.values()].map(u => `<div style="margin-bottom:4px;">${pill('Total Ordered', soQ(u.o) + ' ' + esc(u.unit))}${pill('Total Shipped', soQ(u.s) + ' ' + esc(u.unit), '#15803d')}${pill('Balance Remaining', soQ(u.b) + ' ' + esc(u.unit), u.b > 0 ? '#b45309' : '#15803d')}</div>`).join('')}</div>${btn}</div>`;
 }
+// One row per line, built from the data already on screen (items panel cache + list cache), so it matches the display exactly.
+// Money columns stay blank without so.view_amounts (the server already nulls them; canSoAmt() keeps the cells blank regardless).
+window.exportSOItemsCSV = (id) => {
+  const items = SO_ITEMS_CACHE[id] || [];
+  if (!items.length) return;
+  const o = (window.__SO_ORDERS_CACHE || []).find(x => x.id === id) || {};
+  const amt = canSoAmt();
+  const rows = items.map((it, i) => ({
+    'Order No': o.order_no || '', 'Client': o.client_name || '', 'Order Date': o.order_date ? fmtDMY(o.order_date) : '', 'Line #': i + 1,
+    'Item Code': it.item_code || '', 'Description': it.description, 'Unit': it.unit || '', 'Ordered Qty': it.quantity, 'Shipped Qty': it.shipped_qty,
+    'Balance Qty': it.balance_qty, 'Awaiting Approval': it.awaiting_qty, 'Dispatchable': it.dispatchable_qty, 'HSN': it.hsn_code || '',
+    'GST %': amt ? it.gst_rate : '', 'Rate': amt ? it.rate : '', 'Ordered Value': amt ? it.value : '', 'Shipped Value': amt ? it.shipped_value : '', 'Balance Value': amt ? it.balance_value : '',
+  }));
+  const [y, m, d] = localDateStr(new Date()).split('-');
+  const safe = String(o.order_no || 'Order' + id).replace(/[^A-Za-z0-9._-]+/g, '_');
+  downloadCSV(`${safe}_Items_${d}-${m}-${y}.csv`, rows, Object.keys(rows[0]), true);
+};
 function renderSOItemsBody(id) {
   const body = document.getElementById(`so-items-body-${id}`);
   if (!body) return;
   const items = SO_ITEMS_CACHE[id] || [];
   const editingItemId = SO_ITEM_EDITING[id];
   body.innerHTML = `
-    ${soItemsSummaryHTML(items) + tableHTML(['Description', 'Qty', 'Unit', 'Shipped', 'Balance', ...(canSoAmt() ? ['Shipped Val (₹)', 'Balance Val (₹)'] : []), 'Rate (₹)', 'Value (₹)', 'HSN', 'GST %', 'Dispatchable', ''], items, it => editingItemId === it.id ? `
+    ${soItemsSummaryHTML(items, id) + tableHTML(['Description', 'Qty', 'Unit', 'Shipped', 'Balance', ...(canSoAmt() ? ['Shipped Val (₹)', 'Balance Val (₹)'] : []), 'Rate (₹)', 'Value (₹)', 'HSN', 'GST %', 'Dispatchable', ''], items, it => editingItemId === it.id ? `
       <tr><td colspan="${canSoAmt() ? 13 : 11}">
         ${soItemLineFieldsHTML('edit-' + id, it)}
         <button class="btn small" type="button" onclick="saveSOItemEdit(${id},${it.id})">Save</button>
