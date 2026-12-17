@@ -747,6 +747,7 @@ PAGES.users = async (el) => {
   const dlg = await api('/approvals/delegations');
   window.__FREE_EMPLOYEES = freeEmployees;
   window.__USER_ROLES = roles; window.__USER_DEPTS = depts; window.__USER_CACHE = users;
+  setTimeout(() => renderAuditHistoryPanel({ containerId: 'users-history-box', title: 'Users & Roles Change History', sections: ['Users', 'Roles'] }), 0);
   el.innerHTML = `
     <div class="panel"><h3>Add User</h3>
       <div class="form-grid">
@@ -783,7 +784,8 @@ PAGES.users = async (el) => {
         `)}</td></tr>`)}
     `)}
     ${hodDelegationsPanelHTML(dlg)}
-    <div class="panel" id="user-edit-panel" style="display:none;"><h3>Edit User</h3><div id="user-edit-body"></div></div>`;
+    <div class="panel" id="user-edit-panel" style="display:none;"><h3>Edit User</h3><div id="user-edit-body"></div></div>
+    <div id="users-history-box"></div>`;
 };
 // Admin view of HOD out-of-office delegations (collapsed by default); Manage
 // opens the same modal HODs use from My Approvals (openDelegationModal).
@@ -945,6 +947,7 @@ window.unlinkUserEmployee = async (id) => {
 // ---- User Access (Admin only): which pages each role can see ----
 PAGES.access = async (el) => {
   const data = await api('/admin/access');
+  setTimeout(() => renderAuditHistoryPanel({ containerId: 'access-history-box', title: 'User Access, Roles & Permissions Change History', sections: ['User Access', 'Roles'] }), 0);
   el.innerHTML = `
     <div class="panel">
       <h3>Access by User</h3>
@@ -983,7 +986,8 @@ PAGES.access = async (el) => {
         <button class="btn small" style="margin-left:8px;" onclick="saveProjectPlanSparesMode()">Save Scope</button>
       </div>
       <div id="role-perm-body"></div>
-    `)}`;
+    `)}
+    <div id="access-history-box"></div>`;
   const sparesMode = await api('/settings/project-plan-spares-mode');
   document.getElementById('rp-spares-mode').value = sparesMode.mode;
   await renderUserAccessPanel(data.pageCatalog);
@@ -1500,15 +1504,41 @@ window.retryWorkdrive = async () => {
   try { const r = await api('/settings/workdrive/retry-failed', { method: 'POST' }); await navigate('company-settings'); workdriveMsg(`${r.retried} job(s) queued again.`, true); } catch (e) { workdriveMsg(e.message); }
 };
 
-window.loadSettingsHistory = async () => {
-  const box = document.getElementById('sh-table');
+// Reusable Admin audit-history panel (settings_audit_log). Collapsed by default; loads on first expand; search + refresh.
+// sections: array of section names to filter on (empty = all); sectionOptions: show a section dropdown.
+window.renderAuditHistoryPanel = ({ containerId, title, sections = [], defaultCollapsed = true, sectionOptions = null }) => {
+  const box = document.getElementById(containerId);
   if (!box) return;
-  try {
-    const rows = await api('/settings/history?section=' + encodeURIComponent(val('sh-section')) + '&q=' + encodeURIComponent(val('sh-q')));
-    box.innerHTML = rows.length ? tableHTML(['When', 'Section', 'Setting / Area', 'Change', 'Changed By'], rows, r => `
-      <tr><td>${fmtDMY(r.changed_at, true)}</td><td>${esc(r.section)}</td><td>${esc(r.setting_key) || '-'}</td><td style="white-space:pre-wrap;word-break:break-word;">${esc(r.summary).replace(/; /g, '<br>')}</td><td>${esc(r.changed_by_name) || '-'}</td></tr>`)
-      : '<p class="muted">No settings changes recorded yet.</p>';
-  } catch (e) { box.textContent = e.message; }
+  const key = 'audit-' + containerId;
+  if (!defaultCollapsed && loadExpandedPanels()[key] === undefined) { const ex = loadExpandedPanels(); ex[key] = true; saveExpandedPanels(ex); }
+  box.innerHTML = collapsiblePanel(key, esc(title), `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
+      ${sectionOptions ? `<select id="${key}-sec"><option value="">All sections</option>${sectionOptions.map(x => `<option>${esc(x)}</option>`).join('')}</select>` : ''}
+      <input id="${key}-q" placeholder="Search role, user, who changed it..." style="min-width:240px;">
+      <button class="btn small outline" type="button" id="${key}-refresh">Refresh</button>
+    </div>
+    <div id="${key}-table" class="muted">Loading...</div>`);
+  const load = async () => {
+    const tbl = document.getElementById(key + '-table');
+    if (!tbl) return;
+    const secSel = document.getElementById(key + '-sec');
+    const sec = secSel && secSel.value ? secSel.value : sections.join(',');
+    try {
+      const rows = await api('/settings/history?section=' + encodeURIComponent(sec) + '&q=' + encodeURIComponent(document.getElementById(key + '-q').value));
+      tbl.innerHTML = rows.length ? tableHTML(['When', 'Changed By', 'Area', 'Target', 'Change Details'], rows, r => `
+        <tr><td>${fmtDMY(r.changed_at, true)}</td><td>${esc(r.changed_by_name) || '-'}${r.changed_by_username ? ` <span class="muted">(${esc(r.changed_by_username)})</span>` : ''}</td><td>${esc(r.section)}</td><td>${esc(r.setting_key) || '-'}</td><td style="white-space:pre-wrap;word-break:break-word;">${esc(r.summary).replace(/; /g, '<br>')}</td></tr>`)
+        : '<p class="muted">No changes recorded yet.</p>';
+    } catch (e) { tbl.textContent = e.message; }
+  };
+  let loaded = false;
+  const ensure = () => { if (!loaded) { loaded = true; load(); } };
+  const panel = document.getElementById('cp-' + key);
+  panel.querySelector('.panel-head').addEventListener('click', () => { if (!panel.classList.contains('collapsed')) ensure(); });
+  document.getElementById(key + '-refresh').onclick = () => { loaded = true; load(); };
+  document.getElementById(key + '-q').oninput = () => { clearTimeout(window.__ahT); window.__ahT = setTimeout(() => { loaded = true; load(); }, 300); };
+  const secSel = document.getElementById(key + '-sec');
+  if (secSel) secSel.onchange = () => { loaded = true; load(); };
+  if (!panel.classList.contains('collapsed')) ensure();
 };
 PAGES['company-settings'] = async (el) => {
   const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest, workdrive] = await Promise.all([
@@ -1533,15 +1563,9 @@ PAGES['company-settings'] = async (el) => {
   // share a label with a static group (e.g. "Purchase").
   const sidebarGroupLabels = Array.from(new Set([...NAV.map(g => g.group), ...departments.map(d => d.name)]));
   const sidebarGroupOrder = resolvePanelOrder(sidebarOrderResp.order, sidebarGroupLabels);
-  setTimeout(loadSettingsHistory, 0);
+  setTimeout(() => renderAuditHistoryPanel({ containerId: 'settings-history-box', title: 'Settings Change History', sectionOptions: ['Company & Letterhead', 'Email & Workflows', 'Purchase Settings', 'Service Settings', 'Offer Governance', 'Approval Matrix', 'Templates', 'Users', 'Roles', 'User Access', 'WorkDrive', 'Backups', 'Finance Settings', 'Other Settings'] }), 0);
   el.innerHTML = `
-    ${collapsiblePanel('settings-history', 'Settings Change History', `
-      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
-        <select id="sh-section" onchange="loadSettingsHistory()"><option value="">All sections</option>${['Company & Letterhead', 'Email & Workflows', 'Purchase Settings', 'Service Settings', 'Offer Governance', 'Approval Matrix', 'Templates', 'User Access / Role Permissions', 'WorkDrive', 'Backups', 'Finance Settings', 'Other Settings'].map(x => `<option>${esc(x)}</option>`).join('')}</select>
-        <input id="sh-q" placeholder="Search changes, user..." oninput="clearTimeout(window.__shT); window.__shT = setTimeout(loadSettingsHistory, 300)" style="min-width:220px;">
-      </div>
-      <div id="sh-table" class="muted">Loading...</div>
-    `)}
+    <div id="settings-history-box"></div>
     ${collapsiblePanel('company-details', 'Company Details', `
       <div class="form-grid">
         <div><label>Legal Name</label><input id="cs-legal" value="${esc(company.legal_name)}"></div>
