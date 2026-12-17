@@ -786,7 +786,9 @@ function soItemsSummaryHTML(items) {
   items.forEach(it => { const k = (String(it.unit || '').trim() || 'Nos'); const u = m.get(k.toLowerCase()) || { unit: k, o: 0, s: 0, b: 0 }; u.o += Number(it.quantity || 0); u.s += Number(it.shipped_qty || 0); u.b += Number(it.balance_qty || 0); m.set(k.toLowerCase(), u); });
   if (!m.size) return '';
   const pill = (label, v, c) => `<span style="display:inline-block;margin-right:8px;padding:3px 10px;border-radius:999px;background:#f3f4f6;font-size:12px;">${label} <b style="color:${c || 'inherit'}">${v}</b></span>`;
-  return `<div style="margin:0 0 8px;">${[...m.values()].map(u => `<div style="margin-bottom:4px;">${pill('Total Ordered', soQ(u.o) + ' ' + esc(u.unit))}${pill('Total Shipped', soQ(u.s) + ' ' + esc(u.unit), '#15803d')}${pill('Balance Remaining', soQ(u.b) + ' ' + esc(u.unit), u.b > 0 ? '#b45309' : '#15803d')}</div>`).join('')}</div>`;
+  const sv = items.reduce((n, it) => n + Number(it.shipped_value || 0), 0), bv = items.reduce((n, it) => n + Number(it.balance_value || 0), 0);
+  const money = canSoAmt() ? `<div style="margin-bottom:4px;">${pill('Shipped Value', soAmt(sv), '#15803d')}${pill('Balance Value', soAmt(bv), bv > 0 ? '#b45309' : '#15803d')}</div>` : '';
+  return `<div style="margin:0 0 8px;">${money}${[...m.values()].map(u => `<div style="margin-bottom:4px;">${pill('Total Ordered', soQ(u.o) + ' ' + esc(u.unit))}${pill('Total Shipped', soQ(u.s) + ' ' + esc(u.unit), '#15803d')}${pill('Balance Remaining', soQ(u.b) + ' ' + esc(u.unit), u.b > 0 ? '#b45309' : '#15803d')}</div>`).join('')}</div>`;
 }
 function renderSOItemsBody(id) {
   const body = document.getElementById(`so-items-body-${id}`);
@@ -794,13 +796,13 @@ function renderSOItemsBody(id) {
   const items = SO_ITEMS_CACHE[id] || [];
   const editingItemId = SO_ITEM_EDITING[id];
   body.innerHTML = `
-    ${soItemsSummaryHTML(items) + tableHTML(['Description', 'Qty', 'Unit', 'Shipped', 'Balance', 'Rate (₹)', 'Value (₹)', 'HSN', 'GST %', 'Dispatchable', ''], items, it => editingItemId === it.id ? `
-      <tr><td colspan="11">
+    ${soItemsSummaryHTML(items) + tableHTML(['Description', 'Qty', 'Unit', 'Shipped', 'Balance', ...(canSoAmt() ? ['Shipped Val (₹)', 'Balance Val (₹)'] : []), 'Rate (₹)', 'Value (₹)', 'HSN', 'GST %', 'Dispatchable', ''], items, it => editingItemId === it.id ? `
+      <tr><td colspan="${canSoAmt() ? 13 : 11}">
         ${soItemLineFieldsHTML('edit-' + id, it)}
         <button class="btn small" type="button" onclick="saveSOItemEdit(${id},${it.id})">Save</button>
         <button class="btn small outline" type="button" onclick="cancelSOItemEdit(${id})">Cancel</button>
       </td></tr>` : `
-      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${soQ(it.shipped_qty)}</td><td><b>${soQ(it.balance_qty)}</b></td><td>${soAmt(it.rate)}</td><td>${soAmt(it.value)}</td>
+      <tr><td style="white-space:pre-wrap;">${esc(it.description)}</td><td>${it.quantity}</td><td>${esc(it.unit)}</td><td>${soQ(it.shipped_qty)}</td><td><b>${soQ(it.balance_qty)}</b></td>${canSoAmt() ? `<td>${soAmt(it.shipped_value)}</td><td>${soAmt(it.balance_value)}</td>` : ''}<td>${soAmt(it.rate)}</td><td>${soAmt(it.value)}</td>
       <td>${esc(it.hsn_code)||'-'}</td><td>${canSoAmt() ? it.gst_rate + '%' : '—'}</td><td>${it.dispatchable_qty}${it.awaiting_qty > 0 ? `<div class="muted" style="font-size:11px;">${soQ(it.awaiting_qty)} awaiting approval</div>` : ''}</td>
       <td>${actionButtonsCell(`
         <button class="btn small outline" type="button" onclick="startSOItemEdit(${id},${it.id})">Edit</button>
@@ -1722,7 +1724,7 @@ PAGES.orders = async (el) => {
 // order_type / pending_execution / pending_qty / pending_value come from GET /sales/orders (soPendingExecution -> soDispatchProgress on the
 // server), so the screen, the filter and both exports share one definition. Pending Qty is blank for an open order with no line items.
 const SO_EXPORT_COLUMNS = ['id', 'order_no', 'client_name', 'order_value', 'status', 'order_date', 'description'];
-const SO_EXPORT_EXTRA = ['Order Status', 'Order Type', 'Pending Qty / Balance', 'Pending Value', 'Shipped Qty', 'Balance Qty'];
+const SO_EXPORT_EXTRA = ['Order Status', 'Order Type', 'Pending Qty / Balance', 'Pending Value', 'Shipped Qty', 'Balance Qty', 'Shipped Value', 'Balance Value'];
 const SO_OPEN_STATUSES = ['Confirmed', 'InProduction', 'PartiallyDispatched'];
 let SO_VIEW = { type: 'All', pendingOnly: false };
 function soFiltered(rows, pendingOnly) {
@@ -1737,7 +1739,7 @@ window.applySOFilters = () => {
   filterList('orders', box ? box.value : '');
 };
 function soExportRows(orders) {
-  return orders.map(o => ({ ...o, 'Order Status': o.status, 'Order Type': o.order_type, 'Pending Qty / Balance': o.pending_qty, 'Pending Value': o.pending_value, 'Shipped Qty': soUnitsPlain(o.shipped_summary, 'shipped'), 'Balance Qty': soUnitsPlain(o.shipped_summary, 'balance') }));
+  return orders.map(o => ({ ...o, 'Order Status': o.status, 'Order Type': o.order_type, 'Pending Qty / Balance': o.pending_qty, 'Pending Value': o.pending_value, 'Shipped Qty': soUnitsPlain(o.shipped_summary, 'shipped'), 'Balance Qty': soUnitsPlain(o.shipped_summary, 'balance'), 'Shipped Value': o.shipped_value_total, 'Balance Value': o.balance_value_total }));
 }
 // Generate Report = every order (the Order Type choice still applies); Export Pending Orders = only what is still to be executed.
 window.reportOrders = async () => {
