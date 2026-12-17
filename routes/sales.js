@@ -364,7 +364,7 @@ router.get('/orders', (req, res) => {
   `).all();
   // Pending balance for the list filter and the CSV exports: measured from APPROVED dispatches (soPendingExecution -> soDispatchProgress).
   // shipped_summary = per-unit { unit, ordered, shipped (approved dispatches only), balance, awaiting (pending approval) }; [] for an order with no lines.
-  res.json(rows.map(o => { const prog = soDispatchProgress(o.id); const p = soPendingExecution(o, prog); return { ...o, pending_execution: p.open, pending_qty: p.qty, pending_value: p.value, shipped_summary: prog.units }; }));
+  res.json(rows.map(o => { const prog = soDispatchProgress(o.id); const p = soPendingExecution(o, prog); return { ...o, pending_execution: p.open, pending_qty: p.qty, pending_value: p.value, shipped_summary: prog.units, shipped_value_total: prog.shipped_value_total, balance_value_total: prog.balance_value_total }; }));
 });
 // `lines` is optional (Round 2026-10 addition) - an order built without any
 // keeps behaving exactly as before (manual order_value, no items row at
@@ -613,7 +613,7 @@ function soLinePriceLockReason(orderId, itemId) {
 router.get('/orders/:id/items', (req, res) => {
   const items = db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ? ORDER BY sort_order, id').all(req.params.id);
   const prog = soDispatchProgress(Number(req.params.id)), byId = new Map(prog.lines.map(l => [l.id, l]));
-  res.json(items.map(it => { const l = byId.get(it.id) || {}; return { ...it, dispatchable_qty: soLineDispatchableQty(it), shipped_qty: l.shipped || 0, balance_qty: l.balance === undefined ? Number(it.quantity) : l.balance, awaiting_qty: l.awaiting || 0, price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) }; }));
+  res.json(items.map(it => { const l = byId.get(it.id) || {}; return { ...it, dispatchable_qty: soLineDispatchableQty(it), shipped_qty: l.shipped || 0, balance_qty: l.balance === undefined ? Number(it.quantity) : l.balance, awaiting_qty: l.awaiting || 0, shipped_value: l.shipped_value || 0, balance_value: l.balance_value === undefined ? Number(it.quantity || 0) * Number(it.rate || 0) : l.balance_value, price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) }; }));
 });
 // The editable Offer-content block for the Edit modal (the order's own copy, else the linked offer's rows).
 router.get('/orders/:id/content', (req, res) => {
