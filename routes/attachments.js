@@ -21,7 +21,7 @@ const upload = makeUpload('attachments', 15);
 
 const VALID_TYPES = new Set([
   'purchase_request', 'purchase_order', 'purchase_invoice', 'expense_voucher', 'foc_request', 'leave_request', 'salary_advance', 'ticket', 'bank_guarantee',
-  'foreign_payment', 'offer', 'sales_order', 'customer_communication', 'fg_dispatch', 'sale_rejection_mrn', 'grn_reconciliation', 'grn_batches', 'sales_return',
+  'foreign_payment', 'offer', 'sales_order', 'customer_communication', 'fg_dispatch', 'sale_rejection_mrn', 'grn_reconciliation', 'grn_batches', 'sales_return', 'challan',
 ]);
 
 // Free-form category tag, currently only used by foreign_payment uploads
@@ -29,7 +29,7 @@ const VALID_TYPES = new Set([
 // Invoice, Other) - every other entity type leaves this NULL and just
 // doesn't show a category, same as before this column existed.
 const VALID_DOCUMENT_TYPES = new Set(['PaymentAdvice', 'BillOfEntry', 'BillOfLading', 'VendorInvoice', 'ProformaInvoice', 'GADrawing', 'CADFile', 'CustomerPO', 'Other',
-  ...['invoice_file', 'insurance_file', 'eway_bill_file', 'transporter_receipt_file', 'packing_list_file']]);
+  'return_receipt', 'release_letter', ...['invoice_file', 'insurance_file', 'eway_bill_file', 'transporter_receipt_file', 'packing_list_file']]);
 
 // FG Dispatch document slots (2026-10-23): one live file per slot per dispatch -
 // a new upload under the same tag replaces the previous one - and the file is

@@ -3153,7 +3153,8 @@ async function renderChallanList() {
 // receipt) - a challan can be received back across any number of these
 // events over time, each one its own logged history entry.
 window.openRecordReceiptModal = async (id) => {
-  const { challan: c, items } = await api('/purchase/store/challans/' + id);
+  const { challan: c, items, return_receipts } = await api('/purchase/store/challans/' + id);
+  window.__RR_HAS_FILE = (return_receipts || []).length > 0;
   const rows = items.map(it => {
     const returned = Number(it.returned_qty) || 0;
     const remaining = Math.max(0, Number(it.quantity) - returned);
@@ -3165,26 +3166,38 @@ window.openRecordReceiptModal = async (id) => {
   openAppModal('Record Receipt — ' + c.challan_no, `
     <p class="muted">Enter how much of each line is actually being received back this time - defaults to the full outstanding amount, but can be reduced for a genuine short/partial receipt. Received figures accumulate across however many times this is done.</p>
     <div class="hig-entry"><table><thead><tr><th>Description</th><th>Sent</th><th>Already Received</th><th>Outstanding</th><th>Receive Now</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div style="margin-top:10px;"><label>Notes (optional)</label><textarea id="rr-notes" rows="2" style="width:100%;"></textarea></div>
+    <div style="margin-top:10px;"><label>Return Receipt Attachment <span style="color:#c53030;">*</span></label>
+      <input type="file" id="rr-file" accept=".pdf,image/*" required onchange="document.getElementById('rr-warn').style.display='none'">
+      ${window.__RR_HAS_FILE ? `<div class="muted" style="font-size:12px;">A return receipt is already on file for this challan (${return_receipts.map(a => `<a href="${esc(a.file_path)}" target="_blank">${esc(a.original_name || 'receipt')}</a>`).join(', ')}); attaching another is optional.</div>` : ''}</div>
+    <div style="margin-top:10px;"><label>Comments / Remarks</label><textarea id="rr-notes" rows="2" style="width:100%;"></textarea></div>
+    <div id="rr-warn" class="box" style="display:none;margin-top:10px;border-left:4px solid #b45309;background:#fffbeb;color:#92400e;padding:8px 10px;"></div>
     <div class="hig-savebar"><button class="btn" id="rr-save-btn-${id}" onclick="saveRecordReceipt(${id})">Record Receipt</button></div>
   `);
   window.__RR_ITEM_IDS = items.map(it => it.id);
 };
 window.saveRecordReceipt = async (id) => {
   const lines = (window.__RR_ITEM_IDS || []).map(itemId => ({ challan_item_id: itemId, qty: Number(val('rr-qty-' + itemId)) || 0 }));
-  if (!lines.some(l => l.qty > 0)) return alert('Enter at least one quantity to record.');
+  const warn = (msg) => { const w = document.getElementById('rr-warn'); w.textContent = msg; w.style.display = ''; };
+  if (!lines.some(l => l.qty > 0)) return warn('Enter at least one quantity to record.');
+  const file = document.getElementById('rr-file').files[0];
+  if (!file && !window.__RR_HAS_FILE) return warn('Warning: Return receipt is not attached. Please attach the signed return receipt (PDF or image) before recording receipt.');
   try {
-    await api('/purchase/store/challans/' + id + '/receive-back', { method: 'POST', body: JSON.stringify({ lines, notes: val('rr-notes') || null }) });
+    const fd = new FormData();
+    fd.append('lines', JSON.stringify(lines));
+    fd.append('return_comments', val('rr-notes'));
+    if (file) fd.append('file', file);
+    await apiUpload('/purchase/store/challans/' + id + '/receive-back', fd, 'POST');
     confirmSavedThenClose('rr-save-btn-' + id, 'challans');
-  } catch (e) { alert(e.message); }
+  } catch (e) { warn(e.message); }
 };
 window.showChallanReceiveHistory = async (id, challanNo) => {
-  const events = await api('/purchase/store/challans/' + id + '/receive-events');
-  openAppModal('Receipt History — ' + challanNo, events.length ? events.map(e => `
+  const [events, detail] = await Promise.all([api('/purchase/store/challans/' + id + '/receive-events'), api('/purchase/store/challans/' + id)]);
+  const receipts = detail.return_receipts || [];
+  openAppModal('Receipt History — ' + challanNo, (receipts.length ? `<div class="box" style="margin-bottom:10px;"><b>Return Receipt${receipts.length > 1 ? 's' : ''}:</b> ${receipts.map(a => `<a href="${esc(a.file_path)}" target="_blank">${esc(a.original_name || 'receipt')}</a>`).join(', ')}</div>` : '') + (events.length ? events.map(e => `
     <div class="box" style="margin-bottom:10px;"><p style="margin:0 0 4px;"><b>${fmtDMY(e.created_at, true)}</b> &middot; ${esc(e.created_by_name)||'-'}</p>
       <ul style="margin:4px 0;">${e.items.map(it => `<li>${esc(it.description)}: ${it.qty_received}</li>`).join('')}</ul>
       ${e.notes ? `<p class="muted" style="margin:4px 0 0;">${esc(e.notes)}</p>` : ''}
-    </div>`).join('') : '<p class="muted">No receipts recorded yet.</p>');
+    </div>`).join('') : '<p class="muted">No receipts recorded yet.</p>'));
 };
 async function renderChallanReport() {
   const reportEl = document.getElementById('challan-report');

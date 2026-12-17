@@ -1500,6 +1500,16 @@ window.retryWorkdrive = async () => {
   try { const r = await api('/settings/workdrive/retry-failed', { method: 'POST' }); await navigate('company-settings'); workdriveMsg(`${r.retried} job(s) queued again.`, true); } catch (e) { workdriveMsg(e.message); }
 };
 
+window.loadSettingsHistory = async () => {
+  const box = document.getElementById('sh-table');
+  if (!box) return;
+  try {
+    const rows = await api('/settings/history?section=' + encodeURIComponent(val('sh-section')) + '&q=' + encodeURIComponent(val('sh-q')));
+    box.innerHTML = rows.length ? tableHTML(['When', 'Section', 'Setting / Area', 'Change', 'Changed By'], rows, r => `
+      <tr><td>${fmtDMY(r.changed_at, true)}</td><td>${esc(r.section)}</td><td>${esc(r.setting_key) || '-'}</td><td style="white-space:pre-wrap;word-break:break-word;">${esc(r.summary).replace(/; /g, '<br>')}</td><td>${esc(r.changed_by_name) || '-'}</td></tr>`)
+      : '<p class="muted">No settings changes recorded yet.</p>';
+  } catch (e) { box.textContent = e.message; }
+};
 PAGES['company-settings'] = async (el) => {
   const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest, workdrive] = await Promise.all([
     api('/settings/company'), api('/settings/email').catch(() => null),
@@ -1523,7 +1533,15 @@ PAGES['company-settings'] = async (el) => {
   // share a label with a static group (e.g. "Purchase").
   const sidebarGroupLabels = Array.from(new Set([...NAV.map(g => g.group), ...departments.map(d => d.name)]));
   const sidebarGroupOrder = resolvePanelOrder(sidebarOrderResp.order, sidebarGroupLabels);
+  setTimeout(loadSettingsHistory, 0);
   el.innerHTML = `
+    ${collapsiblePanel('settings-history', 'Settings Change History', `
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
+        <select id="sh-section" onchange="loadSettingsHistory()"><option value="">All sections</option>${['Company & Letterhead', 'Email & Workflows', 'Purchase Settings', 'Service Settings', 'Offer Governance', 'Approval Matrix', 'Templates', 'User Access / Role Permissions', 'WorkDrive', 'Backups', 'Finance Settings', 'Other Settings'].map(x => `<option>${esc(x)}</option>`).join('')}</select>
+        <input id="sh-q" placeholder="Search changes, user..." oninput="clearTimeout(window.__shT); window.__shT = setTimeout(loadSettingsHistory, 300)" style="min-width:220px;">
+      </div>
+      <div id="sh-table" class="muted">Loading...</div>
+    `)}
     ${collapsiblePanel('company-details', 'Company Details', `
       <div class="form-grid">
         <div><label>Legal Name</label><input id="cs-legal" value="${esc(company.legal_name)}"></div>

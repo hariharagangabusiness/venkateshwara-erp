@@ -14,6 +14,10 @@ const { LIVE_BG_SQL, reminderDate } = require('../lib/bgStatus');
 const { parseEmailList, getBgLeadDays } = require('../lib/settings');
 const { resolveUploadPath } = require('../lib/paths');
 const { closeSoBgTodos } = require('../lib/soBgReminders');
+const { makeUpload } = require('../lib/upload');
+const proof = require('../lib/proofAttachment');
+const uploadProof = makeUpload('attachments', 15);
+const RELEASE_PROOF_MISSING = 'Warning: Release proof document is not attached. Please attach the bank release letter/proof (PDF or image) before marking as Released.';
 const router = express.Router();
 router.use(authRequired);
 
@@ -204,19 +208,29 @@ router.post('/', canManage, (req, res) => {
 // through PUT /:id below, which is approval-gated; this route used to also
 // accept those same fields with no such gate, which would have let anyone
 // with bg.manage bypass that gate entirely by calling PATCH instead of PUT.
-router.patch('/:id', canManage, (req, res) => {
+router.patch('/:id', canManage, uploadProof.single('file'), async (req, res) => {
+  const fail = (code, error) => { proof.discard(req.file); return res.status(code).json({ error }); };
   const bg = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(req.params.id);
-  if (!bg) return res.status(404).json({ error: 'Not found' });
+  if (!bg) return fail(404, 'Not found');
   const { status } = req.body;
-  if (status === undefined) return res.json({ ok: true });
-  if (!['Active', 'PendingRelease', 'Released'].includes(status)) return res.status(400).json({ error: 'Invalid status.' });
-  if (bg.status === 'Released' && status !== 'Released') return res.status(400).json({ error: 'A released Bank Guarantee is closed and cannot be reopened.' });
+  if (status === undefined) { proof.discard(req.file); return res.json({ ok: true }); }
+  if (!['Active', 'PendingRelease', 'Released'].includes(status)) return fail(400, 'Invalid status.');
+  if (bg.status === 'Released' && status !== 'Released') return fail(400, 'A released Bank Guarantee is closed and cannot be reopened.');
   if (status === 'Released') {
-    db.prepare(`UPDATE bank_guarantees SET status = ?, released_at = ?, released_by = ? WHERE id = ?`)
-      .run(status, localDateTimeStr(), req.user.id, req.params.id);
+    const releaseDate = req.body.release_date || localDateStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(releaseDate) || isNaN(new Date(releaseDate).getTime())) return fail(400, 'Release date is not a valid date.');
+    if (!req.file && !proof.hasAttachment('bank_guarantee', bg.id, 'release_letter')) return fail(400, RELEASE_PROOF_MISSING);
+    if (req.file && proof.badType(req.file)) return fail(400, 'Release proof must be a PDF or an image.');
+    const stored = req.file ? await proof.prepare(req.file) : null;
+    db.transaction(() => {
+      db.prepare(`UPDATE bank_guarantees SET status = ?, released_at = ?, released_by = ?, released_date = ?, release_comments = ? WHERE id = ?`)
+        .run(status, localDateTimeStr(), req.user.id, releaseDate, req.body.release_comments || null, req.params.id);
+      if (req.file) proof.insert(req.file, stored, 'bank_guarantee', bg.id, 'release_letter', req.user.id);
+    })();
     // A released BG has nothing left to remind about; leaving these open kept it in Pending Reminders and the tile count.
     db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ? WHERE bg_id = ? AND status IN ('PendingReview','Verified')`).run(req.user.id, localDateTimeStr(), req.params.id);
   } else {
+    proof.discard(req.file);
     db.prepare(`UPDATE bank_guarantees SET status = ? WHERE id = ?`).run(status, req.params.id);
   }
   res.json({ ok: true });

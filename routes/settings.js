@@ -13,6 +13,14 @@ const { makeUpload } = require('../lib/upload');
 const router = express.Router();
 router.use(authRequired);
 
+const { auditRoutes, history: settingsHistory } = require('../lib/settingsAudit');
+router.use(auditRoutes([
+  { re: /^\/company-addresses/, section: 'Company & Letterhead', key: () => 'Company addresses',
+    snap: () => db.prepare('SELECT * FROM company_addresses ORDER BY id').all().map(a => `${a.address_type} "${a.label || ''}": ${[a.line1, a.city, a.state, a.gstin].filter(Boolean).join(', ')}${a.is_default ? ' [default]' : ''}`) },
+]));
+// Settings Change History (Admin): newest first, capped at 500; optional ?section= and ?q= filters.
+router.get('/history', requireRole('Admin'), (req, res) => res.json(settingsHistory({ section: req.query.section, q: req.query.q })));
+
 const uploadLogo = makeUpload('company', 5, name => 'logo-' + Date.now() + path.extname(name).replace(/[^a-zA-Z0-9.]/g, ''));
 
 router.get('/company', (req, res) => res.json(getCompanySettings()));

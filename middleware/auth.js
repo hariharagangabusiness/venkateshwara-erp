@@ -17,6 +17,7 @@ function authRequired(req, res, next) {
     `).get(payload.id);
     if (!user) return res.status(401).json({ error: 'Invalid session' });
     req.user = applyDelegation(user);
+    require('../lib/settingsAudit').setActor(user);
     // A Supervisor acting as HOD delegate: every change they make is
     // attributed to them with the HOD named (approvals add their own note).
     const note = actingNote(user);
