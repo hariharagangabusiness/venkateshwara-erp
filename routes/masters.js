@@ -670,6 +670,27 @@ router.get('/employees-without-login', requirePermission('user.manage'), (req, r
     ORDER BY e.full_name
   `).all());
 });
+// Users change history (who / when / old -> new). Passwords are never read: a password in the body only flags "Password reset for <name>".
+const { auditRoutes } = require('../lib/settingsAudit');
+const userSnap = (where, arg) => {
+  const u = db.prepare(`SELECT u.username, u.full_name, u.email, u.is_active, u.is_hod, u.is_supervisor, r.name role, d.name department, e.full_name employee
+    FROM users u LEFT JOIN roles r ON r.id = u.role_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN employees e ON e.id = u.employee_id WHERE ${where}`).get(arg);
+  return u ? { Username: u.username, Name: u.full_name, Email: u.email || '(blank)', Role: u.role, Department: u.department || '(none)', HOD: u.is_hod ? 'Yes' : 'No', Supervisor: u.is_supervisor ? 'Yes' : 'No', Status: u.is_active ? 'Active' : 'Inactive', 'Linked employee': u.employee || '(none)' } : null;
+};
+const userDiff = (before, after, req) => {
+  if (!after) return null;
+  const parts = [];
+  if (!before) parts.push('Created user: ' + Object.entries(after).filter(([k, v]) => !['Status', 'Linked employee'].includes(k) && v !== '(none)' && v !== '(blank)').map(([k, v]) => `${k} ${v}`).join(', '));
+  else for (const k of Object.keys(after)) if (before[k] !== after[k]) parts.push(`${k}: ${before[k]} → ${after[k]}`);
+  if (before && req.body && req.body.password) parts.push('Password reset for ' + after.Name);
+  return parts.length ? parts.join('; ') : null;
+};
+router.use(auditRoutes([
+  { re: /^\/users$/, section: 'Users', key: (m, after) => after ? `User: ${after.Name} (${after.Username})` : 'User',
+    snap: (m, req) => (req.method === 'POST' && req.body && req.body.username) ? userSnap('u.username = ?', req.body.username) : null, diff: userDiff },
+  { re: /^\/users\/(\d+)(?:\/(?:toggle|link-employee))?$/, section: 'Users', key: (m, after) => after ? `User: ${after.Name} (${after.Username})` : 'User #' + m[1],
+    snap: m => userSnap('u.id = ?', m[1]), diff: userDiff },
+]));
 router.post('/users', requirePermission('user.manage'), async (req, res) => {
   const bcrypt = require('bcryptjs');
   const { username, password, full_name, email, role_id, department_id, employee_id, is_supervisor, is_hod } = req.body;

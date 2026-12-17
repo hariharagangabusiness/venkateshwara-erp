@@ -9,20 +9,25 @@ router.use(authRequired);
 const { auditRoutes } = require('../lib/settingsAudit');
 const roleName = (id) => (db.prepare('SELECT name FROM roles WHERE id = ?').get(id) || {}).name || ('role ' + id);
 const userName = (id) => (db.prepare('SELECT full_name FROM users WHERE id = ?').get(id) || {}).full_name || ('user ' + id);
-const SEC = 'User Access / Role Permissions';
+const SEC = 'User Access';
+const permLabel = Object.fromEntries(PERMISSION_CATALOG.flatMap(g => g.items.map(i => [i.code, i.label])));
+const pageLabel = Object.fromEntries(PAGE_CATALOG.flatMap(g => g.items.map(i => [i.id, i.label])));
+const pl = (id) => pageLabel[id] || id;
+const permText = (c) => permLabel[c] ? `${permLabel[c]} (${c})` : c;
+const deptName = (id) => (db.prepare('SELECT name FROM departments WHERE id = ?').get(id) || {}).name || 'a department';
 router.use(auditRoutes([
-  { re: /^\/access\/user\/(\d+)$/, section: SEC, key: m => 'Page overrides: ' + userName(m[1]),
-    snap: m => db.prepare('SELECT page_id, access FROM user_page_overrides WHERE user_id = ?').all(m[1]).map(r => r.page_id + ' (' + r.access + ')') },
-  { re: /^\/access\/(\d+)$/, section: SEC, key: m => 'Page access: ' + roleName(m[1]),
-    snap: m => db.prepare('SELECT page_id FROM role_page_access WHERE role_id = ?').all(m[1]).map(r => r.page_id) },
-  { re: /^\/permissions\/(\d+)$/, section: SEC, key: m => 'Permissions: ' + roleName(m[1]),
-    snap: m => db.prepare('SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ?').all(m[1]).map(r => r.code) },
-  { re: /^\/extra-access/, section: SEC, key: () => 'Extra page access',
-    snap: () => db.prepare(`SELECT e.page_id, e.scope, d.name dn, u.full_name un FROM extra_page_access e LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN users u ON u.id = e.user_id`).all().map(r => `${r.page_id} -> ${r.un || r.dn || r.scope}`) },
-  { re: /^\/extra-permission-access/, section: SEC, key: () => 'Extra permission access',
-    snap: () => db.prepare('SELECT * FROM extra_permission_access').all().map(r => JSON.stringify(r).replace(/"id":\d+,?/, '')) },
-  { re: /^\/role-oversight/, section: SEC, key: () => 'Role oversight',
-    snap: () => db.prepare('SELECT * FROM role_oversight').all().map(r => JSON.stringify(r).replace(/"id":\d+,?/, '')) },
+  { re: /^\/access\/user\/(\d+)$/, section: SEC, key: m => 'User: ' + userName(m[1]) + ' (page overrides)',
+    snap: m => db.prepare('SELECT page_id, access FROM user_page_overrides WHERE user_id = ?').all(m[1]).map(r => pl(r.page_id) + ' (' + r.access + ')') },
+  { re: /^\/access\/(\d+)$/, section: SEC, key: m => 'Role: ' + roleName(m[1]) + ' (page access)',
+    snap: m => db.prepare('SELECT page_id FROM role_page_access WHERE role_id = ?').all(m[1]).map(r => pl(r.page_id)) },
+  { re: /^\/permissions\/(\d+)$/, section: SEC, key: m => 'Role: ' + roleName(m[1]) + ' (permissions)',
+    snap: m => db.prepare('SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ?').all(m[1]).map(r => permText(r.code)) },
+  { re: /^\/extra-access/, section: SEC, key: () => 'Extra page access grants',
+    snap: () => db.prepare('SELECT e.page_id, e.scope, e.department_id, u.full_name un FROM extra_page_access e LEFT JOIN users u ON u.id = e.user_id').all().map(r => `${pl(r.page_id)} -> ${r.un || (r.department_id ? deptName(r.department_id) + ' dept' : r.scope)}`) },
+  { re: /^\/extra-permission-access/, section: SEC, key: () => 'Extra permission grants',
+    snap: () => db.prepare('SELECT e.permission_code, e.scope, e.department_id, u.full_name un FROM extra_permission_access e LEFT JOIN users u ON u.id = e.user_id').all().map(r => `${permText(r.permission_code)} -> ${r.un || (r.department_id ? deptName(r.department_id) + ' dept' : r.scope)}`) },
+  { re: /^\/role-oversight/, section: 'Roles', key: () => 'Cross-department oversight',
+    snap: () => db.prepare('SELECT ro.user_id, ro.oversees_role_id FROM role_oversight ro').all().map(r => `${userName(r.user_id)} oversees ${roleName(r.oversees_role_id)}`) },
   { re: /^\/approval-matrix\/(\d+)$/, section: 'Approval Matrix', key: m => 'Chain: ' + ((db.prepare('SELECT * FROM approval_chains WHERE id = ?').get(m[1]) || {}).name || ('#' + m[1])),
     snap: m => db.prepare('SELECT s.step_order, r.name rn, s.min_amount, s.requires_supervisor, s.requires_team_supervisor, s.approver_type FROM approval_chain_steps s LEFT JOIN roles r ON r.id = s.approver_role_id WHERE s.chain_id = ? ORDER BY s.step_order').all(m[1])
       .map(s => `step ${s.step_order}: ${s.approver_type === 'role' ? s.rn : s.approver_type}${s.requires_supervisor ? ' (HOD)' : s.requires_team_supervisor ? ' (Supervisor)' : ''}${s.min_amount ? ' min ' + s.min_amount : ''}`) },

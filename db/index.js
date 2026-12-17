@@ -1994,6 +1994,10 @@ const MIGRATIONS = [
     changed_by_name TEXT,
     changed_at TEXT
   )`,
+  `ALTER TABLE settings_audit_log ADD COLUMN changed_by_username TEXT`,
+  // Fold the old umbrella section into the split sections (idempotent).
+  `UPDATE settings_audit_log SET section = 'Roles' WHERE section = 'User Access / Role Permissions' AND setting_key = 'Role oversight'`,
+  `UPDATE settings_audit_log SET section = 'User Access' WHERE section = 'User Access / Role Permissions'`,
   // Annexure quantity-edit bug (2026-11-19) - for an offer-based order, the
   // Annexure's Scope Of Supply table was always sourced from offer_items (a
   // frozen copy made once at offer-confirm time), never from the order's own
