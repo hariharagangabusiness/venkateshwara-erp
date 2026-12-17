@@ -1982,6 +1982,18 @@ const MIGRATIONS = [
     challan_item_id INTEGER NOT NULL REFERENCES challan_items(id),
     qty_received REAL NOT NULL
   )`,
+  `ALTER TABLE challans ADD COLUMN return_comments TEXT`,
+  `ALTER TABLE bank_guarantees ADD COLUMN release_comments TEXT`,
+  `ALTER TABLE bank_guarantees ADD COLUMN released_date TEXT`,
+  `CREATE TABLE IF NOT EXISTS settings_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    section TEXT NOT NULL,
+    setting_key TEXT,
+    summary TEXT NOT NULL,
+    changed_by INTEGER,
+    changed_by_name TEXT,
+    changed_at TEXT
+  )`,
   // Annexure quantity-edit bug (2026-11-19) - for an offer-based order, the
   // Annexure's Scope Of Supply table was always sourced from offer_items (a
   // frozen copy made once at offer-confirm time), never from the order's own

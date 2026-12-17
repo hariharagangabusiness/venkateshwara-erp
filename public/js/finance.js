@@ -637,7 +637,12 @@ window.toggleBGAttachments = (id) => {
   const row = document.getElementById(`bg-att-row-${id}`);
   const showing = row.style.display !== 'none';
   row.style.display = showing ? 'none' : '';
-  if (!showing) renderAttachmentsWidget('bank_guarantee', id, document.getElementById(`bg-attachments-${id}`));
+  if (!showing) {
+    const bg = (window.__BG_ALL || []).find(b => b.id === id) || {};
+    const rel = bg.status === 'Released' ? `<div style="font-size:13px;margin-bottom:6px;"><b>Released</b> ${esc(bg.released_date || (bg.released_at || '').slice(0, 10))}${bg.release_comments ? ' &middot; ' + esc(bg.release_comments) : ''} <span class="muted">(release letter listed below)</span></div>` : '';
+    document.getElementById(`bg-attachments-${id}`).innerHTML = rel;
+    renderAttachmentsWidget('bank_guarantee', id, document.getElementById(`bg-attachments-${id}`)).then(() => { if (rel) document.getElementById(`bg-attachments-${id}`).insertAdjacentHTML('afterbegin', rel); });
+  }
 };
 window.toggleBGShowReleased = (checked) => {
   window.BG_INCLUDE_RELEASED = checked;
@@ -719,11 +724,33 @@ window.addBG = async () => {
   } catch (e) { alert(e.message); }
 };
 window.releaseBG = async (id) => {
-  if (!confirm('Mark this Bank Guarantee as Released?')) return;
+  const bg = (window.__BG_ALL || []).find(b => b.id === id) || {};
+  const existing = await api(`/attachments/bank_guarantee/${id}`).catch(() => []);
+  window.__BG_REL_HAS_FILE = existing.some(a => a.document_type === 'release_letter');
+  openAppModal('Mark Bank Guarantee Released' + (bg.bg_no ? ' — ' + bg.bg_no : ''), `
+    <div><label>Release Date</label><input type="date" id="bgrel-date" value="${localDateStr(new Date())}"></div>
+    <div style="margin-top:10px;"><label>Release Proof / Bank Letter Attachment <span style="color:#c53030;">*</span></label>
+      <input type="file" id="bgrel-file" accept=".pdf,image/*" required onchange="document.getElementById('bgrel-warn').style.display='none'">
+      ${window.__BG_REL_HAS_FILE ? '<div class="muted" style="font-size:12px;">A release letter is already attached to this BG; attaching another is optional.</div>' : ''}</div>
+    <div style="margin-top:10px;"><label>Comments / Remarks</label><textarea id="bgrel-comments" rows="2" style="width:100%;"></textarea></div>
+    <div id="bgrel-warn" class="box" style="display:none;margin-top:10px;border-left:4px solid #b45309;background:#fffbeb;color:#92400e;padding:8px 10px;"></div>
+    <div class="hig-savebar"><button class="btn" id="bgrel-btn" onclick="submitReleaseBG(${id})">Mark Released</button></div>
+  `);
+};
+window.submitReleaseBG = async (id) => {
+  const warn = (msg) => { const w = document.getElementById('bgrel-warn'); w.textContent = msg; w.style.display = ''; };
+  const file = document.getElementById('bgrel-file').files[0];
+  if (!file && !window.__BG_REL_HAS_FILE) return warn('Warning: Release proof document is not attached. Please attach the bank release letter/proof (PDF or image) before marking as Released.');
   try {
-    await api(`/bg/${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'Released' }) });
+    const fd = new FormData();
+    fd.append('status', 'Released');
+    fd.append('release_date', val('bgrel-date'));
+    fd.append('release_comments', val('bgrel-comments'));
+    if (file) fd.append('file', file);
+    await apiUpload(`/bg/${id}`, fd, 'PATCH');
+    closeAppModal();
     navigate('bg-dashboard');
-  } catch (e) { alert(e.message); }
+  } catch (e) { warn(e.message); }
 };
 // Editing/deleting a BG is approval-gated for anyone but Admin (see
 // routes/bankGuarantees.js) - the form itself is identical either way,

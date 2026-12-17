@@ -28,6 +28,9 @@ router.use(authRequired);
 // Disk storage for quote documents (PDF/image/etc), following the pattern
 // in routes/service.js.
 const uploadQuote = makeUpload('purchase-quotes', 15);
+const uploadProof = makeUpload('attachments', 15);
+const proof = require('../lib/proofAttachment');
+const RETURN_RECEIPT_MISSING = 'Warning: Return receipt is not attached. Please attach the signed return receipt (PDF or image) before recording receipt.';
 
 // ---- Purchase Requests ----
 // Dashboard widget: vendors onboarded vs. vendors with a live, unanswered RFQ
@@ -2641,7 +2644,8 @@ router.get('/store/challans/:id', (req, res) => {
   `).get(req.params.id);
   if (!challan) return res.status(404).json({ error: 'Not found' });
   const items = db.prepare('SELECT * FROM challan_items WHERE challan_id = ? ORDER BY sort_order, id').all(challan.id);
-  res.json({ challan, items });
+  const return_receipts = db.prepare(`SELECT id, file_path, original_name, uploaded_at FROM attachments WHERE entity_type = 'challan' AND entity_id = ? AND document_type = 'return_receipt' ORDER BY id`).all(challan.id);
+  res.json({ challan, items, return_receipts });
 });
 
 // History of every "Record Receipt" event against a returnable challan -
@@ -2861,27 +2865,34 @@ router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) 
 // actually sent (its own quantity). The challan only flips to fully
 // received_back once every line has come back in full, recomputed after
 // every event rather than ever being hand-set.
-router.post('/store/challans/:id/receive-back', requirePermission('store.manage'), (req, res) => {
+router.post('/store/challans/:id/receive-back', requirePermission('store.manage'), uploadProof.single('file'), async (req, res) => {
+  const fail = (code, error) => { proof.discard(req.file); return res.status(code).json({ error }); };
   const existing = db.prepare('SELECT * FROM challans WHERE id = ?').get(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'Not found' });
-  if (!existing.is_returnable) return res.status(400).json({ error: 'This challan is not marked Returnable.' });
-  if (existing.received_back) return res.status(400).json({ error: 'Already fully received back.' });
+  if (!existing) return fail(404, 'Not found');
+  if (!existing.is_returnable) return fail(400, 'This challan is not marked Returnable.');
+  if (existing.received_back) return fail(400, 'Already fully received back.');
   const items = db.prepare('SELECT * FROM challan_items WHERE challan_id = ?').all(existing.id);
-  const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
-  const notes = (req.body && req.body.notes) || null;
+  // multipart sends `lines` as a JSON string
+  let lines = req.body.lines;
+  if (typeof lines === 'string') { try { lines = JSON.parse(lines); } catch (e) { lines = []; } }
+  if (!Array.isArray(lines)) lines = [];
+  const notes = (req.body && (req.body.return_comments || req.body.notes)) || null;
+  if (!req.file && !proof.hasAttachment('challan', existing.id, 'return_receipt')) return fail(400, RETURN_RECEIPT_MISSING);
+  if (req.file && proof.badType(req.file)) return fail(400, 'Return receipt must be a PDF or an image.');
   const toApply = [];
   for (const line of lines) {
     const qty = Number(line.qty) || 0;
     if (qty <= 0) continue;
     const item = items.find(it => it.id === Number(line.challan_item_id));
-    if (!item) return res.status(400).json({ error: 'That line does not belong to this challan.' });
+    if (!item) return fail(400, 'That line does not belong to this challan.');
     const remaining = Number(item.quantity) - (Number(item.returned_qty) || 0);
     if (qty > remaining + 1e-9) {
-      return res.status(400).json({ error: `"${item.description}" only has ${remaining} still outstanding - cannot receive ${qty}.` });
+      return fail(400, `"${item.description}" only has ${remaining} still outstanding - cannot receive ${qty}.`);
     }
     toApply.push({ item, qty });
   }
-  if (!toApply.length) return res.status(400).json({ error: 'Enter at least one quantity to record.' });
+  if (!toApply.length) return fail(400, 'Enter at least one quantity to record.');
+  const stored = req.file ? await proof.prepare(req.file) : null;
   const tx = db.transaction(() => {
     const eventInfo = db.prepare('INSERT INTO challan_receive_events (challan_id, created_by, notes) VALUES (?,?,?)')
       .run(existing.id, req.user.id, notes);
@@ -2901,8 +2912,9 @@ router.post('/store/challans/:id/receive-back', requirePermission('store.manage'
     const fullyReceived = freshItems.every(it => Number(it.returned_qty) >= Number(it.quantity) - 1e-9);
     db.prepare(`UPDATE challans SET received_back = ?,
         received_at = CASE WHEN ? = 1 THEN (datetime('now','localtime')) ELSE received_at END,
-        received_notes = ? WHERE id = ?`)
-      .run(fullyReceived ? 1 : 0, fullyReceived ? 1 : 0, notes || existing.received_notes, existing.id);
+        received_notes = ?, return_comments = COALESCE(?, return_comments) WHERE id = ?`)
+      .run(fullyReceived ? 1 : 0, fullyReceived ? 1 : 0, notes || existing.received_notes, notes, existing.id);
+    if (req.file) proof.insert(req.file, stored, 'challan', existing.id, 'return_receipt', req.user.id);
     return fullyReceived;
   });
   const fullyReceived = tx();
