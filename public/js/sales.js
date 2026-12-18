@@ -942,6 +942,8 @@ PAGES['fg-dispatches'] = async (el) => {
         <div><label>Transporter</label><input id="disp-transporter"></div>
         <div><label>E-Way Bill No</label><input id="disp-eway"></div>
       </div>
+      <div id="disp-extra-trucks"></div>
+      <div style="margin:6px 0;"><button type="button" class="btn small outline" onclick="addNewDispatchTruck()">+ Add Another Truck</button> <span class="muted" style="font-size:12px;">The fields above are Truck 1. Driver, LR and per-truck documents are added later under 3. Update Dispatch Info.</span></div>
       <div id="disp-prior"></div>
       <div id="disp-lines"><p class="muted">Pick a sales order with dispatchable lines.</p></div>
       ${dispatchNotesFieldHTML('disp-notes', '')}
@@ -987,6 +989,19 @@ function renderDispatchRows(dispatches) {
         <tr id="disp-detail-row-${d.id}" style="display:none;"><td colspan="6"><div id="disp-detail-${d.id}"></div></td></tr>`)}`;
   lockDispatchUI(document.getElementById('fg-dispatches-rows'));
 }
+// Extra trucks on the New Dispatch form (Truck 1 is the fixed fields above). Max 10 trucks per dispatch.
+window.addNewDispatchTruck = () => {
+  const box = document.getElementById('disp-extra-trucks');
+  if (box.children.length >= 9) { alert('A dispatch can have at most 10 trucks.'); return; }
+  const n = box.children.length + 2;
+  const row = document.createElement('div');
+  row.className = 'disp-truck-row form-grid';
+  row.style.cssText = 'border-top:1px dashed var(--border);padding-top:8px;margin-top:8px;';
+  row.innerHTML = `<div><label>Truck ${n} - Vehicle No</label><input class="dt-vehicle"></div><div><label>Transporter</label><input class="dt-transporter"></div><div><label>E-Way Bill No</label><input class="dt-eway"></div>
+    <div style="align-self:end;"><button type="button" class="btn small outline" onclick="this.closest('.disp-truck-row').remove(); renumberNewDispatchTrucks()">Remove</button></div>`;
+  box.appendChild(row);
+};
+window.renumberNewDispatchTrucks = () => { [...document.querySelectorAll('#disp-extra-trucks .disp-truck-row')].forEach((r, i) => { r.querySelector('label').textContent = `Truck ${i + 2} - Vehicle No`; }); };
 window.submitDispatch = async () => {
   const lines = DISPATCH_LINES.filter(l => l.dispatch_qty > 0).map(l => ({ sales_order_item_id: l.sales_order_item_id, quantity: l.dispatch_qty }));
   if (!lines.length) { alert('Pick a sales order and at least one line with quantity > 0.'); return; }
@@ -994,6 +1009,10 @@ window.submitDispatch = async () => {
     await api('/sales/dispatches', { method: 'POST', body: JSON.stringify({
       sales_order_id: val('disp-so'), vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'),
       eway_bill_no: val('disp-eway'), dispatch_notes: val('disp-notes'), lines,
+      ...(document.querySelectorAll('#disp-extra-trucks .disp-truck-row').length ? { trucks: [
+        { vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'), eway_bill_no: val('disp-eway') },
+        ...[...document.querySelectorAll('#disp-extra-trucks .disp-truck-row')].map(r => ({ vehicle_no: r.querySelector('.dt-vehicle').value, transporter_name: r.querySelector('.dt-transporter').value, eway_bill_no: r.querySelector('.dt-eway').value })),
+      ] } : {}),
     })});
     alert('Dispatch submitted for approval - Accounts, then Management.');
     navigate('fg-dispatches');
@@ -1101,6 +1120,7 @@ const STEP2_MEASURES = [['load_length_mm', 'Total Length (mm)'], ['load_width_mm
 const isImgFile = (a) => /\.(jpe?g|png|webp)$/i.test(a.file_path);
 // Read-only view shared by the dispatch Details row and the My Approvals drilldown.
 function dispatchStep2HTML(d, atts) {
+  if ((d.trucks || []).length > 1) return dispatchMultiTruckHTML(d, atts);
   const by = (t) => atts.filter(a => a.document_type === t);
   const measures = STEP2_MEASURES.map(([k, l]) => `<b>${esc(l)}:</b> ${d[k] === null || d[k] === undefined ? '-' : esc(String(d[k]))}`).join(' &nbsp; ');
   const one = (t) => by(t).map(a => isImgFile(a)
@@ -1114,6 +1134,29 @@ function dispatchStep2HTML(d, atts) {
     <details style="margin-top:4px;"><summary style="cursor:pointer;"><b>Vehicle Pictures (${photos.length})</b></summary>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">${photos.map(a => `<a href="${esc(a.file_path)}" target="_blank" rel="noopener" title="${esc(a.original_name)}"><img src="${esc(a.file_path)}" alt="${esc(a.original_name)}" style="height:80px;border:1px solid var(--border);border-radius:4px;"></a>`).join('') || '<span class="muted">None uploaded</span>'}</div>
     </details></div>`;
+}
+// Dispatch with 2+ trucks: one block per truck (vehicle, LR, e-Way Bill, load, notes, photos, LR / e-Way Bill copies) + the per-dispatch files.
+function dispatchMultiTruckHTML(d, atts) {
+  const by = (t) => atts.filter(a => a.document_type === t);
+  const link = (a) => isImgFile(a)
+    ? `<a href="${esc(a.file_path)}" target="_blank" rel="noopener" title="${esc(a.original_name)}"><img src="${esc(a.file_path)}" alt="" style="height:56px;border:1px solid var(--border);border-radius:4px;margin:2px;"></a>`
+    : `<a href="${esc(a.file_path)}" target="_blank" rel="noopener" download>${esc(a.original_name)}</a>`;
+  const v = (x) => x === null || x === undefined || x === '' ? '-' : esc(String(x));
+  const one = (t) => by(t).map(link).join(' ') || '<span class="muted">-</span>';
+  return `<div class="disp-step2" style="margin:6px 0;font-size:13px;">
+    <div><b>${d.trucks.length} trucks</b></div>
+    ${d.trucks.map(t => {
+      const files = t.files || [], photos = files.filter(f => f.document_type === 'vehicle_photo'), docs = files.filter(f => f.document_type !== 'vehicle_photo');
+      return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin:6px 0;">
+        <div><b>Truck ${t.truck_seq}</b> &mdash; ${v(t.vehicle_no)} &nbsp; <b>Transporter:</b> ${v(t.transporter_name)} &nbsp; <b>Driver:</b> ${v(t.driver_name)} ${t.driver_phone ? '(' + esc(t.driver_phone) + ')' : ''}</div>
+        <div><b>LR:</b> ${v(t.lr_no)}${t.lr_date ? ' / ' + esc(fmtDMY(t.lr_date)) : ''} &nbsp; <b>E-Way Bill:</b> ${v(t.eway_bill_no)}</div>
+        <div>${STEP2_MEASURES.map(([k, l]) => `<b>${esc(l)}:</b> ${v(t[k])}`).join(' &nbsp; ')}</div>
+        ${t.packing_notes ? `<div style="white-space:pre-wrap;"><b>Packing notes:</b> ${esc(t.packing_notes)}</div>` : ''}
+        ${docs.length ? `<div><b>LR / E-Way Bill copies:</b> ${docs.map(link).join(' ')}</div>` : ''}
+        <details style="margin-top:4px;"><summary style="cursor:pointer;"><b>Vehicle Pictures (${photos.length})</b></summary><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${photos.map(link).join('')}</div></details>
+      </div>`;
+    }).join('')}
+    <div><b>Packing List (Excel):</b> ${one('packing_list_xlsx')} &nbsp; <b>Weighment Receipt:</b> ${one('weighment_receipt')}</div></div>`;
 }
 // Pre-upload check. Images up to 15 MB are sent and shrunk to 1 MB by the server; everything else must already fit.
 function step2FileCheck(kind, file) {
@@ -1129,38 +1172,59 @@ async function renderPackingLoading(id) {
   if (!box) return;
   const [{ dispatch: d }, atts] = await Promise.all([api(`/sales/dispatches/${id}`), api(`/attachments/fg_dispatch/${id}`)]);
   const by = (t) => atts.filter(a => a.document_type === t);
-  const slot = (tag, multi) => {
-    const k = STEP2_KINDS[tag], list = by(tag);
-    return `<div style="padding:10px 0;border-bottom:1px solid var(--border);">
-      <label>${k.label} <span class="muted">(max 1 MB${k.image ? '; large photos are shrunk automatically' : ''})</span></label>
-      ${list.map(a => `<div style="display:flex;gap:8px;align-items:center;font-size:13px;margin:3px 0;">
+  const fileRow = (a, onRemove) => `<div style="display:flex;gap:8px;align-items:center;font-size:13px;margin:3px 0;">
         ${isImgFile(a) ? `<img src="${esc(a.file_path)}" alt="" style="height:40px;border:1px solid var(--border);border-radius:4px;">` : ''}
         <a href="${esc(a.file_path)}" target="_blank" rel="noopener" download>${esc(a.original_name)}</a>
-        <button class="btn small outline" type="button" onclick="removeStep2File(${id}, ${a.id})">Remove</button></div>`).join('') || '<div class="muted" style="font-size:13px;">No file yet</div>'}
+        <button class="btn small outline" type="button" onclick="${onRemove}">Remove</button></div>`;
+  const slot = (tag, multi, truckId, list) => {
+    const k = STEP2_KINDS[tag];
+    list = list || by(tag);
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--border);">
+      <label>${k.label} <span class="muted">(max 1 MB${k.image ? '; large photos are shrunk automatically' : ''}${multi ? '; up to 10 per truck' : ''})</span></label>
+      ${list.map(a => fileRow(a, `removeStep2File(${id}, ${a.id})`)).join('') || '<div class="muted" style="font-size:13px;">No file yet</div>'}
       <label class="btn small outline" style="display:inline-block;margin:4px 0 0;cursor:pointer;">${list.length && !multi ? 'Replace' : multi ? 'Add Photos' : 'Upload'}
-        <input type="file" accept="${k.accept}" ${multi ? 'multiple' : ''} style="display:none;" onchange="uploadStep2Files(${id}, '${tag}', this)"></label>
-      <div id="pl-msg-${tag}" style="font-size:12px;color:var(--red);"></div></div>`;
+        <input type="file" accept="${k.accept}" ${multi ? 'multiple' : ''} style="display:none;" onchange="uploadStep2Files(${id}, '${tag}', this, ${truckId || 0})"></label>
+      <div id="pl-msg-${tag}-${truckId || 0}" style="font-size:12px;color:var(--red);"></div></div>`;
   };
-  box.innerHTML = `
-    <div class="form-grid" style="margin-bottom:6px;">
-      ${STEP2_MEASURES.map(([k, l]) => `<div><label>${l}</label><input id="pl-${k}" type="number" min="0" step="any" value="${d[k] === null || d[k] === undefined ? '' : esc(d[k])}"></div>`).join('')}
-    </div>
-    <div class="hig-savebar" style="margin-bottom:8px;"><button type="button" class="btn" id="pl-save" onclick="saveLoadingDetails(${id})">Save Measurements</button></div>
-    ${slot('packing_list_xlsx', false)}${slot('vehicle_photo', true)}${slot('weighment_receipt', false)}`;
+  const trucks = d.trucks || [];
+  const card = (t, i) => `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><b>Truck ${t.truck_seq}${t.vehicle_no ? ' &mdash; ' + esc(t.vehicle_no) : ''}</b>
+        ${i > 0 ? `<button class="btn small red" type="button" onclick="removeDispatchTruck(${id}, ${t.id})">Remove Truck</button>` : ''}</div>
+      <div class="form-grid" style="margin-bottom:6px;">
+        ${STEP2_MEASURES.map(([k, l]) => `<div><label>${l}</label><input id="pl-${t.id}-${k}" type="number" min="0" step="any" value="${t[k] === null || t[k] === undefined ? '' : esc(t[k])}"></div>`).join('')}
+        <div style="grid-column:1/-1;"><label>Packing notes / items on this truck</label><textarea id="pl-${t.id}-notes" rows="2" maxlength="1000" style="width:100%;box-sizing:border-box;">${esc(t.packing_notes || '')}</textarea></div>
+      </div>
+      <div class="hig-savebar" style="margin-bottom:6px;"><button type="button" class="btn" id="pl-save-${t.id}" onclick="saveLoadingDetails(${id}, ${t.id})">Save Truck ${t.truck_seq}</button></div>
+      ${slot('vehicle_photo', true, t.id, (t.files || []).filter(f => f.document_type === 'vehicle_photo'))}
+    </div>`;
+  box.innerHTML = trucks.map(card).join('') +
+    (trucks.length < 10 ? `<div style="margin:0 0 10px;"><button type="button" class="btn small outline" onclick="addDispatchTruck(${id})">+ Add Truck</button></div>` : '') +
+    `<div style="margin-top:6px;"><b>Whole dispatch</b></div>${slot('packing_list_xlsx', false, 0)}${slot('weighment_receipt', false, 0)}`;
 }
 window.openPackingLoading = (id, dispatchNo) => {
-  openAppModal('Step 2: Packing & Loading - ' + dispatchNo, `<p class="muted">Files upload as soon as you pick them. Measurements are saved with the button. All files are limited to 1 MB.</p><div id="pl-body"><p class="muted">Loading...</p></div>`);
+  openAppModal('Step 2: Packing & Loading - ' + dispatchNo, `<p class="muted">Files upload as soon as you pick them. Measurements and notes are saved per truck with its button. All files are limited to 1 MB.</p><div id="pl-body"><p class="muted">Loading...</p></div>`);
   renderPackingLoading(id).catch(e => alert(e.message));
 };
-window.saveLoadingDetails = async (id) => {
+window.saveLoadingDetails = async (id, truckId) => {
   try {
-    const body = {};
-    STEP2_MEASURES.forEach(([k]) => { body[k] = val('pl-' + k); });
+    const body = { truck_id: truckId };
+    STEP2_MEASURES.forEach(([k]) => { body[k] = val(`pl-${truckId}-${k}`); });
+    body.packing_notes = val(`pl-${truckId}-notes`);
     await api(`/sales/dispatches/${id}/loading-details`, { method: 'POST', body: JSON.stringify(body) });
-    confirmSavedThenClose('pl-save', 'fg-dispatches');
+    const btn = document.getElementById('pl-save-' + truckId);
+    if (btn) { const t = btn.textContent; btn.textContent = 'Saved ✓'; setTimeout(() => { if (btn.isConnected) btn.textContent = t; }, 1500); }
   } catch (e) { alert(e.message); }
 };
-window.uploadStep2Files = async (id, tag, input) => {
+window.addDispatchTruck = async (id) => {
+  try { await api(`/sales/dispatches/${id}/trucks`, { method: 'POST', body: '{}' }); await renderPackingLoading(id); }
+  catch (e) { alert(e.message); }
+};
+window.removeDispatchTruck = async (id, truckId) => {
+  if (!confirm('Remove this truck and its photos / documents?')) return;
+  try { await api(`/sales/dispatches/${id}/trucks/${truckId}`, { method: 'DELETE' }); await renderPackingLoading(id); }
+  catch (e) { alert(e.message); }
+};
+window.uploadStep2Files = async (id, tag, input, truckId) => {
   const files = [...input.files];
   input.value = '';
   const errs = [];
@@ -1169,11 +1233,11 @@ window.uploadStep2Files = async (id, tag, input) => {
     if (bad) { errs.push(bad); continue; }
     try {
       const fd = new FormData(); fd.append('file', f);
-      await apiUpload(`/sales/dispatches/${id}/step2-files/${tag}`, fd, 'POST');
+      await apiUpload(`/sales/dispatches/${id}/step2-files/${tag}${truckId ? '?truck_id=' + truckId : ''}`, fd, 'POST');
     } catch (e) { errs.push(f.name + ': ' + e.message); }
   }
   await renderPackingLoading(id);
-  const m = document.getElementById('pl-msg-' + tag);
+  const m = document.getElementById(`pl-msg-${tag}-${truckId || 0}`);
   if (m) m.innerHTML = errs.map(esc).join('<br>');
 };
 window.removeStep2File = async (id, attId) => {
@@ -1181,47 +1245,103 @@ window.removeStep2File = async (id, attId) => {
   try { await api(`/sales/dispatches/${id}/step2-files/${attId}`, { method: 'DELETE' }); await renderPackingLoading(id); }
   catch (e) { alert(e.message); }
 };
+// Per-dispatch paperwork (invoice, insurance, final packing list); LR copy and e-Way Bill are per truck below.
 const DISPATCH_DOC_SLOTS = [
   { tag: 'invoice_file', btn: 'Upload Invoice PDF', fields: [['udi-invoice', 'Invoice Number', 'invoice_number']] },
   { tag: 'insurance_file', btn: 'Upload Insurance Copy', fields: [['udi-insurance', 'Insurance Number', 'insurance_number']] },
-  { tag: 'eway_bill_file', btn: 'Upload E-Way Bill PDF', fields: [['udi-eway', 'E-Way Bill Number', 'eway_bill_no']] },
-  { tag: 'transporter_receipt_file', btn: 'Upload Transporter Receipt', fields: [['udi-transporter', 'Transporter Name', 'transporter_name'], ['udi-vehicle', 'Vehicle Number', 'vehicle_no']] },
   { tag: 'packing_list_file', btn: 'Upload Final Packing List', fields: [] },
 ];
 function dispatchDocStatusHTML(a) {
   return a ? `<span style="color:var(--green);font-weight:600;">&#10003; ${esc(a.original_name)}</span>` : '<span class="muted">No file yet</span>';
 }
+const UDI_FIELDS = [['vehicle_no', 'Vehicle No'], ['transporter_name', 'Transporter'], ['driver_name', 'Driver Name'], ['driver_phone', 'Driver Phone'], ['lr_no', 'LR No'], ['lr_date', 'LR Date', 'date'], ['eway_bill_no', 'E-Way Bill No']];
 window.openUpdateDispatchInfo = async (id, dispatchNo) => {
   try {
     const [{ dispatch: d }, atts] = await Promise.all([api(`/sales/dispatches/${id}`), api(`/attachments/fg_dispatch/${id}`)]);
-    const latest = (tag) => atts.find(a => a.document_type === tag);
+    const trucks = d.trucks || [];
+    const latest = (tag) => atts.filter(a => a.document_type === tag && !a.truck_id)[0]; // list is newest first
+    const upload = (tag, btn, truckId, cur) => `<div style="display:flex;flex-direction:column;gap:4px;">
+          <label class="btn small outline" style="display:block;text-align:center;margin:0 0 4px;cursor:pointer;">${btn}
+            <input type="file" accept="application/pdf,image/*" style="display:none;" onchange="uploadDispatchDoc(${id}, '${tag}', this, ${truckId || 0})"></label>
+          <div id="udi-ok-${tag}-${truckId || 0}" style="font-size:12px;word-break:break-all;">${dispatchDocStatusHTML(cur)}</div></div>`;
+    const truckCard = (t, i) => {
+      const fl = (tag) => (t.files || []).filter(f => f.document_type === tag).pop();
+      return `<div class="udi-truck" data-truck-id="${t.id}" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><b class="udi-title">Truck ${t.truck_seq}</b>
+          ${i > 0 ? `<button class="btn small red" type="button" onclick="removeInfoTruck(${id}, ${t.id}, this)">Remove Truck</button>` : ''}</div>
+        <div class="form-grid" style="margin:0 0 8px;">${UDI_FIELDS.map(([k, l, ty]) => `<div><label>${l}</label><input id="udi-t${t.id}-${k}" ${ty ? `type="${ty}"` : ''} value="${esc(t[k] || '')}"></div>`).join('')}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">${upload('transporter_receipt_file', 'Upload LR Copy', t.id, fl('transporter_receipt_file'))}${upload('eway_bill_file', 'Upload E-Way Bill PDF', t.id, fl('eway_bill_file'))}</div>
+      </div>`;
+    };
     const row = (slot) => `
       <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,200px);gap:12px 14px;align-items:end;padding:10px 0;border-bottom:1px solid var(--border);">
         <div class="form-grid" style="margin:0;">
           ${slot.fields.map(([fid, label, key]) => `<div><label>${label}</label><input id="${fid}" value="${esc(d[key])}"></div>`).join('') || `<div><label>Final Packing List</label><span class="muted">Document only</span></div>`}
         </div>
-        <div style="display:flex;flex-direction:column;gap:4px;">
-          <label class="btn small outline" style="display:block;text-align:center;margin:0 0 4px;cursor:pointer;">${slot.btn}
-            <input type="file" accept="application/pdf,image/*" style="display:none;" onchange="uploadDispatchDoc(${id}, '${slot.tag}', this)"></label>
-          <div id="udi-ok-${slot.tag}" style="font-size:12px;word-break:break-all;">${dispatchDocStatusHTML(latest(slot.tag))}</div>
-        </div>
+        ${upload(slot.tag, slot.btn, 0, latest(slot.tag))}
       </div>`;
+    window.__UDI_TRUCK_IDS = trucks.map(t => t.id);
+    window.__UDI_DRAFTS = []; window.__UDI_DRAFT_SEQ = 0;
     openAppModal('Update Dispatch Info - ' + dispatchNo, `
-      <p class="muted">Documents upload as soon as you pick them (a new file replaces the previous one for that slot). Use Save for the text fields.</p>
+      <p class="muted">Documents for a saved truck upload as soon as you pick them (a new file replaces the previous one for that slot and truck). A truck added here with + Add Truck is created, with its files, when you press Save.</p>
+      <div id="udi-trucks">${trucks.map(truckCard).join('')}</div>
+      ${isMfgDispatchOnly() ? '' : `<div style="margin:0 0 10px;"><button type="button" class="btn small outline" id="udi-add-truck" onclick="addInfoTruck()">+ Add Truck</button> <span id="udi-cap-note" class="muted" style="font-size:12px;"></span></div>`}
       ${DISPATCH_DOC_SLOTS.map(row).join('')}
       ${dispatchNotesFieldHTML('udi-notes', d.dispatch_notes)}
       <div class="hig-savebar"><button type="button" class="btn" id="udi-save" onclick="saveDispatchInfo(${id})">Save</button></div>`);
+    udiRefreshTrucks();
   } catch (e) { alert(e.message); }
 };
-window.uploadDispatchDoc = async (id, tag, input) => {
+// Renumber the cards and enforce the 10-truck cap on the + Add Truck button.
+function udiRefreshTrucks() {
+  const cards = [...document.querySelectorAll('#udi-trucks .udi-truck')];
+  cards.forEach((c, i) => { c.querySelector('.udi-title').textContent = `Truck ${i + 1}${c.dataset.draft ? ' (new - saved with the Save button)' : ''}`; });
+  const btn = document.getElementById('udi-add-truck');
+  if (btn) { btn.disabled = cards.length >= 10; document.getElementById('udi-cap-note').textContent = cards.length >= 10 ? 'Maximum of 10 trucks reached.' : ''; }
+}
+// A new truck card is only a form until Save: nothing is sent, and the other trucks' typed values stay where they are.
+window.addInfoTruck = () => {
+  if (document.querySelectorAll('#udi-trucks .udi-truck').length >= 10) return;
+  const k = ++window.__UDI_DRAFT_SEQ;
+  window.__UDI_DRAFTS.push(k);
+  const fileBox = (key, btn) => `<div style="display:flex;flex-direction:column;gap:4px;"><label class="btn small outline" style="display:block;text-align:center;margin:0 0 4px;cursor:pointer;">${btn}
+      <input type="file" id="udi-n${k}-${key}" accept="application/pdf,image/*" style="display:none;" onchange="document.getElementById('udi-n${k}-${key}-name').textContent = this.files[0] ? this.files[0].name + ' (uploads on Save)' : ''"></label>
+      <div id="udi-n${k}-${key}-name" class="muted" style="font-size:12px;word-break:break-all;"></div></div>`;
+  const div = document.createElement('div');
+  div.className = 'udi-truck'; div.dataset.draft = k;
+  div.style.cssText = 'border:1px dashed var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px;';
+  div.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><b class="udi-title"></b>
+      <button class="btn small red" type="button" onclick="removeInfoTruck(0, 0, this)">Remove</button></div>
+    <div class="form-grid" style="margin:0 0 8px;">${UDI_FIELDS.map(([key, l, ty]) => `<div><label>${l}</label><input id="udi-n${k}-${key}" ${ty ? `type="${ty}"` : ''}></div>`).join('')}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;">${fileBox('lrfile', 'Upload LR Copy')}${fileBox('ewfile', 'Upload E-Way Bill PDF')}</div>`;
+  document.getElementById('udi-trucks').appendChild(div);
+  udiRefreshTrucks();
+  div.querySelector('input').focus();
+};
+// Removes a card without touching what is typed in the others. A saved truck is deleted on the server first (its files go with it).
+window.removeInfoTruck = async (id, truckId, btn) => {
+  const card = btn.closest('.udi-truck');
+  if (card.dataset.draft) {
+    window.__UDI_DRAFTS = window.__UDI_DRAFTS.filter(k => String(k) !== card.dataset.draft);
+    card.remove(); udiRefreshTrucks(); return;
+  }
+  if (!confirm('Remove this truck and its documents?')) return;
+  try {
+    await api(`/sales/dispatches/${id}/trucks/${truckId}`, { method: 'DELETE' });
+    window.__UDI_TRUCK_IDS = window.__UDI_TRUCK_IDS.filter(x => x !== truckId);
+    card.remove(); udiRefreshTrucks();
+  } catch (e) { alert(e.message); }
+};
+window.uploadDispatchDoc = async (id, tag, input, truckId) => {
   const file = input.files[0];
   if (!file) return;
-  const status = document.getElementById('udi-ok-' + tag);
+  const status = document.getElementById(`udi-ok-${tag}-${truckId || 0}`);
   status.innerHTML = '<span class="muted">Uploading...</span>';
   try {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('document_type', tag);
+    if (truckId) fd.append('truck_id', truckId);
     await apiUpload(`/attachments/fg_dispatch/${id}`, fd, 'POST');
     status.innerHTML = dispatchDocStatusHTML({ original_name: file.name });
   } catch (e) {
@@ -1229,12 +1349,29 @@ window.uploadDispatchDoc = async (id, tag, input) => {
   }
   input.value = '';
 };
+function dispatchInfoPayload() {
+  const keys = UDI_FIELDS.map(f => f[0]);
+  const saved = (window.__UDI_TRUCK_IDS || []).map(tid => Object.fromEntries([['id', tid], ...keys.map(k => [k, val(`udi-t${tid}-${k}`)])]));
+  // new cards, in the order they appear on screen (that order is how the server's created ids are matched back to their files)
+  const drafts = [...document.querySelectorAll('#udi-trucks .udi-truck[data-draft]')].map(c => Object.fromEntries(keys.map(k => [k, val(`udi-n${c.dataset.draft}-${k}`)])));
+  return { invoice_number: val('udi-invoice'), insurance_number: val('udi-insurance'), dispatch_notes: val('udi-notes'), trucks: [...saved, ...drafts] };
+}
 window.saveDispatchInfo = async (id) => {
   try {
-    await api(`/sales/dispatches/${id}/finalize-logistics`, { method: 'POST', body: JSON.stringify({
-      invoice_number: val('udi-invoice'), eway_bill_no: val('udi-eway'), vehicle_no: val('udi-vehicle'),
-      transporter_name: val('udi-transporter'), insurance_number: val('udi-insurance'), dispatch_notes: val('udi-notes'),
-    })});
+    const r = await api(`/sales/dispatches/${id}/finalize-logistics`, { method: 'POST', body: JSON.stringify(dispatchInfoPayload()) });
+    // the new trucks exist now: send their chosen LR / e-Way Bill files
+    const draftKeys = [...document.querySelectorAll('#udi-trucks .udi-truck[data-draft]')].map(c => c.dataset.draft);
+    const failed = [];
+    for (let i = 0; i < draftKeys.length; i++) {
+      const tid = (r.created || [])[i];
+      for (const [key, tag] of [['lrfile', 'transporter_receipt_file'], ['ewfile', 'eway_bill_file']]) {
+        const f = document.getElementById(`udi-n${draftKeys[i]}-${key}`).files[0];
+        if (!f || !tid) continue;
+        try { const fd = new FormData(); fd.append('file', f); fd.append('document_type', tag); fd.append('truck_id', tid); await apiUpload(`/attachments/fg_dispatch/${id}`, fd, 'POST'); }
+        catch (e) { failed.push(`Truck ${(window.__UDI_TRUCK_IDS || []).length + i + 1} ${f.name}: ${e.message}`); }
+      }
+    }
+    if (failed.length) { alert('Saved, but some files did not upload - add them again from Update Dispatch Info:\n' + failed.join('\n')); navigate('fg-dispatches'); closeAppModal(); return; }
     confirmSavedThenClose('udi-save', 'fg-dispatches');
   } catch (e) { alert(e.message); }
 };
