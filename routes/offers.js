@@ -6,6 +6,7 @@ const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
 const sparesMatch = require('../lib/sparesMatch');
+const storeMatch = require('../lib/storeMatch');
 const { logChange } = require('../lib/settingsAudit');
 const defaults = require('../lib/offerDefaults');
 const { generateOfferPdf } = require('../lib/offerPdf');
@@ -271,8 +272,9 @@ router.get('/section-title-suggestions', reviewerOnly, (req, res) => {
   `).all();
   // The cross-check is recomputed live, so a library change since the entry was queued shows up here.
   const candidates = sparesMatch.loadCandidates();
+  const storeItems = rows.some(s => s.library_type === 'Spares') ? storeMatch.loadStoreItems() : [];
   res.json(rows.map(s => s.library_type === 'Spares'
-    ? { ...s, matches: sparesMatch.check(s, { excludeSuggestionId: s.id, candidates }) }
+    ? { ...s, matches: sparesMatch.check(s, { excludeSuggestionId: s.id, candidates }), store_candidates: storeMatch.matchStoreItems(s, storeItems), store_item: s.store_item_id ? storeMatch.getStoreItem(s.store_item_id) || null : null }
     : { ...s, matches: { exact: [], near: [] } }));
 });
 router.post('/section-title-suggestions/:id/approve', (req, res) => {
@@ -287,10 +289,14 @@ router.post('/section-title-suggestions/:id/approve', (req, res) => {
     const dup = sparesMatch.check(suggestion, { excludeSuggestionId: suggestion.id }).exact.find(x => x.source === 'library');
     if (dup) return res.status(409).json({ error: `"${suggestion.title}" is already in the Spares Library as "${dup.title}" - use Merge into existing instead.`, exact: [dup] });
   }
+  // Optional Store item link (the reviewer's pick wins over one saved on the suggestion); a blank hsn_code is filled from the item.
+  const pickedStore = targetType === 'Spares' ? (req.body && req.body.store_item_id) || suggestion.store_item_id : null;
+  const storeItem = pickedStore ? storeMatch.getStoreItem(pickedStore) : null;
+  if (pickedStore && !storeItem) return res.status(400).json({ error: 'That Store item is no longer available - pick another or leave it unlinked.' });
   try {
     if (targetType === 'Spares') {
-      db.prepare(`INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by, part_code, hsn_code, machine_type) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-        .run(suggestion.title, suggestion.description, suggestion.summary, suggestion.image_path, suggestion.rate, suggestion.unit || 'Nos', req.user.id, suggestion.part_code, suggestion.hsn_code, suggestion.machine_type);
+      db.prepare(`INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by, part_code, hsn_code, machine_type, store_item_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(suggestion.title, suggestion.description, suggestion.summary, suggestion.image_path, suggestion.rate, suggestion.unit || 'Nos', req.user.id, suggestion.part_code, suggestion.hsn_code || (storeItem && storeItem.hsn_code) || null, suggestion.machine_type, storeItem ? storeItem.id : null);
     } else {
       db.prepare(`INSERT INTO ${libraryTable} (title, description, summary, image_path, created_by) VALUES (?,?,?,?,?)`)
         .run(suggestion.title, suggestion.description, suggestion.summary, suggestion.image_path, req.user.id);
@@ -325,7 +331,10 @@ router.post('/section-title-suggestions/:id/merge', (req, res) => {
   const target = db.prepare('SELECT * FROM spares_library WHERE id = ?').get(req.body && req.body.library_id);
   if (!target) return res.status(400).json({ error: 'Pick the existing Spares Library entry to merge into.' });
   let keepImage = false;
+  const mergeStore = (req.body && req.body.store_item_id) || suggestion.store_item_id;
+  const mergeItem = mergeStore ? storeMatch.getStoreItem(mergeStore) : null;
   db.transaction(() => {
+    if (mergeItem && !target.store_item_id) db.prepare(`UPDATE spares_library SET store_item_id = ?, hsn_code = COALESCE(NULLIF(hsn_code,''), ?) WHERE id = ?`).run(mergeItem.id, mergeItem.hsn_code || null, target.id);
     if (suggestion.offer_item_id) db.prepare('UPDATE offer_items SET spares_library_id = ? WHERE id = ?').run(target.id, suggestion.offer_item_id);
     keepImage = !target.image_path && !!suggestion.image_path;
     db.prepare(`UPDATE spares_library SET description = COALESCE(NULLIF(description,''), ?), summary = COALESCE(NULLIF(summary,''), ?), image_path = COALESCE(image_path, ?),
@@ -349,7 +358,45 @@ router.post('/section-title-suggestions/:id/merge', (req, res) => {
 // and an Excel bulk-upload (Admin-only, same pattern as every other
 // template importer in this app).
 router.get('/spares-library', offerPerm(), (req, res) => {
-  res.json(db.prepare('SELECT * FROM spares_library ORDER BY title').all());
+  res.json(db.prepare(`SELECT sl.*, i.item_code AS store_item_code, i.name AS store_item_name, i.unit AS store_item_unit, i.current_stock AS store_item_stock
+    FROM spares_library sl LEFT JOIN items i ON i.id = sl.store_item_id ORDER BY sl.title`).all());
+});
+// Store item picker search (the item master is too large to send to the browser). Reviewers and Admin only.
+router.get('/spares-library/store-items', reviewerOnly, (req, res) => res.json(storeMatch.searchStoreItems(req.query.q)));
+
+// Bulk "Match & Assign Store Item Codes" (Admin). Preview writes nothing; Apply re-checks every pair against live data.
+router.post('/spares-library/store-match/preview', requireRole('Admin'), (req, res) => {
+  const items = storeMatch.loadStoreItems();
+  const spares = db.prepare('SELECT id, title, part_code, hsn_code, unit FROM spares_library WHERE store_item_id IS NULL ORDER BY title').all();
+  const auto = [], review = [], none = [];
+  for (const s of spares) {
+    const m = storeMatch.matchStoreItems(s, items);
+    if (m.high.length === 1) auto.push({ spare: s, item: m.high[0], also: m.near });
+    else if (m.high.length > 1 || m.near.length) review.push({ spare: s, candidates: [...m.high, ...m.near].slice(0, 5), ambiguous: m.high.length > 1 });
+    else none.push(s);
+  }
+  // two spares auto-matched to one item is allowed (variants can share stock) but is shown to the Admin
+  const perItem = {};
+  auto.forEach(a => { perItem[a.item.id] = (perItem[a.item.id] || 0) + 1; });
+  auto.forEach(a => { a.shared = perItem[a.item.id] > 1; });
+  res.json({ scanned: spares.length, auto, review, unmatched: none.length });
+});
+router.post('/spares-library/store-match/apply', requireRole('Admin'), (req, res) => {
+  const pairs = Array.isArray(req.body && req.body.pairs) ? req.body.pairs : [];
+  let linked = 0, skipped = 0;
+  db.transaction(() => {
+    for (const p of pairs) {
+      const sp = db.prepare('SELECT id, title, store_item_id FROM spares_library WHERE id = ?').get(Number(p.spare_id) || 0);
+      const item = storeMatch.getStoreItem(p.item_id);
+      if (!sp || !item || sp.store_item_id) { skipped++; continue; }
+      db.prepare(`UPDATE spares_library SET store_item_id = ?, hsn_code = COALESCE(NULLIF(hsn_code,''), ?) WHERE id = ?`).run(item.id, item.hsn_code || null, sp.id);
+      db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+        .run(req.user.id, 'spares_store_item_linked', 'spares_library', sp.id, `"${sp.title}" linked to Store item ${item.item_code} "${item.name}"`);
+      linked++;
+    }
+  })();
+  if (linked) logChange('Other Settings', 'spares_library', `${linked} spare(s) linked to Store item codes`);
+  res.json({ ok: true, linked, skipped });
 });
 // Specific, named duplicate warning (never a generic alert).
 const dupMessage = (title, m) => `"${title}" is already ${m.source === 'pending' ? 'waiting in the review queue' : 'in the Spares Library'} as "${m.title}"${m.unit ? ' (' + m.unit + ')' : ''}.`;
@@ -359,7 +406,8 @@ const truthy = (v) => v === true || v === 1 || /^(1|true|yes|on)$/i.test(String(
 router.post('/spares-library/check', requirePermission('sales_order.manage', 'lead.manage', 'spares_library.review'), (req, res) => {
   const { title, part_code, hsn_code, exclude_library_id } = req.body || {};
   if (!String(title || '').trim()) return res.json({ exact: [], near: [] });
-  res.json(sparesMatch.check({ title, part_code, hsn_code }, { excludeLibraryId: exclude_library_id }));
+  const r = sparesMatch.check({ title, part_code, hsn_code }, { excludeLibraryId: exclude_library_id });
+  res.json({ ...r, store_candidates: storeMatch.matchStoreItems({ title, part_code, hsn_code }, storeMatch.loadStoreItems()) });
 });
 
 // Add Spare (Admin). Queued for review by default; "direct" (the Admin's I-checked override) adds it straight to the library.
@@ -394,13 +442,22 @@ router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), 
     const dup = sparesMatch.check({ title, part_code: part_code !== undefined ? part_code : existing.part_code }, { excludeLibraryId: existing.id }).exact[0];
     if (dup) return res.status(409).json({ error: dupMessage(title.trim(), dup), exact: [dup] });
   }
+  // Store item link: a blank store_item_id never changes it; only an explicit clear_store_item removes it.
+  let storeId = existing.store_item_id, storeHsn = null;
+  if (truthy(req.body.clear_store_item)) storeId = null;
+  else if (String(req.body.store_item_id || '').trim()) {
+    const it = storeMatch.getStoreItem(req.body.store_item_id);
+    if (!it) return res.status(400).json({ error: 'That Store item is not available - pick an approved item.' });
+    storeId = it.id; storeHsn = it.hsn_code || null;
+  }
   let imagePath = existing.image_path;
   if (req.file) {
     imagePath = '/uploads/offers/' + req.file.filename;
     if (existing.image_path) fs.unlink(resolveUploadPath(existing.image_path), () => {});
   }
   try {
-    db.prepare(`UPDATE spares_library SET title=?, description=?, summary=?, image_path=?, rate=?, unit=?, machine_type=?, part_code=?, hsn_code=? WHERE id=?`).run(
+    db.prepare(`UPDATE spares_library SET store_item_id=?, title=?, description=?, summary=?, image_path=?, rate=?, unit=?, machine_type=?, part_code=?, hsn_code=? WHERE id=?`).run(
+      storeId,
       title !== undefined ? title.trim() : existing.title,
       description !== undefined ? description : existing.description,
       summary !== undefined ? summary : existing.summary,
@@ -409,9 +466,13 @@ router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), 
       unit !== undefined ? unit : existing.unit,
       machine_type !== undefined ? (String(machine_type).trim() || null) : existing.machine_type,
       part_code !== undefined ? (String(part_code).trim() || null) : existing.part_code,
-      hsn_code !== undefined ? (String(hsn_code).trim() || null) : existing.hsn_code,
+      hsn_code !== undefined ? (String(hsn_code).trim() || null) : (existing.hsn_code || storeHsn),
       existing.id
     );
+    if (storeId !== existing.store_item_id) {
+      db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+        .run(req.user.id, 'spares_store_item_linked', 'spares_library', existing.id, storeId ? `"${existing.title}" linked to Store item #${storeId}` : `"${existing.title}" Store item link cleared`);
+    }
     res.json({ ok: true, image_path: imagePath });
   } catch (e) {
     res.status(400).json({ error: 'That spare already exists in the library.' });
@@ -489,8 +550,8 @@ router.post('/spares-library/merge', reviewerOnly, (req, res) => {
     moved = db.prepare('UPDATE offer_items SET spares_library_id = ? WHERE spares_library_id = ?').run(keep.id, dup.id).changes;
     imageKept = !keep.image_path && !!dup.image_path;
     db.prepare(`UPDATE spares_library SET description = COALESCE(NULLIF(description,''), ?), summary = COALESCE(NULLIF(summary,''), ?), image_path = COALESCE(image_path, ?),
-      rate = COALESCE(rate, ?), part_code = COALESCE(part_code, ?), hsn_code = COALESCE(hsn_code, ?), machine_type = COALESCE(machine_type, ?) WHERE id = ?`)
-      .run(dup.description, dup.summary, imageKept ? dup.image_path : null, dup.rate, dup.part_code, dup.hsn_code, dup.machine_type, keep.id);
+      rate = COALESCE(rate, ?), part_code = COALESCE(part_code, ?), hsn_code = COALESCE(hsn_code, ?), machine_type = COALESCE(machine_type, ?), store_item_id = COALESCE(store_item_id, ?) WHERE id = ?`)
+      .run(dup.description, dup.summary, imageKept ? dup.image_path : null, dup.rate, dup.part_code, dup.hsn_code, dup.machine_type, dup.store_item_id, keep.id);
     // a pending suggestion's stored cross-check may name the duplicate: point it at the entry that survives
     for (const sg of db.prepare(`SELECT id, match_json FROM section_title_suggestions WHERE match_json IS NOT NULL AND status = 'Pending'`).all()) {
       let arr; try { arr = JSON.parse(sg.match_json); } catch (e) { continue; }

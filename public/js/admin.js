@@ -43,9 +43,10 @@ function sparesMachineTypeSelect(attrs, current, id) {
   return `<select ${id ? `id="${id}"` : ''} ${attrs || ''} style="max-width:170px;"><option value="">-- None --</option>${vals.map(v => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
 }
 function renderSparesLibraryRows(rows, isAdmin) {
-  return `<table><thead><tr><th>Title</th><th>Part Code</th><th>HSN</th><th>Description</th><th>Summary</th><th>Rate</th><th>Unit</th><th>Machine Type</th><th>Picture</th>${isAdmin ? '<th></th>' : ''}</tr></thead><tbody>
+  return `<table><thead><tr><th>Title</th><th>Store Item</th><th>Part Code</th><th>HSN</th><th>Description</th><th>Summary</th><th>Rate</th><th>Unit</th><th>Machine Type</th><th>Picture</th>${isAdmin ? '<th></th>' : ''}</tr></thead><tbody>
     ${rows.map(s => `<tr>
       <td>${isAdmin ? `<input type="text" value="${esc(s.title)}" onchange="editSparesLibraryEntry(${s.id}, 'title', this.value, this)" style="width:100%;min-width:140px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : esc(s.title)}</td>
+      <td style="min-width:120px;">${s.store_item_id ? `<span class="badge" title="${esc((s.store_item_name||'') + ' - stock ' + (s.store_item_stock||0) + ' ' + (s.store_item_unit||''))}" style="font-weight:600;">${esc(s.store_item_code||'#'+s.store_item_id)}</span>` : '<span class="muted">-</span>'}${isAdmin ? `<div><button class="btn small outline" onclick="openStoreItemPicker('spare', ${s.id})">${s.store_item_id ? 'Change' : 'Link'}</button>${s.store_item_id ? ` <button class="btn small outline" title="Remove the Store item link" onclick="clearSparesStoreItem(${s.id})">&times;</button>` : ''}</div>` : ''}</td>
       <td>${isAdmin ? `<input type="text" value="${esc(s.part_code||'')}" onchange="editSparesLibraryEntry(${s.id}, 'part_code', this.value, this)" style="width:90px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : esc(s.part_code||'-')}</td>
       <td>${isAdmin ? `<input type="text" value="${esc(s.hsn_code||'')}" onchange="editSparesLibraryEntry(${s.id}, 'hsn_code', this.value, this)" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : esc(s.hsn_code||'-')}</td>
       <td style="max-width:200px;">${isAdmin ? `<textarea onchange="editSparesLibraryEntry(${s.id}, 'description', this.value, this)" rows="2" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;font-family:inherit;">${esc(s.description)}</textarea>` : (esc(s.description)||'-')}</td>
@@ -58,14 +59,14 @@ function renderSparesLibraryRows(rows, isAdmin) {
         ${isAdmin ? `<input type="file" accept="image/*" onchange="replaceSparesLibraryImage(${s.id}, this)" style="font-size:11px;width:110px;">` : (s.image_path ? '' : '-')}
       </td>
       ${isAdmin ? `<td><button class="btn small outline" onclick="moveLibraryEntry('spares-library', ${s.id}, 'move-to-machine')">Move to Machine</button> <button class="btn small red" onclick="deleteSparesLibraryEntry(${s.id})">Delete</button></td>` : ''}
-    </tr>`).join('') || `<tr><td colspan="${isAdmin ? 10 : 9}" class="empty">No spares in the library yet.</td></tr>`}
+    </tr>`).join('') || `<tr><td colspan="${isAdmin ? 11 : 10}" class="empty">No spares in the library yet.</td></tr>`}
   </tbody></table>`;
 }
 // Pending Spares / Machine Library entries for review (cross-check + Approve / Merge / Reject); shared by the full page and the reviewer-only page.
 function sparesSuggestionsPanelHTML(suggestions, isAdmin) {
   return `<div class="panel"><h3>Pending Library Entries for Review (${suggestions.length})</h3>
       <p class="muted">Typed on an offer, added on the Spares Library form or from a bulk upload. Open <b>Cross-check</b> to see the library entries each one may duplicate: Approve to add it, <b>Merge into existing</b> to link it to a spare already in the library, or Reject. An exact duplicate cannot be approved - merge it instead.</p>
-      ${tableHTML(['Add to', 'Title', 'Description', 'Summary', 'Picture', 'Offer', 'Suggested By', 'Cross-check', ''], suggestions, s => {
+      ${tableHTML(['Add to', 'Title', 'Description', 'Summary', 'Picture', 'Offer', 'Suggested By', 'Cross-check', 'Store Item', ''], suggestions, s => {
         const m = s.matches || { exact: [], near: [] };
         const all = [...m.exact, ...m.near];
         const libMatches = all.filter(x => x.source === 'library');
@@ -81,10 +82,27 @@ function sparesSuggestionsPanelHTML(suggestions, isAdmin) {
           <td style="min-width:220px;">${s.library_type !== 'Spares' ? '<span class="muted">-</span>' : !all.length ? '<span style="color:var(--green);">No matches</span>' : `<details><summary style="cursor:pointer;color:${m.exact.length ? 'var(--red)' : '#a06b00'};">${m.exact.length ? m.exact.length + ' exact' : ''}${m.exact.length && m.near.length ? ', ' : ''}${m.near.length ? m.near.length + ' similar' : ''}</summary>
               <ul style="margin:6px 0 6px 16px;padding:0;font-size:12px;">${all.map(x => `<li><b>${esc(x.title)}</b> (${esc(x.unit||'Nos')}${x.rate ? ', ₹' + esc(x.rate) : ''}${x.part_code ? ', ' + esc(x.part_code) : ''}${x.hsn_code ? ', HSN ' + esc(x.hsn_code) : ''}) &middot; ${esc(x.status)} &middot; <span class="muted">${esc(x.reason)}</span></li>`).join('')}</ul>
               ${libMatches.length ? `<select id="sug-merge-${s.id}">${libMatches.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join('')}</select> <button class="btn small outline" onclick="mergeSectionTitleSuggestion(${s.id})">Merge into existing</button>` : ''}</details>`}</td>
+          <td style="min-width:200px;">${s.library_type !== 'Spares' ? '<span class="muted">-</span>' : storeItemCellHTML(s)}</td>
           <td>${actionButtonsCell(`<button class="btn small green" ${hasExactLib ? 'disabled title="Exact duplicate of a library entry - merge it instead"' : ''} onclick="approveSectionTitleSuggestion(${s.id})">Approve</button>
           <button class="btn small red" onclick="rejectSectionTitleSuggestion(${s.id})">Reject</button>`)}</td>
         </tr>`; })}
     </div>`;
+}
+// Store item chooser on a pending spare: matches pre-selected only when exactly one is high-confidence; "Search..." finds any other item.
+function storeItemCellHTML(s) {
+  const c = s.store_candidates || { high: [], near: [] };
+  const opts = [...c.high, ...c.near];
+  if (s.store_item && !opts.some(o => o.id === s.store_item.id)) opts.unshift(s.store_item);
+  const pre = s.store_item ? s.store_item.id : (c.high.length === 1 ? c.high[0].id : '');
+  return `<select id="sug-store-${s.id}" style="max-width:240px;"><option value="">-- Not linked --</option>${opts.map(o => `<option value="${o.id}" ${Number(pre) === o.id ? 'selected' : ''}>${esc(o.item_code)} - ${esc(o.name)}${o.current_stock != null ? ' (' + esc(o.current_stock) + ' ' + esc(o.unit || '') + ')' : ''}</option>`).join('')}</select>
+    <button class="btn small outline" onclick="openStoreItemPicker('suggestion', ${s.id})">Search...</button>`;
+}
+function sparesStoreMatchPanelHTML() {
+  return collapsiblePanel('spares-store-match', 'Match & Assign Store Item Codes (Spares Library)', `
+      <p class="muted">Compares every spare that has no Store item with the approved Store Inventory items. <b>Confident matches</b> (same name and numbers as one Store item, or part code = item code) can be assigned together; <b>possible matches</b> are listed so you can pick the right item. Nothing changes until you press Assign. A blank HSN on the spare is filled from the Store item; part code, unit and rate are left alone.</p>
+      <button class="btn outline" id="ssm-btn" onclick="previewStoreMatch()">Preview Matches</button>
+      <div id="ssm-result" style="margin-top:10px;"></div>
+    `);
 }
 function sparesDupScanPanelHTML() {
   return collapsiblePanel('spares-dup-scan', 'Find & Merge Possible Duplicates (Spares Library)', `
@@ -179,7 +197,7 @@ PAGES['offer-options'] = async (el) => {
     <div class="panel">
       ${collapsiblePanel('spares-library', `Spares Library (${sparesLibrary.length})`, `
         <p class="muted">Reusable spare parts with a default description, summary, rate and unit - picking one on a Spares-format offer's "Add Line" form auto-fills the line instead of retyping it every time.</p>
-        ${renderListSearch('spares-library', sparesLibrary, ['title', 'description', 'summary'], (filtered) => {
+        ${renderListSearch('spares-library', sparesLibrary, ['title', 'description', 'summary', 'part_code', 'store_item_code'], (filtered) => {
           document.getElementById('spl-table-wrap').innerHTML = renderSparesLibraryRows(filtered, isAdmin);
         }, 'Search title, description, summary...')}
         <div id="spl-table-wrap">${renderSparesLibraryRows(sparesLibrary, isAdmin)}</div>
@@ -210,6 +228,7 @@ PAGES['offer-options'] = async (el) => {
       `)}
     </div>
     ${canReview ? sparesDupScanPanelHTML() : ''}
+    ${isAdmin ? sparesStoreMatchPanelHTML() : ''}
     ${isAdmin ? collapsiblePanel('offer-clause-library', 'Offer Clause Library', `
       <p class="muted">Pre-approved Terms &amp; Conditions / Inclusions / Exclusions / Utilities Requirement / Instrument Air Supply clauses - Sales picks from these on the offer builder's Terms and Inclusions/Exclusions tabs instead of always typing from scratch.</p>
       <div class="tabs">${CLAUSE_CATEGORIES.map(([id, label]) => `<div class="tab ${CLAUSE_LIBRARY_TAB === id ? 'active' : ''}" onclick="switchClauseLibraryTab('${id}')">${label}</div>`).join('')}</div>
@@ -332,14 +351,14 @@ window.replaceSectionTitleImage = async (id, fileInput) => {
   } catch (e) { alert(e.message); }
 };
 window.approveSectionTitleSuggestion = async (id) => {
-  try { await api('/offers/section-title-suggestions/' + id + '/approve', { method: 'POST', body: JSON.stringify({ library_type: document.getElementById('sug-lib-' + id) ? val('sug-lib-' + id) : undefined }) }); navigate('offer-options'); }
+  try { await api('/offers/section-title-suggestions/' + id + '/approve', { method: 'POST', body: JSON.stringify({ library_type: document.getElementById('sug-lib-' + id) ? val('sug-lib-' + id) : undefined, store_item_id: document.getElementById('sug-store-' + id) ? val('sug-store-' + id) : undefined }) }); navigate('offer-options'); }
   catch (e) { alert(e.message); }
 };
 window.mergeSectionTitleSuggestion = async (id) => {
   const sel = document.getElementById('sug-merge-' + id);
   if (!sel || !sel.value) return;
   if (!confirm('Merge this entry into "' + sel.options[sel.selectedIndex].text + '"? The offer line that suggested it will be linked to that library spare.')) return;
-  try { await api('/offers/section-title-suggestions/' + id + '/merge', { method: 'POST', body: JSON.stringify({ library_id: sel.value }) }); navigate('offer-options'); }
+  try { await api('/offers/section-title-suggestions/' + id + '/merge', { method: 'POST', body: JSON.stringify({ library_id: sel.value, store_item_id: document.getElementById('sug-store-' + id) ? val('sug-store-' + id) : undefined }) }); navigate('offer-options'); }
   catch (e) { alert(e.message); }
 };
 window.rejectSectionTitleSuggestion = async (id) => {
@@ -355,6 +374,75 @@ window.splSimilarCheck = () => dupCheckLater('spl', async () => {
   const r = await api('/offers/spares-library/check', { method: 'POST', body: JSON.stringify({ title: val('spl-title'), part_code: val('spl-part'), hsn_code: val('spl-hsn') }) });
   box.innerHTML = similarBannerHTML([...r.exact, ...r.near], 'spare');
 });
+// ---- Store item linking (Spares Library) ----
+// kind 'spare' saves the link at once; 'suggestion' only picks it into the review row's select (saved on Approve / Merge).
+window.openStoreItemPicker = (kind, id) => {
+  window.__SIP = { kind, id };
+  openAppModal('Pick a Store Item', `<input type="text" id="sip-q" placeholder="Search Store item code or name..." oninput="sipSearch()" style="width:100%;" autocomplete="off">
+    <div id="sip-list" style="margin-top:8px;max-height:320px;overflow:auto;"><span class="muted">Type to search.</span></div>`);
+  setTimeout(() => { const q = document.getElementById('sip-q'); if (q) q.focus(); }, 50);
+};
+window.sipSearch = () => dupCheckLater('sip', async () => {
+  const q = val('sip-q').trim(), box = document.getElementById('sip-list');
+  if (!box) return;
+  if (q.length < 2) { box.innerHTML = '<span class="muted">Type at least 2 characters.</span>'; return; }
+  try {
+    const rows = await api('/offers/spares-library/store-items?q=' + encodeURIComponent(q));
+    window.__SIP_ROWS = rows;
+    box.innerHTML = rows.length ? `<table><tbody>${rows.map((r, i) => `<tr><td><b>${esc(r.item_code)}</b></td><td>${esc(r.name)}</td><td>${esc(r.current_stock)} ${esc(r.unit || '')}</td><td><button class="btn small green" onclick="sipPick(${i})">Pick</button></td></tr>`).join('')}</tbody></table>` : '<span class="muted">No approved Store item matches.</span>';
+  } catch (e) { box.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+});
+window.sipPick = async (i) => {
+  const r = (window.__SIP_ROWS || [])[i], t = window.__SIP;
+  if (!r || !t) return;
+  if (t.kind === 'suggestion') {
+    const sel = document.getElementById('sug-store-' + t.id);
+    if (sel) { if (![...sel.options].some(o => Number(o.value) === r.id)) sel.add(new Option(`${r.item_code} - ${r.name}`, r.id)); sel.value = r.id; }
+    closeAppModal();
+    return;
+  }
+  try {
+    const fd = new FormData(); fd.append('store_item_id', r.id);
+    await apiUpload('/offers/spares-library/' + t.id, fd, 'PUT');
+    closeAppModal(); navigate('offer-options');
+  } catch (e) { alert(e.message); }
+};
+window.clearSparesStoreItem = async (id) => {
+  if (!confirm('Remove the Store item link from this spare?')) return;
+  try { const fd = new FormData(); fd.append('clear_store_item', '1'); await apiUpload('/offers/spares-library/' + id, fd, 'PUT'); navigate('offer-options'); }
+  catch (e) { alert(e.message); }
+};
+// Bulk Match & Assign: preview (read-only) -> tick / pick -> Assign.
+window.previewStoreMatch = async () => {
+  const box = document.getElementById('ssm-result');
+  box.innerHTML = '<span class="muted">Matching...</span>';
+  try {
+    const r = await api('/offers/spares-library/store-match/preview', { method: 'POST', body: '{}' });
+    window.__SSM = r;
+    const itemTxt = (x) => `<b>${esc(x.item_code)}</b> ${esc(x.name)} <span class="muted">(${esc(x.current_stock)} ${esc(x.unit || '')})</span>`;
+    box.innerHTML = `<div class="muted" style="margin-bottom:6px;">${r.scanned} unlinked spare(s): ${r.auto.length} confident, ${r.review.length} to review, ${r.unmatched} with no match.</div>
+      <details style="border:1px solid var(--border);border-radius:6px;padding:6px 10px;margin-bottom:6px;"><summary style="cursor:pointer;"><b>Confident matches (${r.auto.length})</b></summary>
+        ${r.auto.length ? `<table style="margin-top:6px;"><thead><tr><th><input type="checkbox" checked style="width:auto;" onchange="document.querySelectorAll('.ssm-auto').forEach(c => c.checked = this.checked)"></th><th>Spare</th><th>Store item</th><th>Why</th></tr></thead><tbody>
+          ${r.auto.map((a, i) => `<tr><td><input type="checkbox" class="ssm-auto" data-i="${i}" ${a.shared ? '' : 'checked'} style="width:auto;"></td><td>${esc(a.spare.title)}</td><td>${itemTxt(a.item)}</td><td class="muted">${esc(a.item.reason)}${a.shared ? ' - another spare matches this item too (unticked, check it)' : ''}</td></tr>`).join('')}</tbody></table>
+          <button class="btn green" style="margin-top:8px;" onclick="applyStoreMatchAuto()">Assign Ticked Matches</button>` : '<p class="muted">None.</p>'}</details>
+      <details style="border:1px solid var(--border);border-radius:6px;padding:6px 10px;"><summary style="cursor:pointer;"><b>Possible matches - pick one (${r.review.length})</b></summary>
+        ${r.review.length ? `<table style="margin-top:6px;"><thead><tr><th>Spare</th><th>Candidates</th></tr></thead><tbody>
+          ${r.review.map((x, i) => `<tr><td>${esc(x.spare.title)}${x.ambiguous ? '<div class="muted" style="font-size:12px;">several equally good matches</div>' : ''}</td><td>${x.candidates.map((c, ci) => `<div>${itemTxt(c)} <span class="muted">${esc(c.reason)}</span> <button class="btn small outline" onclick="assignStoreMatch(${i}, ${ci})">Assign</button></div>`).join('')}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">None.</p>'}</details>`;
+  } catch (e) { box.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
+async function applyStoreMatchPairs(pairs) {
+  try {
+    const r = await api('/offers/spares-library/store-match/apply', { method: 'POST', body: JSON.stringify({ pairs }) });
+    alert(`Linked ${r.linked} spare(s)${r.skipped ? `, skipped ${r.skipped} (already linked or item unavailable)` : ''}.`);
+    navigate('offer-options');
+  } catch (e) { alert(e.message); }
+}
+window.applyStoreMatchAuto = () => {
+  const pairs = [...document.querySelectorAll('.ssm-auto:checked')].map(c => { const a = window.__SSM.auto[Number(c.dataset.i)]; return { spare_id: a.spare.id, item_id: a.item.id }; });
+  if (!pairs.length) return alert('Tick at least one match.');
+  if (confirm(`Assign Store item codes to ${pairs.length} spare(s)?`)) applyStoreMatchPairs(pairs);
+};
+window.assignStoreMatch = (i, ci) => { const x = window.__SSM.review[i]; applyStoreMatchPairs([{ spare_id: x.spare.id, item_id: x.candidates[ci].id }]); };
 window.scanSparesDuplicates = async () => {
   const box = document.getElementById('spd-result');
   box.innerHTML = '<span class="muted">Scanning...</span>';

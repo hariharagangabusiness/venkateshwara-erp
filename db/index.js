@@ -2082,6 +2082,10 @@ const MIGRATIONS = [
   `ALTER TABLE section_title_suggestions ADD COLUMN match_json TEXT`,
   `ALTER TABLE section_title_suggestions ADD COLUMN merged_into_id INTEGER`,
   `ALTER TABLE section_title_suggestions ADD COLUMN merge_note TEXT`,
+  // Store Item link (2026-12-18): the Store Inventory item a spare is the same part as. Id only - the code is joined on read.
+  `ALTER TABLE spares_library ADD COLUMN store_item_id INTEGER REFERENCES items(id)`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN store_item_id INTEGER REFERENCES items(id)`,
+  `CREATE INDEX IF NOT EXISTS idx_spares_library_store_item ON spares_library(store_item_id)`,
   // BG reminder scan email: stamped once the internal Finance email covering this reminder was sent
   `ALTER TABLE bg_reminder_log ADD COLUMN notified_at TEXT`,
   // Admin cancel of a single PR line (the line stays visible with its reason; excluded from RFQ / quotes / PO pickers)
