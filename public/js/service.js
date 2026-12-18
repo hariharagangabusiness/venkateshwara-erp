@@ -37,19 +37,41 @@ function srOrderPickerInner(prefix, clientId, selectedId, showAll) {
   return searchPickerHTML(prefix + '-so', orders, selectedId,
     (sel, list) => '<option value="">-- No linked order --</option>' + list.map(o => `<option value="${o.id}" ${sel && Number(sel) === o.id ? 'selected' : ''}>${esc(o.order_no)} - ${esc(o.client_name)} (${esc(o.status)})</option>`).join(''),
     (o, q) => [o.order_no, o.client_name, o.status, o.description].some(v => String(v || '').toLowerCase().includes(q)),
-    '', 'Search order #, customer, status... (a blank customer is filled from the order on save)');
+    `onchange="srOrderChanged('${prefix}')"`, 'Search order #, customer, status... (a blank customer is filled from the order on save)');
 }
 function srOrderFieldHTML(prefix, clientId, selectedId) {
   return `<div><label>Linked Sales Order <span class="muted">(optional)</span></label>
     <div id="${prefix}-so-wrap">${srOrderPickerInner(prefix, clientId, selectedId, false)}</div>
-    <label style="font-weight:normal;font-size:12px;"><input type="checkbox" id="${prefix}-so-all" style="width:auto;" onchange="srOrderRefresh('${prefix}')"> Show orders of all customers</label></div>`;
+    <label style="font-weight:normal;font-size:12px;"><input type="checkbox" id="${prefix}-so-all" style="width:auto;" onchange="srOrderRefresh('${prefix}')"> Show orders of all customers</label>
+    <button type="button" class="btn small outline" style="margin-left:8px;" title="Remove the Sales Order link" onclick="srOrderClear('${prefix}')">&times; Clear link</button></div>
+    <div id="${prefix}-so-scope" style="grid-column:1/-1;display:none;"></div>`;
 }
+// Instant read-only preview of the picked order's terms & scope (same renderer as the Sales Order panel); hidden when no order is picked.
+window.srOrderChanged = async (prefix) => {
+  const box = document.getElementById(prefix + '-so-scope');
+  if (!box) return;
+  const id = val(prefix + '-so');
+  if (!id) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  const o = (window.__SERVICE_ORDERS || []).find(x => x.id === Number(id));
+  box.style.display = 'block';
+  box.innerHTML = '<span class="muted">Loading order terms...</span>';
+  try {
+    const html = await orderScopeHTML(id);
+    if (val(prefix + '-so') === id) box.innerHTML = `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;background:#fafafa;max-height:260px;overflow:auto;"><h4 style="margin:0 0 6px;">Order Terms &amp; Scope (${esc(o ? o.order_no : '')})</h4>${html}</div>`;
+  } catch (e) { box.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
+window.srOrderClear = (prefix) => {
+  const s = document.getElementById(prefix + '-so');
+  if (s) s.value = '';
+  srOrderChanged(prefix);
+};
 window.srOrderRefresh = (prefix) => {
   const clientId = val(prefix + '-client'), all = document.getElementById(prefix + '-so-all').checked;
   let cur = val(prefix + '-so');
   const o = (window.__SERVICE_ORDERS || []).find(x => x.id === Number(cur));
   if (o && clientId && !all && o.client_id !== Number(clientId)) cur = ''; // the picked order belongs to another customer
   document.getElementById(prefix + '-so-wrap').innerHTML = srOrderPickerInner(prefix, clientId, cur, all);
+  srOrderChanged(prefix);
 };
 const canOpenOrdersPage = () => !ALLOWED_PAGES || ALLOWED_PAGES.has('orders');
 // "SO-XXXX" chip on a request: a button to open the order for users who have the Sales Orders page, plain text otherwise.
@@ -60,6 +82,14 @@ function srOrderChip(r) {
     ? `<a href="#" class="badge" title="Open this Sales Order" style="text-decoration:none;" onclick="openLinkedSalesOrder('${esc(r.sales_order_no)}');return false;">${t}</a>`
     : `<span class="badge" title="Linked Sales Order">${t}</span>`;
 }
+window.srLogScopeLoad = async (det, orderId) => {
+  if (!det.open || det.dataset.loaded) return;
+  det.dataset.loaded = '1';
+  const body = det.querySelector('.sr-log-scope-body');
+  body.innerHTML = '<span class="muted">Loading...</span>';
+  try { body.innerHTML = await orderScopeHTML(orderId); }
+  catch (e) { det.dataset.loaded = ''; body.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
 window.openLinkedSalesOrder = (orderNo) => { window.__SO_FOCUS = orderNo; navigate('orders'); };
 PAGES.service = async (el) => {
   const [reqs, clients, inbox, orders] = await Promise.all([api('/service'), api('/masters/clients'), api('/service/inbox').catch(() => []), api('/service/sales-orders').catch(() => [])]);
@@ -121,7 +151,7 @@ PAGES.service = async (el) => {
       ${collapsiblePanel('service-request-queue-closed', `<span id="sr-closed-title">Closed (${closedReqs.length})</span>`, `<div id="sr-closed-wrap">${tableHTML(cols, closedReqs, srRowHTML)}</div>`)}`;
     })()}
     <div class="panel" id="sr-history-panel" style="display:none;"><h3 id="sr-history-title">Previous Technician Report(s)</h3><div id="sr-history-body"></div></div>
-    <div class="panel" id="sr-updates-panel" style="display:none;"><h3 id="sr-updates-title">Activity Log</h3><div id="sr-updates-body"></div></div>
+    <div class="panel" id="sr-updates-panel" style="display:none;"><h3 id="sr-updates-title">Activity Log</h3><div id="sr-updates-scope"></div><div id="sr-updates-body"></div></div>
     <div class="panel" id="sr-email-panel" style="display:none;"><h3 id="sr-email-title">Original Email</h3><div id="sr-email-body"></div></div>`;
   if (isServiceHOD()) renderServiceAckTemplate();
 };
@@ -271,6 +301,9 @@ window.viewSrUpdates = async (srId, srNo) => {
   const panel = document.getElementById('sr-updates-panel');
   const srRow = (window.__SERVICE_REQS || []).find(x => x.id === srId);
   document.getElementById('sr-updates-title').innerHTML = `Activity Log - ${esc(srNo)} ${srRow ? srOrderChip(srRow) : ''}`;
+  // collapsed by default; loaded on first open
+  document.getElementById('sr-updates-scope').innerHTML = srRow && srRow.sales_order_id
+    ? `<details style="margin-bottom:10px;" ontoggle="srLogScopeLoad(this, ${srRow.sales_order_id})"><summary style="cursor:pointer;font-weight:600;">Order Terms &amp; Scope (${esc(srRow.sales_order_no)})</summary><div class="sr-log-scope-body" style="margin-top:6px;"></div></details>` : '';
   panel.style.display = 'block';
   panel.scrollIntoView({ behavior: 'smooth' });
   await renderSrUpdates(srId);
@@ -436,6 +469,7 @@ window.openEditSR = (id) => {
     </div>
     <div class="hig-savebar"><button class="btn" onclick="saveEditSR(${id})">Save Changes</button></div>
     <div id="sr-edit-err" class="msg err" style="display:none;margin-top:10px;"></div>`);
+  srOrderChanged('sr-edit');
 };
 window.saveEditSR = async (id) => {
   const errEl = document.getElementById('sr-edit-err');
