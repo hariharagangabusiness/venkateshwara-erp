@@ -1927,9 +1927,19 @@ router.post('/dispatches/:id/request-vehicle', requirePermission('report.view_al
   const pickupDate = String((req.body && req.body.pickupDate) || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(pickupDate)) return res.status(400).json({ error: 'Enter the date of pick-up to be arranged.' });
   const { client, shipTo, shipState } = dispatchParty(bundle.dispatch);
+  const reqVehicles = Array.isArray(req.body.vehicles) ? req.body.vehicles : [];
+  if (reqVehicles.length > dispatchTrucks.MAX_TRUCKS) return res.status(400).json({ error: `A dispatch can have at most ${dispatchTrucks.MAX_TRUCKS} trucks.` });
+  // load figures come from Packing & Loading when that truck already has them (vehicle N = truck N)
+  const vehicles = reqVehicles.map((v, i) => {
+    const t = (bundle.dispatch.trucks || [])[i] || {};
+    const dims = [t.load_length_mm, t.load_width_mm, t.load_height_mm];
+    const load = dims.some(x => x != null) || t.load_weight_kg != null
+      ? `${dims.map(x => x == null ? '-' : x).join(' x ')}${t.load_weight_kg != null ? ' / ' + t.load_weight_kg + ' kg' : ''}` : '';
+    return { type: String(v.type || '').slice(0, 120), notes: String(v.notes || '').slice(0, 500), load };
+  });
   let gen;
   try {
-    gen = await generateTransporterRequestPdf(bundle.dispatch, bundle.items, client, shipTo, getCompanySettings(), pickupDate);
+    gen = await generateTransporterRequestPdf(bundle.dispatch, bundle.items, client, shipTo, getCompanySettings(), pickupDate, vehicles);
     // Filename names the document type, date of pick-up to be arranged,
     // customer name and state, per the owner's explicit ask.
     const filename = buildDownloadFilename({
