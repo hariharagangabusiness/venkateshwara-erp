@@ -30,8 +30,40 @@ function inboxItemCard(i) {
       <div id="incoming-confirm-${i.id}"></div>
     </div>`;
 }
+// ---- Linked Sales Order (optional) on a Service Request ----
+// Picker lists the chosen customer's open orders (tick "all customers" for the rest); a cancelled order only shows while it is the linked one.
+function srOrderPickerInner(prefix, clientId, selectedId, showAll) {
+  const orders = (window.__SERVICE_ORDERS || []).filter(o => Number(o.id) === Number(selectedId) || (o.status !== 'Cancelled' && (showAll || !clientId || o.client_id === Number(clientId))));
+  return searchPickerHTML(prefix + '-so', orders, selectedId,
+    (sel, list) => '<option value="">-- No linked order --</option>' + list.map(o => `<option value="${o.id}" ${sel && Number(sel) === o.id ? 'selected' : ''}>${esc(o.order_no)} - ${esc(o.client_name)} (${esc(o.status)})</option>`).join(''),
+    (o, q) => [o.order_no, o.client_name, o.status, o.description].some(v => String(v || '').toLowerCase().includes(q)),
+    '', 'Search order #, customer, status... (a blank customer is filled from the order on save)');
+}
+function srOrderFieldHTML(prefix, clientId, selectedId) {
+  return `<div><label>Linked Sales Order <span class="muted">(optional)</span></label>
+    <div id="${prefix}-so-wrap">${srOrderPickerInner(prefix, clientId, selectedId, false)}</div>
+    <label style="font-weight:normal;font-size:12px;"><input type="checkbox" id="${prefix}-so-all" style="width:auto;" onchange="srOrderRefresh('${prefix}')"> Show orders of all customers</label></div>`;
+}
+window.srOrderRefresh = (prefix) => {
+  const clientId = val(prefix + '-client'), all = document.getElementById(prefix + '-so-all').checked;
+  let cur = val(prefix + '-so');
+  const o = (window.__SERVICE_ORDERS || []).find(x => x.id === Number(cur));
+  if (o && clientId && !all && o.client_id !== Number(clientId)) cur = ''; // the picked order belongs to another customer
+  document.getElementById(prefix + '-so-wrap').innerHTML = srOrderPickerInner(prefix, clientId, cur, all);
+};
+const canOpenOrdersPage = () => !ALLOWED_PAGES || ALLOWED_PAGES.has('orders');
+// "SO-XXXX" chip on a request: a button to open the order for users who have the Sales Orders page, plain text otherwise.
+function srOrderChip(r) {
+  if (!r.sales_order_id) return '';
+  const t = `${esc(r.sales_order_no)}${r.sales_order_status ? ' · ' + esc(r.sales_order_status) : ''}`;
+  return canOpenOrdersPage()
+    ? `<a href="#" class="badge" title="Open this Sales Order" style="text-decoration:none;" onclick="openLinkedSalesOrder('${esc(r.sales_order_no)}');return false;">${t}</a>`
+    : `<span class="badge" title="Linked Sales Order">${t}</span>`;
+}
+window.openLinkedSalesOrder = (orderNo) => { window.__SO_FOCUS = orderNo; navigate('orders'); };
 PAGES.service = async (el) => {
-  const [reqs, clients, inbox] = await Promise.all([api('/service'), api('/masters/clients'), api('/service/inbox').catch(() => [])]);
+  const [reqs, clients, inbox, orders] = await Promise.all([api('/service'), api('/masters/clients'), api('/service/inbox').catch(() => []), api('/service/sales-orders').catch(() => [])]);
+  window.__SERVICE_ORDERS = orders;
   window.__SERVICE_INBOX = inbox;
   window.__SERVICE_CLIENTS = clients;
   window.__SERVICE_REQS = reqs;
@@ -48,12 +80,13 @@ PAGES.service = async (el) => {
     `) : ''}
     <div class="panel"><h3>Log Service Request</h3>
       <div class="form-grid">
-        <div><label>Customer (from Clients)</label><select id="sr-client" onchange="document.getElementById('sr-manual-wrap').style.display = this.value ? 'none' : 'grid'">
+        <div><label>Customer (from Clients)</label><select id="sr-client" onchange="document.getElementById('sr-manual-wrap').style.display = this.value ? 'none' : 'grid'; srOrderRefresh('sr')">
           <option value="">-- Enter customer manually instead --</option>
           ${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
         </select></div>
         <div><label>Customer Contact Person</label><input id="sr-contact-person"></div>
         <div><label>Customer Contact Number</label><input id="sr-contact-phone"></div>
+        ${srOrderFieldHTML('sr', '', '')}
       </div>
       <div class="form-grid" id="sr-manual-wrap">
         <div><label>Customer Name (manual)</label><input id="sr-cust-name"></div>
@@ -143,7 +176,7 @@ window.filterSRQueues = () => {
 // Incoming Requests panel.
 function srRowHTML(r) {
   return `
-    <tr><td>${esc(r.sr_no)}</td><td>${esc(r.client_master_name || r.customer_name)}</td>
+    <tr><td>${esc(r.sr_no)}${r.sales_order_id ? '<br>' + srOrderChip(r) : ''}</td><td>${esc(r.client_master_name || r.customer_name)}</td>
     <td>${esc(r.contact_person)||'-'}${r.contact_phone ? ' / ' + esc(r.contact_phone) : ''}</td>
     <td>${r.scheduled_date||'-'}</td><td>${esc(r.employee_name)||'-'}</td>
     <td>${esc(r.issue_description)}
@@ -236,7 +269,8 @@ window.reopenSR = async (id) => {
 window.viewSrUpdates = async (srId, srNo) => {
   window.__SR_UPDATES_ID = srId;
   const panel = document.getElementById('sr-updates-panel');
-  document.getElementById('sr-updates-title').textContent = `Activity Log - ${srNo}`;
+  const srRow = (window.__SERVICE_REQS || []).find(x => x.id === srId);
+  document.getElementById('sr-updates-title').innerHTML = `Activity Log - ${esc(srNo)} ${srRow ? srOrderChip(srRow) : ''}`;
   panel.style.display = 'block';
   panel.scrollIntoView({ behavior: 'smooth' });
   await renderSrUpdates(srId);
@@ -276,6 +310,7 @@ window.addSR = async () => {
     await api('/service', { method: 'POST', body: JSON.stringify({
       client_id: val('sr-client') || null, customer_name: val('sr-cust-name'), contact_person: val('sr-contact-person'),
       contact_phone: val('sr-contact-phone'), issue_description: val('sr-desc'), spare_parts_needed: val('sr-parts'),
+      sales_order_id: val('sr-so') || null,
     })});
     navigate('service');
   } catch (e) { alert(e.message); }
@@ -351,7 +386,7 @@ window.updateSR = async (id, status) => {
 // directly by the owner). The modal's own title carries the SR No and
 // customer, so that's never ambiguous.
 function srModalTitle(r, action) {
-  return `${action} &mdash; ${esc(r.sr_no)} <span class="muted" style="font-size:13px;font-weight:normal;">(${esc(r.client_master_name || r.customer_name) || 'no customer on file'})</span>`;
+  return `${action} &mdash; ${esc(r.sr_no)} <span class="muted" style="font-size:13px;font-weight:normal;">(${esc(r.client_master_name || r.customer_name) || 'no customer on file'})</span> ${srOrderChip(r)}`;
 }
 window.openScheduleSR = async (id) => {
   const r = (window.__SERVICE_REQS || []).find(x => x.id === id);
@@ -384,12 +419,13 @@ window.openEditSR = (id) => {
   const clients = window.__SERVICE_CLIENTS || [];
   openAppModal(srModalTitle(r, 'Edit'), `
     <div class="form-grid">
-      <div><label>Customer (from Clients)</label><select id="sr-edit-client" onchange="document.getElementById('sr-edit-manual-wrap').style.display = this.value ? 'none' : 'grid'">
+      <div><label>Customer (from Clients)</label><select id="sr-edit-client" onchange="document.getElementById('sr-edit-manual-wrap').style.display = this.value ? 'none' : 'grid'; srOrderRefresh('sr-edit')">
         <option value="">-- Enter customer manually instead --</option>
         ${clients.map(c => `<option value="${c.id}" ${r.client_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
       </select></div>
       <div><label>Customer Contact Person</label><input id="sr-edit-contact-person" value="${esc(r.contact_person)}"></div>
       <div><label>Customer Contact Number</label><input id="sr-edit-contact-phone" value="${esc(r.contact_phone)}"></div>
+      ${srOrderFieldHTML('sr-edit', r.client_id || '', r.sales_order_id || '')}
     </div>
     <div class="form-grid" id="sr-edit-manual-wrap" style="display:${r.client_id ? 'none' : 'grid'};">
       <div><label>Customer Name (manual)</label><input id="sr-edit-cust-name" value="${esc(r.customer_name)}"></div>
@@ -408,6 +444,7 @@ window.saveEditSR = async (id) => {
   try {
     await api(`/service/${id}`, { method: 'PATCH', body: JSON.stringify({
       client_id: clientId || null,
+      sales_order_id: val('sr-edit-so') || null,
       customer_name: clientId ? null : val('sr-edit-cust-name'),
       contact_person: val('sr-edit-contact-person'),
       contact_phone: val('sr-edit-contact-phone'),
