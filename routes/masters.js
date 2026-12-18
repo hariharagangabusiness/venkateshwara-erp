@@ -558,6 +558,8 @@ router.put('/items/:id', requirePermission('item.manage', 'store.manage'), (req,
 router.delete('/items/:id', requirePermission('item.manage', 'store.manage'), (req, res) => {
   const existing = db.prepare('SELECT * FROM items WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
+  const linked = require('../lib/storeMatch').linkedSpares(existing.id);
+  if (linked.length) return res.status(400).json({ error: require('../lib/storeMatch').linkedMessage(existing, linked) });
   if (req.user.role_name === 'Admin') {
     const result = applyItemDelete(existing.id);
     return res.json({ ok: true, applied: true, deleted: result.deleted });
@@ -578,6 +580,11 @@ router.post('/items/pending-changes/:id/approve', requireRole('Admin'), (req, re
   if (!change) return res.status(404).json({ error: 'Not found' });
   if (change.status !== 'Pending') return res.status(400).json({ error: 'Already reviewed.' });
   let result = {};
+  if (change.change_type === 'Delete') {
+    const it = db.prepare('SELECT * FROM items WHERE id = ?').get(change.item_id);
+    const linked = it ? require('../lib/storeMatch').linkedSpares(it.id) : [];
+    if (linked.length) return res.status(400).json({ error: require('../lib/storeMatch').linkedMessage(it, linked) });
+  }
   if (change.change_type === 'Edit') applyItemEdit(change.item_id, JSON.parse(change.proposed_fields || '{}'));
   else result = applyItemDelete(change.item_id);
   db.prepare(`UPDATE item_pending_changes SET status='Approved', reviewed_by=?, reviewed_at=(datetime('now','localtime')) WHERE id=?`).run(req.user.id, change.id);
