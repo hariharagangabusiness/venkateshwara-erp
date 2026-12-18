@@ -1462,6 +1462,9 @@ const MIGRATIONS = [
   // it's always meant (a short label) while this gives real content without
   // needing to go find the original email. NULL for a manually-logged SR.
   `ALTER TABLE service_requests ADD COLUMN email_excerpt TEXT`,
+  // Linked Sales Order (2026-12-18): optional; order number / status are joined on read.
+  `ALTER TABLE service_requests ADD COLUMN sales_order_id INTEGER REFERENCES sales_orders(id)`,
+  `CREATE INDEX IF NOT EXISTS idx_service_requests_sales_order ON service_requests(sales_order_id)`,
   // Expense Voucher follow-up (2026-10-12): Mark Paid previously took no
   // input at all and had no linkage to Operating Expenses - see the
   // one-time approval-chain migration below (Management -> Accounts) and

@@ -42,9 +42,11 @@ const currentReport = (srId) => db.prepare('SELECT * FROM service_reports WHERE 
 router.get('/', (req, res) => {
   const rows = db.prepare(`
     SELECT sr.*, c.name as client_master_name, e.full_name as employee_name, u.full_name as assigned_to_name,
+      so.order_no as sales_order_no, so.status as sales_order_status,
       (SELECT COUNT(*) FROM service_reports WHERE service_request_id = sr.id) as report_count
     FROM service_requests sr
     LEFT JOIN clients c ON c.id = sr.client_id
+    LEFT JOIN sales_orders so ON so.id = sr.sales_order_id
     LEFT JOIN employees e ON e.id = sr.employee_id
     LEFT JOIN users u ON u.id = sr.assigned_to
     ORDER BY sr.id DESC
@@ -59,12 +61,30 @@ router.get('/', (req, res) => {
   }));
 });
 
+// Order picker source: no money columns at all, so it is safe for every Service user whatever their so.view_amounts.
+router.get('/sales-orders', (req, res) => {
+  res.json(db.prepare(`SELECT so.id, so.order_no, so.client_id, c.name as client_name, so.status, so.order_date, so.description
+    FROM sales_orders so JOIN clients c ON c.id = so.client_id ORDER BY so.id DESC`).all());
+});
+// Validates the order link against the client: blank client takes the order's, a different client is refused.
+// Returns { error } or { salesOrderId, clientId } (clientId = the client to store).
+function resolveOrderLink(salesOrderId, clientId) {
+  if (!salesOrderId) return { salesOrderId: null, clientId };
+  const so = db.prepare('SELECT so.id, so.order_no, so.client_id, c.name as client_name FROM sales_orders so JOIN clients c ON c.id = so.client_id WHERE so.id = ?').get(salesOrderId);
+  if (!so) return { error: 'Selected Sales Order not found.' };
+  if (clientId && Number(clientId) !== so.client_id) return { error: `Sales Order ${so.order_no} belongs to ${so.client_name}, not the customer on this request - pick that customer or another order.` };
+  return { salesOrderId: so.id, clientId: so.client_id };
+}
+
 // Step 1: log the request - just the customer/issue details, no schedule
 // yet. Anyone with service_request.manage can do this (any Service team
 // member, not just the HOD) - it lands in the Service Request Queue for
 // the HOD/Supervisor to pick up next.
 router.post('/', requirePermission('service_request.manage'), (req, res) => {
-  const { client_id, customer_name, contact_person, contact_phone, project_id, issue_description, spare_parts_needed } = req.body;
+  const { client_id: bodyClientId, customer_name, contact_person, contact_phone, project_id, issue_description, spare_parts_needed } = req.body;
+  const link = resolveOrderLink(req.body.sales_order_id, bodyClientId);
+  if (link.error) return res.status(400).json({ error: link.error });
+  const client_id = link.clientId;
   if (!client_id && !customer_name) {
     return res.status(400).json({ error: 'Pick a client, or enter a customer name manually.' });
   }
@@ -72,10 +92,10 @@ router.post('/', requirePermission('service_request.manage'), (req, res) => {
   const srNo = 'SR-' + Date.now();
   const info = db.prepare(`
     INSERT INTO service_requests (sr_no, client_id, customer_name, contact_person, contact_phone, project_id,
-      issue_description, spare_parts_needed)
-    VALUES (?,?,?,?,?,?,?,?)
+      issue_description, spare_parts_needed, sales_order_id)
+    VALUES (?,?,?,?,?,?,?,?,?)
   `).run(srNo, client_id || null, customer_name || null, contact_person || null, contact_phone || null,
-    project_id || null, issue_description, spare_parts_needed || null);
+    project_id || null, issue_description, spare_parts_needed || null, link.salesOrderId);
   res.json({ id: info.lastInsertRowid, sr_no: srNo });
 });
 
@@ -233,7 +253,17 @@ router.patch('/:id', requirePermission('service_request.manage'), (req, res) => 
   if (status !== undefined && status !== existing.status && (status === 'PendingSignOff' || existing.status === 'PendingSignOff')) {
     return res.status(400).json({ error: 'This request is waiting for Service Report sign-off - use Sign Off or Send Back on the Reconciliation page.' });
   }
-  const fields = { status, assigned_to, employee_id, scheduled_date, client_id, customer_name, contact_person, contact_phone, issue_description, spare_parts_needed };
+  // Order link: '' / null clears it; the effective client (sent or stored) must match the effective order's client.
+  let linkedClientId = client_id;
+  const soSent = req.body.sales_order_id !== undefined;
+  const effSo = soSent ? (req.body.sales_order_id || null) : existing.sales_order_id;
+  const effClient = client_id !== undefined ? (client_id || null) : existing.client_id;
+  if (effSo && (soSent || client_id !== undefined)) {
+    const link = resolveOrderLink(effSo, effClient);
+    if (link.error) return res.status(400).json({ error: soSent ? link.error : link.error + ' (clear the Linked Sales Order first to change the customer)' });
+    if (!effClient) linkedClientId = link.clientId;
+  }
+  const fields = { sales_order_id: soSent ? (req.body.sales_order_id || null) : undefined, status, assigned_to, employee_id, scheduled_date, client_id: linkedClientId, customer_name, contact_person, contact_phone, issue_description, spare_parts_needed };
   const updates = [], params = [];
   Object.entries(fields).forEach(([k, v]) => { if (v !== undefined) { updates.push(`${k} = ?`); params.push(v === '' ? null : v); } });
   if (status === 'Closed' && existing.status !== 'Closed') { updates.push('closed_at = ?'); params.push(localDateTimeStr()); }

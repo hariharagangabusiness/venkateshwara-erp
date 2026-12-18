@@ -23,13 +23,14 @@ if (!dbPath || !orderNo) {
 const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync(dbPath, { readOnly: true });
 
-const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments', 'job_card_dependencies', 'job_cards', 'order_confirmations', 'annexure_reviews', 'sales_order_items', 'proforma_invoices', 'sales_invoices', 'foc_requests'];
+const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments', 'job_card_dependencies', 'job_cards', 'order_confirmations', 'annexure_reviews', 'sales_order_items', 'proforma_invoices', 'sales_invoices', 'foc_requests', 'service_requests'];
 
 // Mirrors routes/sales.js's SALES_ORDER_STATUS_AWARE_CHILDREN exactly (2026-11-20).
 const SALES_ORDER_STATUS_AWARE_CHILDREN = [
   ['proforma_invoices', 'Proforma Invoice', ['Cancelled']],
   ['sales_invoices', 'Sales Invoice', ['Cancelled']],
   ['foc_requests', 'FOC Request', ['Rejected']],
+  ['service_requests', 'Service Request', ['Rejected']],
 ];
 
 function findForeignKeyBlockers(targetTable, ids, exclude) {

@@ -698,6 +698,58 @@ function soShippedBadge(units) {
 }
 // "6 Nos; 20 Kg" for the CSV export.
 function soUnitsPlain(units, key) { return (units || []).map(u => `${soQ(u[key])} ${u.unit}`).join('; '); }
+// ---- Terms & Conditions + Inclusions / Exclusions / Utilities, read-only (Offers list and Sales Order panel) ----
+// d = { source, terms: [{term_key, term_value, masked}], paymentTerms, paymentMasked, scope: [[label, text], ...] }. Empty blocks are left out.
+function scopeTermsHTML(d) {
+  const hidden = '<span class="muted">Hidden - needs Sales Order amount access</span>';
+  const block = (title, inner) => `<div style="margin:0 0 10px;"><div style="font-weight:600;margin-bottom:3px;">${title}</div>${inner}</div>`;
+  const text = (t) => `<div style="white-space:pre-wrap;">${esc(t)}</div>`;
+  const parts = [];
+  const terms = (d.terms || []).filter(t => t.masked || String(t.term_value || '').trim());
+  if (terms.length) parts.push(block(`Terms &amp; Conditions${d.source ? ` <span class="muted" style="font-weight:normal;">(${esc(d.source)})</span>` : ''}`,
+    `<table style="width:auto;"><tbody>${terms.map(t => `<tr><td style="vertical-align:top;padding-right:14px;white-space:nowrap;"><b>${esc(t.term_key)}</b></td><td style="white-space:pre-wrap;">${t.masked ? hidden : esc(t.term_value)}</td></tr>`).join('')}</tbody></table>`));
+  if (d.paymentMasked) parts.push(block('Payment Terms', hidden));
+  else if (d.paymentTerms) parts.push(block('Payment Terms', text(d.paymentTerms)));
+  for (const [label, t] of d.scope || []) if (String(t || '').trim()) parts.push(block(esc(label), text(t)));
+  return parts.length ? `<div style="padding:6px 4px;">${parts.join('')}</div>` : '<p class="muted">No terms or scope recorded.</p>';
+}
+const SCOPE_LABELS = [['inclusions', 'Inclusions'], ['exclusions', 'Exclusions'], ['utilities_requirement', 'Utilities Requirement'], ['instrument_air_supply', 'Instrument Air Supply']];
+const scopeBlocks = (h) => SCOPE_LABELS.map(([k, l]) => [l, h[k]]);
+window.toggleSOScope = async (id) => {
+  const row = document.getElementById(`so-scope-row-${id}`), body = document.getElementById(`so-scope-body-${id}`);
+  const showing = row.style.display !== 'none';
+  row.style.display = showing ? 'none' : '';
+  if (showing) return;
+  body.innerHTML = '<span class="muted">Loading...</span>';
+  try {
+    const r = await api(`/sales/orders/${id}/terms-scope`);
+    body.innerHTML = scopeTermsHTML({ source: r.offer_no ? 'from Offer ' + r.offer_no : '', terms: r.terms, paymentTerms: r.payment_terms, paymentMasked: r.payment_terms_masked, scope: scopeBlocks(r) });
+  } catch (e) { body.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
+window.toggleSOServiceReqs = async (id) => {
+  const row = document.getElementById(`so-sr-row-${id}`), body = document.getElementById(`so-sr-body-${id}`);
+  const showing = row.style.display !== 'none';
+  row.style.display = showing ? 'none' : '';
+  if (showing) return;
+  body.innerHTML = '<span class="muted">Loading...</span>';
+  try {
+    const rows = await api(`/sales/orders/${id}/service-requests`);
+    body.innerHTML = rows.length ? tableHTML(['SR No', 'Issue', 'Status', 'Scheduled', 'Logged'], rows, r =>
+      `<tr><td>${esc(r.sr_no)}</td><td>${esc(r.issue_description) || '-'}</td><td>${badge(r.status)}</td><td>${r.scheduled_date ? fmtDMY(r.scheduled_date) : '-'}</td><td>${fmtDMY(r.created_at)}</td></tr>`)
+      : '<p class="muted">No Service Requests are linked to this order.</p>';
+  } catch (e) { body.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
+window.toggleOfferScope = async (id) => {
+  const row = document.getElementById(`of-scope-row-${id}`), body = document.getElementById(`of-scope-body-${id}`);
+  const showing = row.style.display !== 'none';
+  row.style.display = showing ? 'none' : '';
+  if (showing) return;
+  body.innerHTML = '<span class="muted">Loading...</span>';
+  try {
+    const f = await api(`/offers/${id}`);
+    body.innerHTML = scopeTermsHTML({ terms: f.terms, scope: scopeBlocks(f.offer) });
+  } catch (e) { body.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
 function orderRowHTML(o) {
   return `<tr><td>${esc(o.order_no)}</td><td>${esc(o.client_name)}</td><td>${soAmt(o.order_value)}</td><td>${badge(o.status)} ${badge(o.order_type || 'Standard')}</td><td>${soShippedBadge(o.shipped_summary)}</td><td>${fmtDMY(o.order_date)}</td>
     <td>${soDeliveryBadge(o.promised_delivery_date)}</td>
@@ -709,6 +761,8 @@ function orderRowHTML(o) {
     <button class="btn small outline" type="button" onclick="toggleSOTerms(${o.id})">Commercial Terms</button>
     <button class="btn small outline" type="button" onclick="toggleSOPo(${o.id})">Customer PO</button>
     <button class="btn small outline" type="button" onclick="toggleSOItems(${o.id})">Items</button>
+    <button class="btn small outline" type="button" onclick="toggleSOScope(${o.id})">Terms &amp; Scope</button>
+    <button class="btn small outline" type="button" onclick="toggleSOServiceReqs(${o.id})">Service Requests</button>
     <button class="btn small outline" type="button" onclick="openOrderConfirmationModal(${o.id})">Confirmation &amp; Annexure</button>
     <button class="btn small outline" type="button" onclick="emailAnnexureToHODs(${o.id}, this)">Email Annexure to HODs</button>
     <button class="btn small outline" type="button" onclick="openSalesOrderHistory(${o.id}, '${esc(o.order_no)}')">History</button>
@@ -717,7 +771,9 @@ function orderRowHTML(o) {
     `)}</td></tr>
     <tr id="so-terms-row-${o.id}" style="display:none;"><td colspan="10">${soTermsForm(o)}</td></tr>
     <tr id="so-po-row-${o.id}" style="display:none;"><td colspan="10"><div id="so-po-body-${o.id}"></div></td></tr>
-    <tr id="so-items-row-${o.id}" style="display:none;"><td colspan="10"><div id="so-items-body-${o.id}"></div></td></tr>`;
+    <tr id="so-items-row-${o.id}" style="display:none;"><td colspan="10"><div id="so-items-body-${o.id}"></div></td></tr>
+    <tr id="so-scope-row-${o.id}" style="display:none;"><td colspan="10"><h4 style="margin:0 0 6px;">Terms &amp; Conditions &middot; Inclusions / Exclusions / Utilities</h4><div id="so-scope-body-${o.id}"></div></td></tr>
+    <tr id="so-sr-row-${o.id}" style="display:none;"><td colspan="10"><h4 style="margin:0 0 6px;">Linked Service Requests</h4><div id="so-sr-body-${o.id}"></div></td></tr>`;
 }
 window.openSalesOrderHistory = async (id, orderNo) => {
   const log = await api(`/sales/orders/${id}/history`).catch(() => []);
@@ -731,14 +787,14 @@ window.openSalesOrderHistory = async (id, orderNo) => {
 PAGE_STATE_HOOKS.orders = {
   capture: (el) => ({
     groups: [...el.querySelectorAll('tbody[id^="so-grp-"][id$="-body"]')].filter(b => b.style.display !== 'none').map(b => b.id.slice(0, -5)),
-    rows: [...el.querySelectorAll('tr[id^="so-terms-row-"], tr[id^="so-po-row-"], tr[id^="so-items-row-"]')].filter(r => r.style.display !== 'none').map(r => r.id),
+    rows: [...el.querySelectorAll('tr[id^="so-terms-row-"], tr[id^="so-po-row-"], tr[id^="so-items-row-"], tr[id^="so-scope-row-"], tr[id^="so-sr-row-"]')].filter(r => r.style.display !== 'none').map(r => r.id),
   }),
   restore: async (el, st) => {
     st.groups.forEach(g => { if (document.getElementById(g + '-body')) toggleCustomerGroupRollup(g); });
     for (const id of st.rows) {
-      const m = /^so-(terms|po|items)-row-(\d+)$/.exec(id);
+      const m = /^so-(terms|po|items|scope|sr)-row-(\d+)$/.exec(id);
       if (!m || !document.getElementById(id)) continue;
-      const fn = { terms: toggleSOTerms, po: toggleSOPo, items: toggleSOItems }[m[1]];
+      const fn = { terms: toggleSOTerms, po: toggleSOPo, items: toggleSOItems, scope: toggleSOScope, sr: toggleSOServiceReqs }[m[1]];
       await fn(Number(m[2]));
     }
   },
@@ -1890,6 +1946,14 @@ PAGES.orders = async (el) => {
     ${ME.role === 'Admin' ? soAdminCleanupPanelHTML() : ''}`;
   await loadSelectOptions(document.getElementById('so-client'), '/masters/clients', 'id', 'name', 'Select client');
   renderSOLines();
+  // Arrived from a Service Request's SO chip: show just that order.
+  if (window.__SO_FOCUS) {
+    const no = window.__SO_FOCUS; window.__SO_FOCUS = null;
+    const cp = document.getElementById('cp-orders-list');
+    if (cp && cp.classList.contains('collapsed')) toggleCollapsiblePanel('orders-list');
+    const box = cp && cp.querySelector('.list-search');
+    if (box) { box.value = no; filterList('orders', no); }
+  }
 };
 // ---- Order Type / Pending Execution filters and the CSV exports (2026-11-28) ----
 // The first 7 export columns are the original report, in their original order and format: Excel macros read it, so only APPEND.
@@ -2565,12 +2629,14 @@ function offerRowHTML(o) {
   return `<tr><td>${esc(o.offer_no)}</td><td>${esc(o.client_name)}</td><td>${esc(o.lead_enquiry_details) || '-'}</td><td>${esc(o.subject)}</td><td>${esc(o.owner_name) || '-'}</td><td>${fmtDMY(o.offer_date)}</td><td>${badge(o.status)}</td>
     <td>${actionButtonsCell(`
       <button type="button" class="btn small outline" onclick="openOfferBuilder(${o.id})">Open</button>
+      <button type="button" class="btn small outline" onclick="toggleOfferScope(${o.id})">Terms &amp; Scope</button>
       <button type="button" class="btn small outline" onclick="openSendOfferEmail(${o.id})">Send Email</button>
       <button type="button" class="btn small outline" onclick="openCopyOfferPanel(${o.id})">Copy to...</button>
       ${driveLinkHTML(o.workdrive_folder_url)}
       ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small outline" onclick="openTransferOfferOwner(${o.id})">Transfer Owner</button>` : ''}
       ${ME.role === 'Admin' && !o.locked ? `<button type="button" class="btn small red" onclick="deleteOfferRow(${o.id})">Delete</button>` : ''}
-    `)}</td></tr>`;
+    `)}</td></tr>
+    <tr id="of-scope-row-${o.id}" style="display:none;"><td colspan="8"><h4 style="margin:0 0 6px;">Terms &amp; Conditions &middot; Inclusions / Exclusions / Utilities</h4><div id="of-scope-body-${o.id}"></div></td></tr>`;
 }
 // `labelOverride`, when given, skips the __OFFERS_CACHE lookup entirely -
 // used by "Create Offer from Template" (useTemplate() below), since a

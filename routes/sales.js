@@ -623,6 +623,31 @@ router.get('/orders/:id/content', (req, res) => {
   const c = orderContent(db, so);
   res.json({ source: c.source, header: c.header, tech_specs: c.techSpecs, bought_out: c.boughtOut, annexure_rows: c.annexures });
 });
+// Service Requests raised against this order (read-only list for the order panel; no money columns).
+router.get('/orders/:id/service-requests', (req, res) => {
+  res.json(db.prepare(`SELECT sr.id, sr.sr_no, sr.status, sr.issue_description, sr.scheduled_date, sr.created_at
+    FROM service_requests sr WHERE sr.sales_order_id = ? ORDER BY sr.id DESC`).all(req.params.id));
+});
+// Terms & Conditions + Inclusions / Exclusions / Utilities for the order panel. Scope text always shows; payment rows
+// (anything whose key mentions payment / advance / credit, plus the order's own payment_terms) are withheld without so.view_amounts.
+const PAYMENT_TERM_KEY = /pay|advance|credit/i;
+router.get('/orders/:id/terms-scope', (req, res) => {
+  const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.id);
+  if (!so) return res.status(404).json({ error: 'Not found' });
+  const c = orderContent(db, so);
+  const offer = db.prepare('SELECT id, offer_no FROM offers WHERE sales_order_id = ?').get(so.id);
+  const seeAmt = canViewSoAmounts(req.user);
+  const terms = offer ? db.prepare('SELECT term_key, term_value FROM offer_terms WHERE offer_id = ? ORDER BY sort_order, id').all(offer.id) : [];
+  const h = c.header;
+  res.json({
+    offer_no: offer ? offer.offer_no : null,
+    terms: terms.filter(t => String(t.term_value || '').trim()).map(t => PAYMENT_TERM_KEY.test(t.term_key) && !seeAmt ? { term_key: t.term_key, term_value: null, masked: true } : t),
+    // standalone orders (no offer terms) fall back to the order's own payment terms
+    payment_terms: !terms.length && so.payment_terms && seeAmt ? so.payment_terms : null,
+    payment_terms_masked: !terms.length && !!so.payment_terms && !seeAmt,
+    inclusions: h.inclusions, exclusions: h.exclusions, utilities_requirement: h.utilities_requirement, instrument_air_supply: h.instrument_air_supply,
+  });
+});
 // Every line add/edit/delete funnels through here, so it also re-derives the
 // dispatch status - raising a qty on a fully dispatched order must flip it back
 // to PartiallyDispatched. The Admin header edit passes syncStatus=false when
@@ -715,7 +740,7 @@ router.delete('/orders/:id/items/:itemId', requirePermission('sales_order.manage
 // (surfaced to the user as a bare "Something went wrong"/"Request failed")
 // the instant any of those FKs had a matching row - exactly the same bug
 // class already hit once this same day for sales_order_items specifically.
-const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments', 'job_card_dependencies', 'job_cards', 'order_confirmations', 'annexure_reviews', 'sales_order_items', 'proforma_invoices', 'sales_invoices', 'foc_requests', 'sales_order_tech_specs', 'sales_order_bought_out_items', 'sales_order_annexure_rows'];
+const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments', 'job_card_dependencies', 'job_cards', 'order_confirmations', 'annexure_reviews', 'sales_order_items', 'proforma_invoices', 'sales_invoices', 'foc_requests', 'service_requests', 'sales_order_tech_specs', 'sales_order_bought_out_items', 'sales_order_annexure_rows'];
 
 // Every child document type below has its own "this never actually
 // happened" terminal status (set via its own cancel/reject route) that must
@@ -738,6 +763,8 @@ const ORDER_DELETE_CASCADE_TABLES = ['job_card_attachments', 'job_card_comments'
 const SALES_ORDER_STATUS_AWARE_CHILDREN = [
   { table: 'sales_invoices', label: 'Sales Invoice', nonBlockingStatuses: ['Cancelled'], cascadeFirst: 'sales_invoice_items', cascadeFk: 'invoice_id' },
   { table: 'foc_requests', label: 'FOC Request', nonBlockingStatuses: ['Rejected'] },
+  // A Rejected SR never happened; it is only UNLINKED on order delete (its history stays), never deleted. Any other SR is real activity.
+  { table: 'service_requests', label: 'Service Request', nonBlockingStatuses: ['Rejected'], unlink: true },
 ];
 
 // A few tables' names contain acronyms that Title-Case alone mangles
@@ -849,7 +876,8 @@ function runOrderDelete(order, project) {
   // to this list could carry the same risk, so this whole cascade is
   // ordered ahead of it on principle, not just for the one table that
   // happens to need it today.
-  for (const { table, cascadeFirst, cascadeFk } of SALES_ORDER_STATUS_AWARE_CHILDREN) {
+  for (const { table, cascadeFirst, cascadeFk, unlink } of SALES_ORDER_STATUS_AWARE_CHILDREN) {
+    if (unlink) { db.prepare(`UPDATE ${table} SET sales_order_id = NULL WHERE sales_order_id = ?`).run(order.id); continue; }
     if (cascadeFirst) {
       db.prepare(`DELETE FROM ${cascadeFirst} WHERE ${cascadeFk} IN (SELECT id FROM ${table} WHERE sales_order_id = ?)`).run(order.id);
     }
