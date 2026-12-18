@@ -456,6 +456,17 @@ function nextItemCode() {
   }
   return 'I-' + String(max + 1).padStart(5, '0');
 }
+// Warning-only duplicate check for the Item Master Add form (never blocks): same normalised name / near spelling / same HSN + close name.
+function similarItems(name, hsn) {
+  const sparesMatch = require('../lib/sparesMatch');
+  if (!String(name || '').trim()) return [];
+  const p = { title: name, hsn_code: hsn };
+  return db.prepare(`SELECT id, item_code, name, unit, status, hsn_code FROM items`).all()
+    .map(i => ({ i, m: sparesMatch.compare(p, { title: i.name, hsn_code: i.hsn_code }) })).filter(x => x.m)
+    .sort((a, b) => (a.m.level === 'exact' ? 0 : 1) - (b.m.level === 'exact' ? 0 : 1)).slice(0, 8)
+    .map(({ i, m }) => ({ id: i.id, item_code: i.item_code, name: i.name, unit: i.unit, status: i.status || 'Approved', level: m.level, reason: m.reason }));
+}
+router.get('/items/similar', (req, res) => res.json(similarItems(req.query.name, req.query.hsn_code)));
 router.post('/items', requirePermission('item.manage'), (req, res) => {
   const { name, unit, category, reorder_level, hsn_code, location } = req.body;
   const item_code = String(req.body.item_code || '').trim() || nextItemCode();
@@ -463,7 +474,7 @@ router.post('/items', requirePermission('item.manage'), (req, res) => {
     .run(item_code, name, unit || 'Nos', category, reorder_level || 0, hsn_code || null, location || null);
   const barcode = generateItemBarcode(info.lastInsertRowid);
   db.prepare('UPDATE items SET barcode = ? WHERE id = ?').run(barcode, info.lastInsertRowid);
-  res.json({ id: info.lastInsertRowid, item_code, barcode });
+  res.json({ id: info.lastInsertRowid, item_code, barcode, similar: similarItems(name, hsn_code).filter(x => x.id !== Number(info.lastInsertRowid)) });
 });
 
 // An item typed freehand on a Purchase Request (no Item Master pick) lands

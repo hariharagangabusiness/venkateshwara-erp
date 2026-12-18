@@ -43,9 +43,11 @@ function sparesMachineTypeSelect(attrs, current, id) {
   return `<select ${id ? `id="${id}"` : ''} ${attrs || ''} style="max-width:170px;"><option value="">-- None --</option>${vals.map(v => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
 }
 function renderSparesLibraryRows(rows, isAdmin) {
-  return `<table><thead><tr><th>Title</th><th>Description</th><th>Summary</th><th>Rate</th><th>Unit</th><th>Machine Type</th><th>Picture</th>${isAdmin ? '<th></th>' : ''}</tr></thead><tbody>
+  return `<table><thead><tr><th>Title</th><th>Part Code</th><th>HSN</th><th>Description</th><th>Summary</th><th>Rate</th><th>Unit</th><th>Machine Type</th><th>Picture</th>${isAdmin ? '<th></th>' : ''}</tr></thead><tbody>
     ${rows.map(s => `<tr>
       <td>${isAdmin ? `<input type="text" value="${esc(s.title)}" onchange="editSparesLibraryEntry(${s.id}, 'title', this.value, this)" style="width:100%;min-width:140px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : esc(s.title)}</td>
+      <td>${isAdmin ? `<input type="text" value="${esc(s.part_code||'')}" onchange="editSparesLibraryEntry(${s.id}, 'part_code', this.value, this)" style="width:90px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : esc(s.part_code||'-')}</td>
+      <td>${isAdmin ? `<input type="text" value="${esc(s.hsn_code||'')}" onchange="editSparesLibraryEntry(${s.id}, 'hsn_code', this.value, this)" style="width:80px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : esc(s.hsn_code||'-')}</td>
       <td style="max-width:200px;">${isAdmin ? `<textarea onchange="editSparesLibraryEntry(${s.id}, 'description', this.value, this)" rows="2" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;font-family:inherit;">${esc(s.description)}</textarea>` : (esc(s.description)||'-')}</td>
       <td style="max-width:200px;">${isAdmin ? `<textarea onchange="editSparesLibraryEntry(${s.id}, 'summary', this.value, this)" rows="2" style="width:100%;border:1px solid var(--border);border-radius:4px;padding:5px;font-family:inherit;">${esc(s.summary)}</textarea>` : (esc(s.summary)||'-')}</td>
       <td>${isAdmin ? `<input type="number" value="${s.rate||0}" onchange="editSparesLibraryEntry(${s.id}, 'rate', this.value, this)" style="width:90px;border:1px solid var(--border);border-radius:4px;padding:5px;">` : ('₹' + fmt(s.rate||0))}</td>
@@ -56,8 +58,45 @@ function renderSparesLibraryRows(rows, isAdmin) {
         ${isAdmin ? `<input type="file" accept="image/*" onchange="replaceSparesLibraryImage(${s.id}, this)" style="font-size:11px;width:110px;">` : (s.image_path ? '' : '-')}
       </td>
       ${isAdmin ? `<td><button class="btn small outline" onclick="moveLibraryEntry('spares-library', ${s.id}, 'move-to-machine')">Move to Machine</button> <button class="btn small red" onclick="deleteSparesLibraryEntry(${s.id})">Delete</button></td>` : ''}
-    </tr>`).join('') || `<tr><td colspan="${isAdmin ? 8 : 7}" class="empty">No spares in the library yet.</td></tr>`}
+    </tr>`).join('') || `<tr><td colspan="${isAdmin ? 10 : 9}" class="empty">No spares in the library yet.</td></tr>`}
   </tbody></table>`;
+}
+// Pending Spares / Machine Library entries for review (cross-check + Approve / Merge / Reject); shared by the full page and the reviewer-only page.
+function sparesSuggestionsPanelHTML(suggestions, isAdmin) {
+  return `<div class="panel"><h3>Pending Library Entries for Review (${suggestions.length})</h3>
+      <p class="muted">Typed on an offer, added on the Spares Library form or from a bulk upload. Open <b>Cross-check</b> to see the library entries each one may duplicate: Approve to add it, <b>Merge into existing</b> to link it to a spare already in the library, or Reject. An exact duplicate cannot be approved - merge it instead.</p>
+      ${tableHTML(['Add to', 'Title', 'Description', 'Summary', 'Picture', 'Offer', 'Suggested By', 'Cross-check', ''], suggestions, s => {
+        const m = s.matches || { exact: [], near: [] };
+        const all = [...m.exact, ...m.near];
+        const libMatches = all.filter(x => x.source === 'library');
+        const hasExactLib = m.exact.some(x => x.source === 'library');
+        return `<tr>
+          <td>${isAdmin ? `<select id="sug-lib-${s.id}" title="Which library to add this to"><option value="Machine" ${s.library_type !== 'Spares' ? 'selected' : ''}>Machine Library</option><option value="Spares" ${s.library_type === 'Spares' ? 'selected' : ''}>Spares Library</option></select>` : 'Spares Library'}</td>
+          <td>${esc(s.title)}${s.part_code || s.hsn_code ? `<div class="muted" style="font-size:12px;">${s.part_code ? 'Part ' + esc(s.part_code) : ''} ${s.hsn_code ? 'HSN ' + esc(s.hsn_code) : ''}</div>` : ''}</td>
+          <td style="white-space:pre-wrap;max-width:200px;">${esc(s.description)||'-'}</td>
+          <td style="white-space:pre-wrap;max-width:200px;">${esc(s.summary)||'-'}</td>
+          <td>${s.image_path ? `<img src="${esc(s.image_path)}" style="max-width:50px;max-height:50px;">` : '-'}</td>
+          <td>${esc(s.offer_no)||'-'}</td>
+          <td>${esc(s.suggested_by_name)||'-'}</td>
+          <td style="min-width:220px;">${s.library_type !== 'Spares' ? '<span class="muted">-</span>' : !all.length ? '<span style="color:var(--green);">No matches</span>' : `<details><summary style="cursor:pointer;color:${m.exact.length ? 'var(--red)' : '#a06b00'};">${m.exact.length ? m.exact.length + ' exact' : ''}${m.exact.length && m.near.length ? ', ' : ''}${m.near.length ? m.near.length + ' similar' : ''}</summary>
+              <ul style="margin:6px 0 6px 16px;padding:0;font-size:12px;">${all.map(x => `<li><b>${esc(x.title)}</b> (${esc(x.unit||'Nos')}${x.rate ? ', ₹' + esc(x.rate) : ''}${x.part_code ? ', ' + esc(x.part_code) : ''}${x.hsn_code ? ', HSN ' + esc(x.hsn_code) : ''}) &middot; ${esc(x.status)} &middot; <span class="muted">${esc(x.reason)}</span></li>`).join('')}</ul>
+              ${libMatches.length ? `<select id="sug-merge-${s.id}">${libMatches.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join('')}</select> <button class="btn small outline" onclick="mergeSectionTitleSuggestion(${s.id})">Merge into existing</button>` : ''}</details>`}</td>
+          <td>${actionButtonsCell(`<button class="btn small green" ${hasExactLib ? 'disabled title="Exact duplicate of a library entry - merge it instead"' : ''} onclick="approveSectionTitleSuggestion(${s.id})">Approve</button>
+          <button class="btn small red" onclick="rejectSectionTitleSuggestion(${s.id})">Reject</button>`)}</td>
+        </tr>`; })}
+    </div>`;
+}
+function sparesDupScanPanelHTML() {
+  return collapsiblePanel('spares-dup-scan', 'Find & Merge Possible Duplicates (Spares Library)', `
+      <p class="muted">Scans the existing Spares Library for entries that look like the same spare (same title ignoring case, punctuation and word order, near spellings, same part code, or same HSN with a close title). Pick the one to <b>Keep</b>, then merge each duplicate into it: every offer line linked to the duplicate is re-pointed to the kept spare, blank rate / picture / codes are filled from the duplicate, and the duplicate is deleted.</p>
+      <button class="btn outline" id="spd-scan-btn" onclick="scanSparesDuplicates()">Scan Existing Spares for Duplicates</button>
+      <div id="spd-result" style="margin-top:10px;"></div>
+    `);
+}
+// A holder of spares_library.review without offer access gets just the review queue + duplicate cleanup (the rest of the page's data needs offer permissions).
+async function renderSparesReviewerPage(el) {
+  const suggestions = await api('/offers/section-title-suggestions');
+  el.innerHTML = `<div class="page-header"><h2>Spares Library Review</h2></div>${suggestions.length ? sparesSuggestionsPanelHTML(suggestions, false) : '<div class="panel"><p class="muted">No spares are waiting for review.</p></div>'}${sparesDupScanPanelHTML()}`;
 }
 PAGES['offer-options'] = async (el) => {
   // Field options / Section Title library are master template controls
@@ -68,6 +107,8 @@ PAGES['offer-options'] = async (el) => {
   // everyone else reads just the active options for the open tab - the
   // same endpoint the offer builder itself uses to populate its dropdowns.
   const isAdmin = ME.role === 'Admin';
+  const canReview = isAdmin || has('spares_library.review'); // Admin, or the delegated Spares Library reviewer
+  if (!isAdmin && canReview && !has('sales_order.manage', 'lead.manage')) return renderSparesReviewerPage(el);
   const [rows, sectionTitles, sparesLibrary, pdfTemplate, governance, clauses, suggestions, offerTemplates, mtOpts] = await Promise.all([
     isAdmin ? api('/offers/field-options').then(all => all.filter(o => o.field_name === OFFER_OPTIONS_TAB)) : api('/offers/field-options/' + OFFER_OPTIONS_TAB),
     api('/offers/section-titles'),
@@ -75,7 +116,7 @@ PAGES['offer-options'] = async (el) => {
     api('/offers/pdf-template').catch(() => null), // Admin-only - null for everyone else, panel just doesn't render
     api('/offers/governance').catch(() => null), // Admin-only - same
     isAdmin ? api('/offers/clause-library') : Promise.resolve([]), // Admin-only bulk (incl. inactive) view
-    isAdmin ? api('/offers/section-title-suggestions') : Promise.resolve([]), // Admin-only review queue
+    canReview ? api('/offers/section-title-suggestions') : Promise.resolve([]), // review queue (reviewers see Spares entries only)
     api('/offers/templates'), // everyone with offer access browses; only Admin gets Edit/Delete/New below
     api('/offers/field-options/spares_machine_type').catch(() => []),
   ]);
@@ -114,21 +155,7 @@ PAGES['offer-options'] = async (el) => {
       `)}
       </div>
     </div>
-    ${isAdmin && suggestions.length ? `<div class="panel"><h3>Pending Library Entries for Review (${suggestions.length})</h3>
-      <p class="muted">Typed directly on an offer instead of picked from the library - Approve to add it to the Machine Library (or Spares Library, for a Spares-format offer's entry) below for everyone to reuse, or Reject to discard it. The offer item itself already saved either way.</p>
-      ${tableHTML(['Add to', 'Title', 'Description', 'Summary', 'Picture', 'Offer', 'Suggested By', ''], suggestions, s => `
-        <tr>
-          <td><select id="sug-lib-${s.id}" title="Which library to add this to"><option value="Machine" ${s.library_type !== 'Spares' ? 'selected' : ''}>Machine Library</option><option value="Spares" ${s.library_type === 'Spares' ? 'selected' : ''}>Spares Library</option></select></td>
-          <td>${esc(s.title)}</td>
-          <td style="white-space:pre-wrap;max-width:200px;">${esc(s.description)||'-'}</td>
-          <td style="white-space:pre-wrap;max-width:200px;">${esc(s.summary)||'-'}</td>
-          <td>${s.image_path ? `<img src="${esc(s.image_path)}" style="max-width:50px;max-height:50px;">` : '-'}</td>
-          <td>${esc(s.offer_no)||'-'}</td>
-          <td>${esc(s.suggested_by_name)||'-'}</td>
-          <td>${actionButtonsCell(`<button class="btn small green" onclick="approveSectionTitleSuggestion(${s.id})">Approve</button>
-          <button class="btn small red" onclick="rejectSectionTitleSuggestion(${s.id})">Reject</button>`)}</td>
-        </tr>`)}
-    </div>` : ''}
+    ${canReview && suggestions.length ? sparesSuggestionsPanelHTML(suggestions, isAdmin) : ''}
     <div class="panel">
       ${collapsiblePanel('section-title-library', `Machine Library (${sectionTitles.length})`, `
         <p class="muted">Named machinery/scope lines with a default description, summary and picture - picking one on a Standard offer's "Add Machinery / Scope Line" form auto-fills the line instead of retyping it every time. A Spares-format offer uses the separate Spares Library below instead.</p>
@@ -158,7 +185,9 @@ PAGES['offer-options'] = async (el) => {
         <div id="spl-table-wrap">${renderSparesLibraryRows(sparesLibrary, isAdmin)}</div>
         ${isAdmin ? `<h4>Add to Spares Library</h4>
         <div class="form-grid">
-          <div><label>Title</label><input id="spl-title" placeholder="e.g. Ball Bearing 6205"></div>
+          <div><label>Title</label><input id="spl-title" placeholder="e.g. Ball Bearing 6205" oninput="splSimilarCheck()"></div>
+          <div><label>Part Code (optional)</label><input id="spl-part" oninput="splSimilarCheck()"></div>
+          <div><label>HSN (optional)</label><input id="spl-hsn" oninput="splSimilarCheck()"></div>
           <div><label>Rate (₹)</label><input id="spl-rate" type="number" value="0"></div>
           <div><label>Unit</label><input id="spl-unit" value="Nos"></div>
           <div><label>Machine Type</label>${sparesMachineTypeSelect('', '', 'spl-mtype')}</div>
@@ -168,15 +197,19 @@ PAGES['offer-options'] = async (el) => {
         <textarea id="spl-desc" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></textarea>
         <label>Summary</label>
         <textarea id="spl-summary" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;" placeholder="Short reference note"></textarea>
-        <div style="margin-top:8px;"><button class="btn" onclick="addSparesLibraryEntry()">Add to Library</button></div>
+        <div id="spl-similar"></div>
+        <label style="display:flex;gap:6px;align-items:center;margin-top:8px;font-weight:normal;"><input id="spl-direct" type="checkbox" style="width:auto;"> Add straight to library (I checked) - otherwise it goes to the review queue above</label>
+        <div style="margin-top:8px;"><button class="btn" onclick="addSparesLibraryEntry()">Add Spare</button></div>
         <div id="spl-err" class="msg err" style="display:none;margin-top:10px;"></div>
         <h4 style="margin-top:18px;">Bulk Upload via Excel</h4>
-        <p class="muted">Columns: Title / Description / Summary / Rate / Unit / Machine Type (header row optional - with no header, read in that column order). A title that already exists in the library is skipped, not overwritten.</p>
+        <p class="muted">Columns: Title / Description / Summary / Rate / Unit / Machine Type (+ Part Code, HSN when there is a header row; with no header, read in the first six columns' order). Rows go to the review queue; a title that already exists in the library or the queue is blocked and reported, never overwritten.</p>
+        <label style="display:flex;gap:6px;align-items:center;font-weight:normal;"><input id="spl-bulk-direct" type="checkbox" style="width:auto;"> Add straight to library (I checked)</label>
         <input id="spl-bulk-file" type="file" accept=".xlsx,.xls,.csv">
         <button class="btn outline" onclick="uploadSparesLibraryBulk()">Upload</button>
         <div id="spl-bulk-msg" class="msg" style="display:none;margin-top:10px;"></div>` : ''}
       `)}
     </div>
+    ${canReview ? sparesDupScanPanelHTML() : ''}
     ${isAdmin ? collapsiblePanel('offer-clause-library', 'Offer Clause Library', `
       <p class="muted">Pre-approved Terms &amp; Conditions / Inclusions / Exclusions / Utilities Requirement / Instrument Air Supply clauses - Sales picks from these on the offer builder's Terms and Inclusions/Exclusions tabs instead of always typing from scratch.</p>
       <div class="tabs">${CLAUSE_CATEGORIES.map(([id, label]) => `<div class="tab ${CLAUSE_LIBRARY_TAB === id ? 'active' : ''}" onclick="switchClauseLibraryTab('${id}')">${label}</div>`).join('')}</div>
@@ -299,13 +332,60 @@ window.replaceSectionTitleImage = async (id, fileInput) => {
   } catch (e) { alert(e.message); }
 };
 window.approveSectionTitleSuggestion = async (id) => {
-  try { await api('/offers/section-title-suggestions/' + id + '/approve', { method: 'POST', body: JSON.stringify({ library_type: val('sug-lib-' + id) }) }); navigate('offer-options'); }
+  try { await api('/offers/section-title-suggestions/' + id + '/approve', { method: 'POST', body: JSON.stringify({ library_type: document.getElementById('sug-lib-' + id) ? val('sug-lib-' + id) : undefined }) }); navigate('offer-options'); }
+  catch (e) { alert(e.message); }
+};
+window.mergeSectionTitleSuggestion = async (id) => {
+  const sel = document.getElementById('sug-merge-' + id);
+  if (!sel || !sel.value) return;
+  if (!confirm('Merge this entry into "' + sel.options[sel.selectedIndex].text + '"? The offer line that suggested it will be linked to that library spare.')) return;
+  try { await api('/offers/section-title-suggestions/' + id + '/merge', { method: 'POST', body: JSON.stringify({ library_id: sel.value }) }); navigate('offer-options'); }
   catch (e) { alert(e.message); }
 };
 window.rejectSectionTitleSuggestion = async (id) => {
   if (!confirm('Reject this suggestion? It will be discarded - the offer item that suggested it is unaffected.')) return;
   try { await api('/offers/section-title-suggestions/' + id + '/reject', { method: 'POST' }); navigate('offer-options'); }
   catch (e) { alert(e.message); }
+};
+// Warning only (an exact match is refused by the server on Add with its own specific message).
+window.splSimilarCheck = () => dupCheckLater('spl', async () => {
+  const box = document.getElementById('spl-similar');
+  if (!box) return;
+  if (!val('spl-title').trim()) { box.innerHTML = ''; return; }
+  const r = await api('/offers/spares-library/check', { method: 'POST', body: JSON.stringify({ title: val('spl-title'), part_code: val('spl-part'), hsn_code: val('spl-hsn') }) });
+  box.innerHTML = similarBannerHTML([...r.exact, ...r.near], 'spare');
+});
+window.scanSparesDuplicates = async () => {
+  const box = document.getElementById('spd-result');
+  box.innerHTML = '<span class="muted">Scanning...</span>';
+  try {
+    const r = await api('/offers/spares-library/duplicates');
+    window.__SPD = r.clusters;
+    box.innerHTML = !r.clusters.length ? `<div style="color:var(--green);">No suspected duplicates among ${r.scanned} spares.</div>`
+      : `<div class="muted" style="margin-bottom:6px;">${r.clusters.length} suspected group(s) among ${r.scanned} spares (all collapsed - open one to review).</div>` + r.clusters.map((c, ci) => `
+      <details style="border:1px solid var(--border);border-radius:6px;padding:6px 10px;margin-bottom:6px;">
+        <summary style="cursor:pointer;"><b>Group ${ci + 1}</b> - ${c.rows.length} spares: ${c.rows.map(x => esc(x.title)).join(' / ')} <span class="muted">(${c.reasons.map(esc).join(', ')})</span></summary>
+        <table style="margin-top:6px;"><thead><tr><th>Keep</th><th>Title</th><th>Part / HSN</th><th>Unit</th><th>Rate</th><th>Picture</th><th>Linked offer lines</th><th></th></tr></thead><tbody>
+          ${c.rows.map((x, i) => `<tr><td><input type="radio" name="spd-keep-${ci}" value="${x.id}" ${i === 0 ? 'checked' : ''} style="width:auto;"></td>
+            <td>${esc(x.title)}</td><td>${esc(x.part_code||'-')} / ${esc(x.hsn_code||'-')}</td><td>${esc(x.unit||'Nos')}</td><td>${x.rate ? '₹' + esc(x.rate) : '-'}</td>
+            <td>${x.image_path ? `<img src="${esc(x.image_path)}" style="max-width:40px;max-height:40px;">` : '-'}</td><td>${x.linked_offer_items}</td>
+            <td><button class="btn small outline" onclick="mergeSparesDuplicate(${ci}, ${x.id})">Merge into kept</button></td></tr>`).join('')}
+        </tbody></table></details>`).join('');
+  } catch (e) { box.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+};
+window.mergeSparesDuplicate = async (ci, dupId) => {
+  const keepEl = document.querySelector(`input[name="spd-keep-${ci}"]:checked`);
+  if (!keepEl) return;
+  const keepId = Number(keepEl.value);
+  if (keepId === dupId) { alert('This is the spare you chose to keep - pick another row to merge into it.'); return; }
+  const g = (window.__SPD || [])[ci].rows;
+  const keep = g.find(x => x.id === keepId), dup = g.find(x => x.id === dupId);
+  if (!confirm(`Merge "${dup.title}" into "${keep.title}"?\n\n${dup.linked_offer_items} offer line(s) will be re-pointed to the kept spare and "${dup.title}" will be deleted. This cannot be undone.`)) return;
+  try {
+    const r = await api('/offers/spares-library/merge', { method: 'POST', body: JSON.stringify({ keep_id: keepId, duplicate_id: dupId }) });
+    alert(`Merged. ${r.moved} offer line(s) re-pointed.`);
+    await scanSparesDuplicates();
+  } catch (e) { alert(e.message); }
 };
 window.addSparesLibraryEntry = async () => {
   const errEl = document.getElementById('spl-err');
@@ -318,9 +398,13 @@ window.addSparesLibraryEntry = async () => {
     fd.append('rate', val('spl-rate'));
     fd.append('unit', val('spl-unit'));
     fd.append('machine_type', val('spl-mtype'));
+    fd.append('part_code', val('spl-part'));
+    fd.append('hsn_code', val('spl-hsn'));
+    if (document.getElementById('spl-direct').checked) fd.append('direct', '1');
     const fileInput = document.getElementById('spl-image');
     if (fileInput.files[0]) fd.append('image', fileInput.files[0]);
-    await apiUpload('/offers/spares-library', fd, 'POST');
+    const r = await apiUpload('/offers/spares-library', fd, 'POST');
+    if (r.status === 'Queued') alert('Sent to the review queue (Pending Library Entries for Review) - it joins the library once approved.');
     navigate('offer-options');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
 };
@@ -354,11 +438,14 @@ window.uploadSparesLibraryBulk = async () => {
   try {
     const fd = new FormData();
     fd.append('file', fileInput.files[0]);
+    if (document.getElementById('spl-bulk-direct').checked) fd.append('direct', '1');
     const r = await apiUpload('/offers/spares-library/bulk-upload', fd, 'POST');
     msgEl.className = 'msg ok';
-    msgEl.textContent = `Done: ${r.inserted} added, ${r.skipped} skipped (blank title or already in the library).`;
+    const detail = r.rows.filter(x => x.result !== 'added' && x.result !== 'queued' || (x.near && x.near.length));
+    msgEl.innerHTML = `Done: <b>${r.added}</b> added, <b>${r.queued}</b> queued for review, <b>${r.blocked}</b> blocked as duplicate, ${r.skipped} skipped.` +
+      (detail.length ? `<details style="margin-top:6px;"><summary style="cursor:pointer;">Row report (${detail.length})</summary><ul style="margin:6px 0 0 18px;">${detail.map(x => `<li>Row ${x.row} &middot; ${esc(x.title) || '-'} &middot; <b>${esc(x.result)}</b> ${x.reason ? '&middot; ' + esc(x.reason) : ''}${x.near && x.near.length ? '&middot; similar to ' + x.near.map(esc).join(', ') : ''}</li>`).join('')}</ul></details>` : '');
     msgEl.style.display = 'block';
-    navigate('offer-options');
+    if (r.added || r.queued) { const again = document.getElementById('spl-bulk-file'); again.value = ''; }
   } catch (e) { msgEl.className = 'msg err'; msgEl.textContent = e.message; msgEl.style.display = 'block'; }
 };
 window.switchClauseLibraryTab = (id) => { CLAUSE_LIBRARY_TAB = id; navigate('offer-options'); };

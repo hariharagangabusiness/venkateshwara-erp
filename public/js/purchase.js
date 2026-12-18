@@ -2233,13 +2233,14 @@ async function renderItemMasterSheet(el) {
     'add-item': `
     <div class="panel"><h3>Add Item Master</h3>
       <div class="form-grid">
-        <div><label>Name</label><input id="it-name"></div>
+        <div><label>Name</label><input id="it-name" oninput="itemSimilarCheck()"></div>
         <div><label>Unit</label><input id="it-unit" value="Nos"></div>
         <div><label>Category</label><input id="it-cat"></div>
-        <div><label>HSN Code</label><input id="it-hsn"></div>
+        <div><label>HSN Code</label><input id="it-hsn" oninput="itemSimilarCheck()"></div>
         <div><label>Rack / Location</label><input id="it-loc"></div>
         <div><label>Reorder Level</label><input id="it-reorder" type="number" value="0"></div>
       </div>
+      <div id="it-similar"></div>
       <div class="hig-savebar"><button class="btn" onclick="addItem()">Add Item</button></div>
       <div class="muted" style="margin-top:8px;">Item Code and barcode (EAN-13, internal-use 20-prefix range) are both generated automatically for every item.</div>
     </div>`,
@@ -2365,6 +2366,15 @@ window.approvePendingItem = async (id) => {
     navigate('store');
   } catch (e) { alert(e.message); }
 };
+// Warning only - the item can still be added; this just names what already exists.
+window.itemSimilarCheck = () => dupCheckLater('item', async () => {
+  const box = document.getElementById('it-similar');
+  if (!box) return;
+  const name = val('it-name').trim();
+  if (!name) { box.innerHTML = ''; return; }
+  const rows = await api('/masters/items/similar?name=' + encodeURIComponent(name) + '&hsn_code=' + encodeURIComponent(val('it-hsn')));
+  box.innerHTML = similarBannerHTML(rows, 'item');
+});
 window.addItem = async () => {
   try {
     const r = await api('/masters/items', { method: 'POST', body: JSON.stringify({

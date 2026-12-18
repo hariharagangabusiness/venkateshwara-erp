@@ -3510,7 +3510,7 @@ async function renderScopeTab(el, data) {
     <div class="form-grid">
       <div><label>Item Code</label><input id="it-code" placeholder="A / B / C"></div>
       <div><label>${isSpares ? 'Spares Library' : 'Section Title (from library)'}</label><select id="it-section-select" onchange="applySectionTitleTemplate()"><option value="">- type a new one below -</option>${sectionTitles.map(s => `<option value="${s.id}">${esc(s.title)}</option>`).join('')}</select></div>
-      <div><label>Or type a new Section Title</label><input id="it-section" placeholder="e.g. Electronic Net Weighing And Bagging System"></div>
+      <div><label>Or type a new Section Title</label><input id="it-section" placeholder="e.g. Electronic Net Weighing And Bagging System" ${isSparesFormat ? 'oninput="offerSpareSimilarCheck()"' : ''}></div>
       <div><label>Qty</label><input id="it-qty" type="number" value="1"></div>
       <div><label>Unit Price (₹)</label><input id="it-price" type="number" value="0"></div>
       ${isSpares ? `<div><label>Machine Type</label>${offerFieldSelect('it-mtype', machineTypeOpts, '').replace('-- Select --', 'Select Machine Type...')}</div>
@@ -3519,6 +3519,7 @@ async function renderScopeTab(el, data) {
       <div><label>Remarks <span class="muted">(printed only if filled)</span></label><input id="it-remarks" maxlength="300"></div>` : ''}
       <div><label>Picture (optional, overrides the library picture)</label><input id="it-image" type="file" accept="image/*"></div>
     </div>
+    <div id="it-similar"></div>
     <div id="it-image-preview" style="margin:6px 0;"></div>
     <label>Description</label>
     <textarea id="it-desc" rows="3" style="width:90%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;"></textarea>
@@ -3593,6 +3594,24 @@ window.deleteEquipmentReference = async (refId) => {
     const r = await api(`/offers/${CURRENT_OFFER_ID}/equipment-references/${refId}`, { method: 'DELETE', body: JSON.stringify({ revision_reason: reason || null }) });
     await afterOfferMutation(r);
   } catch (e) { alert(e.message); }
+};
+// Spares offers: a title typed instead of picked is checked against the library and the review queue; warning only,
+// and a library match can be picked in one click so the line links to the existing spare instead of queuing a duplicate.
+window.offerSpareSimilarCheck = () => dupCheckLater('offer-spare', async () => {
+  const box = document.getElementById('it-similar');
+  if (!box) return;
+  const title = val('it-section').trim();
+  if (!title || val('it-section-select')) { box.innerHTML = ''; return; }
+  const r = await api('/offers/spares-library/check', { method: 'POST', body: JSON.stringify({ title, part_code: val('it-code') }) });
+  box.innerHTML = similarBannerHTML([...r.exact, ...r.near], 'spare', x => x.source === 'library'
+    ? `<button type="button" class="btn small outline" onclick="useSimilarSpare(${x.id})">Use this one</button>` : '');
+});
+window.useSimilarSpare = (id) => {
+  const sel = document.getElementById('it-section-select');
+  if (!sel || ![...sel.options].some(o => String(o.value) === String(id))) { alert('That spare is not in the list - reload the offer.'); return; }
+  sel.value = id;
+  applySectionTitleTemplate();
+  document.getElementById('it-similar').innerHTML = '';
 };
 window.applySectionTitleTemplate = () => {
   const id = val('it-section-select');
