@@ -1375,16 +1375,33 @@ window.saveDispatchInfo = async (id) => {
     confirmSavedThenClose('udi-save', 'fg-dispatches');
   } catch (e) { alert(e.message); }
 };
-window.openRequestVehicle = (id, dispatchNo) => {
+window.openRequestVehicle = async (id, dispatchNo) => {
+  let n = 1;
+  try { n = Math.max(1, ((await api(`/sales/dispatches/${id}`)).dispatch.trucks || []).length); } catch (e) { /* default 1 */ }
   openAppModal('Request Vehicle - ' + dispatchNo, `
-    <div class="form-grid"><div><label>Date of Pick-up to be Arranged</label><input id="rv-date" type="date"></div></div>
+    <div class="form-grid"><div><label>Date of Pick-up to be Arranged</label><input id="rv-date" type="date"></div>
+      <div><label>Number of vehicles required (1-10)</label><input id="rv-count" type="number" min="1" max="10" value="${n}" oninput="rvRenderRows()"></div></div>
+    <div id="rv-rows"></div>
     <div class="hig-savebar"><button type="button" class="btn" onclick="submitRequestVehicle(${id})">Generate Request</button></div>`);
+  rvRenderRows();
+};
+// Per-vehicle type / notes rows (only when 2+ vehicles); typed values survive a count change.
+window.rvRenderRows = () => {
+  const box = document.getElementById('rv-rows');
+  const n = Math.min(10, Math.max(1, parseInt(val('rv-count'), 10) || 1));
+  const old = [...box.querySelectorAll('.rv-row')].map(r => [r.querySelector('.rv-type').value, r.querySelector('.rv-notes').value]);
+  box.innerHTML = n < 2 ? '' : Array.from({ length: n }, (_, i) => `<div class="rv-row form-grid" style="border-top:1px dashed var(--border);padding-top:8px;margin-top:8px;">
+    <div><label>Vehicle ${i + 1} - Type / Capacity</label><input class="rv-type" maxlength="120" placeholder="e.g. 32 ft container" value="${esc((old[i] || [])[0] || '')}"></div>
+    <div><label>Notes</label><input class="rv-notes" maxlength="500" value="${esc((old[i] || [])[1] || '')}"></div></div>`).join('');
 };
 window.submitRequestVehicle = async (id) => {
   const pickupDate = val('rv-date');
   if (!pickupDate) { alert('Pick the date of pick-up to be arranged.'); return; }
+  const n = parseInt(val('rv-count'), 10) || 1;
+  if (n < 1 || n > 10) { alert('Vehicles required must be between 1 and 10.'); return; }
+  const vehicles = n < 2 ? [] : [...document.querySelectorAll('#rv-rows .rv-row')].map(r => ({ type: r.querySelector('.rv-type').value, notes: r.querySelector('.rv-notes').value }));
   try {
-    const res = await fetch(`/api/sales/dispatches/${id}/request-vehicle`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify({ pickupDate }) });
+    const res = await fetch(`/api/sales/dispatches/${id}/request-vehicle`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify({ pickupDate, vehicles }) });
     if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'Request failed'); }
     const cd = res.headers.get('Content-Disposition') || '';
     const match = cd.match(/filename="?([^"]+)"?/);
