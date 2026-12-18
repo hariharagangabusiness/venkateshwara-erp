@@ -2072,6 +2072,16 @@ const MIGRATIONS = [
   // Spares offer Machine Type (Admin-managed list: offer_field_options 'spares_machine_type')
   `ALTER TABLE offer_items ADD COLUMN machine_type TEXT`,
   `ALTER TABLE spares_library ADD COLUMN machine_type TEXT`,
+  // Spares duplicate cross-check + review gate: codes for matching, the match result frozen on the queued row,
+  // and where a merged suggestion went. machine_type rides along because Admin direct adds / bulk rows are queued too.
+  `ALTER TABLE spares_library ADD COLUMN part_code TEXT`,
+  `ALTER TABLE spares_library ADD COLUMN hsn_code TEXT`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN part_code TEXT`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN hsn_code TEXT`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN machine_type TEXT`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN match_json TEXT`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN merged_into_id INTEGER`,
+  `ALTER TABLE section_title_suggestions ADD COLUMN merge_note TEXT`,
   // BG reminder scan email: stamped once the internal Finance email covering this reminder was sent
   `ALTER TABLE bg_reminder_log ADD COLUMN notified_at TEXT`,
   // Admin cancel of a single PR line (the line stays visible with its reason; excluded from RFQ / quotes / PO pickers)
@@ -3076,6 +3086,13 @@ function bootstrapSoViewAmountsGrant() {
   } catch (e) { console.error('[db] so.view_amounts grant failed:', e.message); }
 }
 
+// Optional delegated reviewer for the Spares Library queue + duplicate cleanup; Admin always has it. No role is granted
+// by default (Admin assigns it on Role Permissions), so this only makes sure the permission code row exists.
+function bootstrapSparesLibraryReviewPermission() {
+  try { raw.exec(`INSERT OR IGNORE INTO permissions (code) VALUES ('spares_library.review')`); }
+  catch (e) { console.error('[db] spares_library.review permission failed:', e.message); }
+}
+
 function bootstrapBgManageGrant() {
   try {
     // 2026-10-08: on a database whose `permissions` table predates 'bg.manage'
@@ -3455,7 +3472,7 @@ function bootstrapSalesReturnApproval() {
   } catch (e) { console.error('[db] Sales Return approval bootstrap failed:', e.message); }
 }
 
-module.exports = { bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant,
+module.exports = { bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,
   bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals,
   bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields,

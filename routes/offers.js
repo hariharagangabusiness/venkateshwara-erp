@@ -4,7 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
-const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
+const sparesMatch = require('../lib/sparesMatch');
+const { logChange } = require('../lib/settingsAudit');
 const defaults = require('../lib/offerDefaults');
 const { generateOfferPdf } = require('../lib/offerPdf');
 const { generateAnnexureDocx } = require('../lib/annexureDocx');
@@ -71,37 +73,52 @@ function copyLibraryImage(libraryImagePath) {
 // libraryType: 'Machine' (default, Section Title Library) or 'Spares'
 // (Spares Library, 2026-11-01) - a Spares-format offer's items route here
 // too, just checked/filed against spares_library instead.
-function maybeSuggestNewSectionTitle({ offerId, itemId, title, description, summary, imagePath, userId, libraryType, rate, unit }) {
+function maybeSuggestNewSectionTitle({ offerId, itemId, title, description, summary, imagePath, userId, libraryType, rate, unit, partCode }) {
   const trimmed = String(title || '').trim();
   if (!trimmed) return;
   const type = libraryType === 'Spares' ? 'Spares' : 'Machine';
-  const libraryTable = type === 'Spares' ? 'spares_library' : 'section_title_library';
-  const inLibrary = db.prepare(`SELECT id FROM ${libraryTable} WHERE LOWER(title) = LOWER(?)`).get(trimmed);
-  if (inLibrary) return;
-  const alreadyPending = db.prepare(`SELECT id FROM section_title_suggestions WHERE LOWER(title) = LOWER(?) AND status = 'Pending' AND library_type = ?`).get(trimmed, type);
-  if (alreadyPending) return;
+  let near = [];
+  if (type === 'Spares') {
+    // Exact normalised match against the library OR a pending suggestion = nothing to queue; near matches ride along for the reviewer.
+    const m = sparesMatch.check({ title: trimmed, part_code: partCode });
+    if (m.exact.length) return;
+    near = m.near;
+  } else {
+    if (db.prepare(`SELECT id FROM section_title_library WHERE LOWER(title) = LOWER(?)`).get(trimmed)) return;
+    if (db.prepare(`SELECT id FROM section_title_suggestions WHERE LOWER(title) = LOWER(?) AND status = 'Pending' AND library_type = 'Machine'`).get(trimmed)) return;
+  }
+  const id = queueSuggestion({ title: trimmed, description, summary, imagePath: imagePath ? copyLibraryImage(imagePath) : null, offerId, itemId, userId, type, rate, unit, partCode, near,
+    details: `Typed on an offer instead of picked from the library - review on the Offer Field Options page and Approve to add it to the ${type === 'Spares' ? 'Spares Library' : 'Machine Library'}${type === 'Spares' ? ', Merge it into an existing spare,' : ''} or Reject to discard.` });
+  return id;
+}
 
-  const suggestionImagePath = imagePath ? copyLibraryImage(imagePath) : null;
+// Inserts one pending suggestion + the reviewer To-Do / notification. Spares go to Admins and holders of spares_library.review.
+function queueSuggestion({ title, description, summary, imagePath, offerId, itemId, userId, type, rate, unit, partCode, hsnCode, machineType, near, details }) {
   const info = db.prepare(`
-    INSERT INTO section_title_suggestions (title, description, summary, image_path, offer_id, offer_item_id, suggested_by, library_type, rate, unit)
-    VALUES (?,?,?,?,?,?,?,?,?,?)
-  `).run(trimmed, description || null, summary || null, suggestionImagePath, offerId, itemId || null, userId, type, type === 'Spares' ? (Number(rate) || null) : null, type === 'Spares' ? (unit || null) : null);
-
+    INSERT INTO section_title_suggestions (title, description, summary, image_path, offer_id, offer_item_id, suggested_by, library_type, rate, unit, part_code, hsn_code, machine_type, match_json)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `).run(title, description || null, summary || null, imagePath || null, offerId || null, itemId || null, userId, type,
+    type === 'Spares' ? (Number(rate) || null) : null, type === 'Spares' ? (unit || null) : null,
+    String(partCode || '').trim() || null, String(hsnCode || '').trim() || null, String(machineType || '').trim() || null,
+    near && near.length ? JSON.stringify(near) : null);
   const libraryLabel = type === 'Spares' ? 'Spares Library' : 'Machine Library';
-  const brief = `Review new ${libraryLabel} suggestion: "${trimmed}"`;
-  const admins = db.prepare(`SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE r.name = 'Admin' AND u.is_active = 1`).all();
+  const brief = `Review new ${libraryLabel} suggestion: "${title}"`;
+  const reviewers = type === 'Spares'
+    ? db.prepare(`SELECT DISTINCT u.id FROM users u JOIN roles r ON r.id = u.role_id
+        LEFT JOIN role_permissions rp ON rp.role_id = r.id LEFT JOIN permissions p ON p.id = rp.permission_id AND p.code = 'spares_library.review'
+        WHERE u.is_active = 1 AND (r.name = 'Admin' OR p.id IS NOT NULL)`).all()
+    : db.prepare(`SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE r.name = 'Admin' AND u.is_active = 1`).all();
   const today = localDateStr();
   const targetDate = localDateStr(new Date(Date.now() + 5 * 86400000));
-  for (const admin of admins) {
+  for (const rv of reviewers) {
     db.prepare(`
       INSERT INTO todos (hod_id, assigned_to, start_date, target_date, brief_description, details, priority, source_type, source_id)
       VALUES (?,?,?,?,?,?,?,?,?)
-    `).run(admin.id, admin.id, today, targetDate, brief,
-      `Typed on an offer instead of picked from the library - review on the Offer Field Options page and Approve to add it to the ${libraryLabel}, or Reject to discard.`,
-      'Normal', 'SECTION_TITLE_SUGGESTION', info.lastInsertRowid);
+    `).run(rv.id, rv.id, today, targetDate, brief, details || `Review on the Offer Field Options page.`, 'Normal', 'SECTION_TITLE_SUGGESTION', info.lastInsertRowid);
     db.prepare(`INSERT INTO notifications (user_id, source_type, source_id, message) VALUES (?,?,?,?)`)
-      .run(admin.id, 'SECTION_TITLE_SUGGESTION', info.lastInsertRowid, brief);
+      .run(rv.id, 'SECTION_TITLE_SUGGESTION', info.lastInsertRowid, brief);
   }
+  return Number(info.lastInsertRowid);
 }
 
 // ===================== Admin-editable dropdown options =====================
@@ -212,6 +229,12 @@ function moveLibraryEntry(req, res, from, to) {
   if (db.prepare(`SELECT id FROM ${to} WHERE LOWER(title) = LOWER(?)`).get(row.title)) {
     return res.status(400).json({ error: `"${row.title}" already exists in the ${to === 'spares_library' ? 'Spares' : 'Machine'} Library - rename or delete one of them first.` });
   }
+  // Duplicate gate for the Spares Library: an exact normalised match blocks (409); similar entries need the Admin's explicit confirmation.
+  if (to === 'spares_library') {
+    const m = sparesMatch.check({ title: row.title });
+    if (m.exact.length) return res.status(409).json({ error: `"${row.title}" is already ${m.exact[0].source === 'pending' ? 'waiting for review' : 'in the Spares Library'} as "${m.exact[0].title}".`, exact: m.exact, near: m.near });
+    if (m.near.length && !(req.body && req.body.confirm)) return res.status(409).json({ error: `Similar spares exist: ${m.near.map(x => '"' + x.title + '"').join(', ')}.`, needs_confirm: true, near: m.near });
+  }
   const tx = db.transaction(() => {
     const info = to === 'spares_library'
       ? db.prepare('INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by) VALUES (?,?,?,?,?,?,?)').run(row.title, row.description, row.summary, row.image_path, null, 'Nos', req.user.id)
@@ -227,27 +250,47 @@ router.post('/section-titles/:id/move-to-spares', requireRole('Admin'), (req, re
 router.post('/spares-library/:id/move-to-machine', requireRole('Admin'), (req, res) => moveLibraryEntry(req, res, 'spares_library', 'section_title_library'));
 
 // ---- Section Title suggestions review queue (see maybeSuggestNewSectionTitle) ----
-router.get('/section-title-suggestions', requireRole('Admin'), (req, res) => {
-  res.json(db.prepare(`
+// Admin reviews everything; a holder of spares_library.review reviews the Spares entries only.
+function suggestionReviewer(req, res, suggestion) {
+  if (req.user.role_name === 'Admin') return true;
+  const target = ['Machine', 'Spares'].includes(req.body && req.body.library_type) ? req.body.library_type : suggestion.library_type;
+  if (suggestion.library_type === 'Spares' && target === 'Spares' && hasPermission(req.user, 'spares_library.review')) return true;
+  res.status(403).json({ error: 'Access denied: reviewing this entry needs Admin, or spares_library.review for a Spares entry' });
+  return false;
+}
+const reviewerOnly = (req, res, next) => (hasPermission(req.user, 'spares_library.review') ? next() : res.status(403).json({ error: 'Access denied: missing permission spares_library.review' }));
+router.get('/section-title-suggestions', reviewerOnly, (req, res) => {
+  const isAdmin = req.user.role_name === 'Admin';
+  const rows = db.prepare(`
     SELECT s.*, o.offer_no, u.full_name as suggested_by_name
     FROM section_title_suggestions s
     LEFT JOIN offers o ON o.id = s.offer_id
     LEFT JOIN users u ON u.id = s.suggested_by
-    WHERE s.status = 'Pending'
+    WHERE s.status = 'Pending' ${isAdmin ? '' : "AND s.library_type = 'Spares'"}
     ORDER BY s.id DESC
-  `).all());
+  `).all();
+  // The cross-check is recomputed live, so a library change since the entry was queued shows up here.
+  const candidates = sparesMatch.loadCandidates();
+  res.json(rows.map(s => s.library_type === 'Spares'
+    ? { ...s, matches: sparesMatch.check(s, { excludeSuggestionId: s.id, candidates }) }
+    : { ...s, matches: { exact: [], near: [] } }));
 });
-router.post('/section-title-suggestions/:id/approve', requireRole('Admin'), (req, res) => {
+router.post('/section-title-suggestions/:id/approve', (req, res) => {
   const suggestion = db.prepare(`SELECT * FROM section_title_suggestions WHERE id = ?`).get(req.params.id);
   if (!suggestion) return res.status(404).json({ error: 'Not found' });
+  if (!suggestionReviewer(req, res, suggestion)) return;
   if (suggestion.status !== 'Pending') return res.status(400).json({ error: 'This suggestion has already been reviewed.' });
   // Admin can override which library the entry lands in (body.library_type), defaulting to where it was suggested
   const targetType = ['Machine', 'Spares'].includes(req.body && req.body.library_type) ? req.body.library_type : suggestion.library_type;
   const libraryTable = targetType === 'Spares' ? 'spares_library' : 'section_title_library';
+  if (targetType === 'Spares') {
+    const dup = sparesMatch.check(suggestion, { excludeSuggestionId: suggestion.id }).exact.find(x => x.source === 'library');
+    if (dup) return res.status(409).json({ error: `"${suggestion.title}" is already in the Spares Library as "${dup.title}" - use Merge into existing instead.`, exact: [dup] });
+  }
   try {
     if (targetType === 'Spares') {
-      db.prepare(`INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by) VALUES (?,?,?,?,?,?,?)`)
-        .run(suggestion.title, suggestion.description, suggestion.summary, suggestion.image_path, suggestion.rate, suggestion.unit || 'Nos', req.user.id);
+      db.prepare(`INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by, part_code, hsn_code, machine_type) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .run(suggestion.title, suggestion.description, suggestion.summary, suggestion.image_path, suggestion.rate, suggestion.unit || 'Nos', req.user.id, suggestion.part_code, suggestion.hsn_code, suggestion.machine_type);
     } else {
       db.prepare(`INSERT INTO ${libraryTable} (title, description, summary, image_path, created_by) VALUES (?,?,?,?,?)`)
         .run(suggestion.title, suggestion.description, suggestion.summary, suggestion.image_path, req.user.id);
@@ -260,13 +303,41 @@ router.post('/section-title-suggestions/:id/approve', requireRole('Admin'), (req
   autoCompleteSystemTodos('SECTION_TITLE_SUGGESTION', suggestion.id);
   res.json({ ok: true });
 });
-router.post('/section-title-suggestions/:id/reject', requireRole('Admin'), (req, res) => {
+router.post('/section-title-suggestions/:id/reject', (req, res) => {
   const suggestion = db.prepare(`SELECT * FROM section_title_suggestions WHERE id = ?`).get(req.params.id);
   if (!suggestion) return res.status(404).json({ error: 'Not found' });
+  if (!suggestionReviewer(req, res, suggestion)) return;
   if (suggestion.status !== 'Pending') return res.status(400).json({ error: 'This suggestion has already been reviewed.' });
   if (suggestion.image_path) fs.unlink(resolveUploadPath(suggestion.image_path), () => {});
   db.prepare(`UPDATE section_title_suggestions SET status = 'Rejected', reviewed_by = ?, reviewed_at = (datetime('now','localtime')) WHERE id = ?`)
     .run(req.user.id, suggestion.id);
+  autoCompleteSystemTodos('SECTION_TITLE_SUGGESTION', suggestion.id);
+  res.json({ ok: true });
+});
+// Merge a pending Spares suggestion into an existing library entry: the offer line that suggested it is re-pointed to
+// that entry, blanks on the entry are filled from the suggestion, and the suggestion closes as Merged.
+router.post('/section-title-suggestions/:id/merge', (req, res) => {
+  const suggestion = db.prepare(`SELECT * FROM section_title_suggestions WHERE id = ?`).get(req.params.id);
+  if (!suggestion) return res.status(404).json({ error: 'Not found' });
+  if (!suggestionReviewer(req, res, suggestion)) return;
+  if (suggestion.status !== 'Pending') return res.status(400).json({ error: 'This suggestion has already been reviewed.' });
+  if (suggestion.library_type !== 'Spares') return res.status(400).json({ error: 'Only Spares Library entries can be merged.' });
+  const target = db.prepare('SELECT * FROM spares_library WHERE id = ?').get(req.body && req.body.library_id);
+  if (!target) return res.status(400).json({ error: 'Pick the existing Spares Library entry to merge into.' });
+  let keepImage = false;
+  db.transaction(() => {
+    if (suggestion.offer_item_id) db.prepare('UPDATE offer_items SET spares_library_id = ? WHERE id = ?').run(target.id, suggestion.offer_item_id);
+    keepImage = !target.image_path && !!suggestion.image_path;
+    db.prepare(`UPDATE spares_library SET description = COALESCE(NULLIF(description,''), ?), summary = COALESCE(NULLIF(summary,''), ?), image_path = COALESCE(image_path, ?),
+      rate = COALESCE(rate, ?), part_code = COALESCE(part_code, ?), hsn_code = COALESCE(hsn_code, ?), machine_type = COALESCE(machine_type, ?) WHERE id = ?`)
+      .run(suggestion.description, suggestion.summary, keepImage ? suggestion.image_path : null, suggestion.rate, suggestion.part_code, suggestion.hsn_code, suggestion.machine_type, target.id);
+    db.prepare(`UPDATE section_title_suggestions SET status = 'Merged', merged_into_id = ?, merge_note = ?, reviewed_by = ?, reviewed_at = (datetime('now','localtime')) WHERE id = ?`)
+      .run(target.id, `Merged into "${target.title}"`, req.user.id, suggestion.id);
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'spares_suggestion_merged', 'spares_library', target.id, `Suggestion "${suggestion.title}" merged into "${target.title}"`);
+  })();
+  if (suggestion.image_path && !keepImage) fs.unlink(resolveUploadPath(suggestion.image_path), () => {});
+  logChange('Other Settings', 'spares_library', `Spares suggestion "${suggestion.title}" merged into library entry "${target.title}"`);
   autoCompleteSystemTodos('SECTION_TITLE_SUGGESTION', suggestion.id);
   res.json({ ok: true });
 });
@@ -280,14 +351,37 @@ router.post('/section-title-suggestions/:id/reject', requireRole('Admin'), (req,
 router.get('/spares-library', offerPerm(), (req, res) => {
   res.json(db.prepare('SELECT * FROM spares_library ORDER BY title').all());
 });
+// Specific, named duplicate warning (never a generic alert).
+const dupMessage = (title, m) => `"${title}" is already ${m.source === 'pending' ? 'waiting in the review queue' : 'in the Spares Library'} as "${m.title}"${m.unit ? ' (' + m.unit + ')' : ''}.`;
+const truthy = (v) => v === true || v === 1 || /^(1|true|yes|on)$/i.test(String(v || ''));
+
+// Live cross-check used by the Add Spare form, the offer line editor and the Item Master-style inline warning.
+router.post('/spares-library/check', requirePermission('sales_order.manage', 'lead.manage', 'spares_library.review'), (req, res) => {
+  const { title, part_code, hsn_code, exclude_library_id } = req.body || {};
+  if (!String(title || '').trim()) return res.json({ exact: [], near: [] });
+  res.json(sparesMatch.check({ title, part_code, hsn_code }, { excludeLibraryId: exclude_library_id }));
+});
+
+// Add Spare (Admin). Queued for review by default; "direct" (the Admin's I-checked override) adds it straight to the library.
+// An exact normalised duplicate is always refused; similar entries only warn.
 router.post('/spares-library', requireRole('Admin'), upload.single('image'), compressUploadedImage, (req, res) => {
-  const { title, description, summary, rate, unit, machine_type } = req.body;
+  const { title, description, summary, rate, unit, machine_type, part_code, hsn_code } = req.body;
   if (!String(title || '').trim()) return res.status(400).json({ error: 'Enter a title.' });
+  const m = sparesMatch.check({ title, part_code, hsn_code });
   const imagePath = req.file ? '/uploads/offers/' + req.file.filename : null;
+  if (m.exact.length) {
+    if (imagePath) fs.unlink(resolveUploadPath(imagePath), () => {});
+    return res.status(409).json({ error: dupMessage(title.trim(), m.exact[0]), exact: m.exact, near: m.near });
+  }
   try {
-    const info = db.prepare(`INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by, machine_type) VALUES (?,?,?,?,?,?,?,?)`)
-      .run(title.trim(), description || null, summary || null, imagePath, Number(rate) || null, unit || 'Nos', req.user.id, String(machine_type || '').trim() || null);
-    res.json({ id: info.lastInsertRowid });
+    if (truthy(req.body.direct)) {
+      const info = db.prepare(`INSERT INTO spares_library (title, description, summary, image_path, rate, unit, created_by, machine_type, part_code, hsn_code) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .run(title.trim(), description || null, summary || null, imagePath, Number(rate) || null, unit || 'Nos', req.user.id, String(machine_type || '').trim() || null, String(part_code || '').trim() || null, String(hsn_code || '').trim() || null);
+      return res.json({ id: info.lastInsertRowid, status: 'Added', near: m.near });
+    }
+    const id = queueSuggestion({ title: title.trim(), description, summary, imagePath, userId: req.user.id, type: 'Spares', rate, unit: unit || 'Nos', partCode: part_code, hsnCode: hsn_code, machineType: machine_type, near: m.near,
+      details: 'Added from the Spares Library form - review it on the Offer Field Options page: Approve, Merge into an existing spare, or Reject.' });
+    res.json({ suggestion_id: id, status: 'Queued', near: m.near });
   } catch (e) {
     res.status(400).json({ error: 'That spare already exists in the library.' });
   }
@@ -295,14 +389,18 @@ router.post('/spares-library', requireRole('Admin'), upload.single('image'), com
 router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), compressUploadedImage, (req, res) => {
   const existing = db.prepare('SELECT * FROM spares_library WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
-  const { title, description, summary, rate, unit, machine_type } = req.body;
+  const { title, description, summary, rate, unit, machine_type, part_code, hsn_code } = req.body;
+  if (title !== undefined && title.trim() !== existing.title) {
+    const dup = sparesMatch.check({ title, part_code: part_code !== undefined ? part_code : existing.part_code }, { excludeLibraryId: existing.id }).exact[0];
+    if (dup) return res.status(409).json({ error: dupMessage(title.trim(), dup), exact: [dup] });
+  }
   let imagePath = existing.image_path;
   if (req.file) {
     imagePath = '/uploads/offers/' + req.file.filename;
     if (existing.image_path) fs.unlink(resolveUploadPath(existing.image_path), () => {});
   }
   try {
-    db.prepare(`UPDATE spares_library SET title=?, description=?, summary=?, image_path=?, rate=?, unit=?, machine_type=? WHERE id=?`).run(
+    db.prepare(`UPDATE spares_library SET title=?, description=?, summary=?, image_path=?, rate=?, unit=?, machine_type=?, part_code=?, hsn_code=? WHERE id=?`).run(
       title !== undefined ? title.trim() : existing.title,
       description !== undefined ? description : existing.description,
       summary !== undefined ? summary : existing.summary,
@@ -310,6 +408,8 @@ router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), 
       rate !== undefined ? (Number(rate) || null) : existing.rate,
       unit !== undefined ? unit : existing.unit,
       machine_type !== undefined ? (String(machine_type).trim() || null) : existing.machine_type,
+      part_code !== undefined ? (String(part_code).trim() || null) : existing.part_code,
+      hsn_code !== undefined ? (String(hsn_code).trim() || null) : existing.hsn_code,
       existing.id
     );
     res.json({ ok: true, image_path: imagePath });
@@ -324,11 +424,10 @@ router.delete('/spares-library/:id', requireRole('Admin'), (req, res) => {
   db.prepare('DELETE FROM spares_library WHERE id = ?').run(existing.id);
   res.json({ ok: true });
 });
-// Columns: Title / Description / Summary / Rate / Unit, header-name matched
+// Columns: Title / Description / Summary / Rate / Unit (+ Machine Type, Part Code, HSN), header-name matched
 // (same tolerant mapping-by-name convention the Offer Annexure upload
-// already uses) - a row with no title is skipped; a title that collides
-// with an existing entry is skipped and counted, never overwritten (bulk
-// upload here is for ADDING new spares, not a mass-edit tool).
+// already uses). Each row is reported: added (Admin "direct" tick), queued for review (default), or
+// blocked as an exact duplicate of a library / pending entry (also repeats inside the same file). Never overwrites.
 router.post('/spares-library/bulk-upload', requireRole('Admin'), uploadMemory.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   let wb;
@@ -339,23 +438,73 @@ router.post('/spares-library/bulk-upload', requireRole('Admin'), uploadMemory.si
   if (!grid.length) return res.status(400).json({ error: 'No usable rows found in that file.' });
   let headerRow = grid[0].map(c => String(c).trim().toLowerCase());
   const hasHeader = headerRow.some(h => h === 'title');
+  const idx = (...names) => headerRow.findIndex(h => names.includes(h));
   const map = hasHeader
-    ? { title: headerRow.indexOf('title'), description: headerRow.indexOf('description'), summary: headerRow.indexOf('summary'), rate: headerRow.indexOf('rate'), unit: headerRow.indexOf('unit'), machine_type: headerRow.indexOf('machine type') }
+    ? { title: idx('title'), description: idx('description'), summary: idx('summary'), rate: idx('rate'), unit: idx('unit'), machine_type: idx('machine type', 'machine_type'), part_code: idx('part code', 'part_code', 'part no', 'part number'), hsn_code: idx('hsn', 'hsn code', 'hsn_code') }
     : { title: 0, description: 1, summary: 2, rate: 3, unit: 4, machine_type: 5 };
   const dataRows = hasHeader ? grid.slice(1) : grid;
   const at = (row, i) => (i !== undefined && i >= 0 && i < row.length ? row[i] : '');
-  const stmt = db.prepare(`INSERT INTO spares_library (title, description, summary, rate, unit, created_by, machine_type) VALUES (?,?,?,?,?,?,?)`);
-  let inserted = 0, skipped = 0;
-  for (const r of dataRows) {
+  const direct = truthy(req.body && req.body.direct);
+  const candidates = sparesMatch.loadCandidates(); // loaded once; each accepted row is appended so repeats inside the file are caught
+  const rows = [];
+  let added = 0, queued = 0, blocked = 0, skipped = 0;
+  dataRows.forEach((r, n) => {
+    const rowNo = n + (hasHeader ? 2 : 1);
     const title = String(at(r, map.title) || '').trim();
-    if (!title) { skipped++; continue; }
+    if (!title) { skipped++; rows.push({ row: rowNo, title: '', result: 'skipped', reason: 'Blank title' }); return; }
+    const rec = { title, description: String(at(r, map.description) || '').trim() || null, summary: String(at(r, map.summary) || '').trim() || null,
+      rate: Number(at(r, map.rate)) || null, unit: String(at(r, map.unit) || '').trim() || 'Nos', machine_type: String(at(r, map.machine_type) || '').trim() || null,
+      part_code: String(at(r, map.part_code) || '').trim() || null, hsn_code: String(at(r, map.hsn_code) || '').trim() || null };
+    const m = sparesMatch.check(rec, { candidates });
+    if (m.exact.length) { blocked++; rows.push({ row: rowNo, title, result: 'blocked', reason: dupMessage(title, m.exact[0]) }); return; }
     try {
-      stmt.run(title, String(at(r, map.description) || '').trim() || null, String(at(r, map.summary) || '').trim() || null,
-        Number(at(r, map.rate)) || null, String(at(r, map.unit) || '').trim() || 'Nos', req.user.id, String(at(r, map.machine_type) || '').trim() || null);
-      inserted++;
-    } catch (e) { skipped++; }
-  }
-  res.json({ inserted, skipped });
+      if (direct) {
+        const info = db.prepare(`INSERT INTO spares_library (title, description, summary, rate, unit, created_by, machine_type, part_code, hsn_code) VALUES (?,?,?,?,?,?,?,?,?)`)
+          .run(rec.title, rec.description, rec.summary, rec.rate, rec.unit, req.user.id, rec.machine_type, rec.part_code, rec.hsn_code);
+        candidates.push({ id: Number(info.lastInsertRowid), source: 'library', status: 'In library', ...rec });
+        added++; rows.push({ row: rowNo, title, result: 'added', near: m.near.map(x => x.title) });
+      } else {
+        const id = queueSuggestion({ title, description: rec.description, summary: rec.summary, userId: req.user.id, type: 'Spares', rate: rec.rate, unit: rec.unit,
+          partCode: rec.part_code, hsnCode: rec.hsn_code, machineType: rec.machine_type, near: m.near, details: 'Row from a bulk upload - review on the Offer Field Options page.' });
+        candidates.push({ id, source: 'pending', status: 'Pending review', ...rec });
+        queued++; rows.push({ row: rowNo, title, result: 'queued', near: m.near.map(x => x.title) });
+      }
+    } catch (e) { skipped++; rows.push({ row: rowNo, title, result: 'skipped', reason: e.message }); }
+  });
+  res.json({ added, queued, blocked, skipped, rows });
+});
+
+// ---- Admin cleanup of the EXISTING library: scan for suspected duplicate groups, then merge a duplicate into the one to keep ----
+router.get('/spares-library/duplicates', reviewerOnly, (req, res) => {
+  const lib = db.prepare(`SELECT sl.*, (SELECT COUNT(*) FROM offer_items oi WHERE oi.spares_library_id = sl.id) AS linked_offer_items FROM spares_library sl ORDER BY sl.id`).all();
+  res.json({ scanned: lib.length, clusters: sparesMatch.clusters(lib) });
+});
+router.post('/spares-library/merge', reviewerOnly, (req, res) => {
+  const keep = db.prepare('SELECT * FROM spares_library WHERE id = ?').get(req.body && req.body.keep_id);
+  const dup = db.prepare('SELECT * FROM spares_library WHERE id = ?').get(req.body && req.body.duplicate_id);
+  if (!keep || !dup) return res.status(404).json({ error: 'One of the two spares no longer exists - rescan.' });
+  if (keep.id === dup.id) return res.status(400).json({ error: 'Pick two different spares.' });
+  let moved = 0, imageKept = false;
+  db.transaction(() => {
+    moved = db.prepare('UPDATE offer_items SET spares_library_id = ? WHERE spares_library_id = ?').run(keep.id, dup.id).changes;
+    imageKept = !keep.image_path && !!dup.image_path;
+    db.prepare(`UPDATE spares_library SET description = COALESCE(NULLIF(description,''), ?), summary = COALESCE(NULLIF(summary,''), ?), image_path = COALESCE(image_path, ?),
+      rate = COALESCE(rate, ?), part_code = COALESCE(part_code, ?), hsn_code = COALESCE(hsn_code, ?), machine_type = COALESCE(machine_type, ?) WHERE id = ?`)
+      .run(dup.description, dup.summary, imageKept ? dup.image_path : null, dup.rate, dup.part_code, dup.hsn_code, dup.machine_type, keep.id);
+    // a pending suggestion's stored cross-check may name the duplicate: point it at the entry that survives
+    for (const sg of db.prepare(`SELECT id, match_json FROM section_title_suggestions WHERE match_json IS NOT NULL AND status = 'Pending'`).all()) {
+      let arr; try { arr = JSON.parse(sg.match_json); } catch (e) { continue; }
+      let changed = false;
+      for (const x of arr) if (x.source === 'library' && x.id === dup.id) { x.id = keep.id; x.title = keep.title; changed = true; }
+      if (changed) db.prepare('UPDATE section_title_suggestions SET match_json = ? WHERE id = ?').run(JSON.stringify(arr), sg.id);
+    }
+    db.prepare('DELETE FROM spares_library WHERE id = ?').run(dup.id);
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'spares_library_merged', 'spares_library', keep.id, `Duplicate #${dup.id} "${dup.title}" merged into #${keep.id} "${keep.title}"; ${moved} offer line(s) re-pointed`);
+  })();
+  if (dup.image_path && !imageKept) fs.unlink(resolveUploadPath(dup.image_path), () => {});
+  logChange('Other Settings', 'spares_library', `Spares duplicate "${dup.title}" merged into "${keep.title}" (${moved} offer line(s) re-pointed)`);
+  res.json({ ok: true, moved });
 });
 
 // ===================== Offer Clause Library =====================
@@ -919,7 +1068,7 @@ router.post('/:id/items', offerPerm(), upload.single('image'), compressUploadedI
     const offerRow = db.prepare('SELECT offer_format FROM offers WHERE id = ?').get(version.id);
     maybeSuggestNewSectionTitle({
       offerId: version.id, itemId: info.lastInsertRowid, title: section_title,
-      description, summary, imagePath, userId: req.user.id, rate, unit,
+      description, summary, imagePath, userId: req.user.id, rate, unit, partCode: item_code,
       libraryType: offerRow && offerRow.offer_format === 'Spares' ? 'Spares' : 'Machine',
     });
   }
@@ -966,7 +1115,7 @@ router.put('/:id/items/:itemId', offerPerm(), upload.single('image'), compressUp
     const offerRow = db.prepare('SELECT offer_format FROM offers WHERE id = ?').get(version.id);
     maybeSuggestNewSectionTitle({
       offerId: version.id, itemId: targetItemId, title: section_title,
-      description, summary, imagePath, userId: req.user.id, rate, unit,
+      description, summary, imagePath, userId: req.user.id, rate, unit, partCode: item_code,
       libraryType: offerRow && offerRow.offer_format === 'Spares' ? 'Spares' : 'Machine',
     });
   }

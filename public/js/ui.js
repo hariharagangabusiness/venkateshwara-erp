@@ -1103,3 +1103,25 @@ window.addEventListener('resize', () => requestAnimationFrame(fixSeqMarks));
 })();
 
 document.addEventListener('DOMContentLoaded', () => setActionStyle(document.documentElement.dataset.as));
+
+// ---- Duplicate / similar-entry warning (Spares Library, offer lines, Item Master Add) ----
+// rows: [{ title|name, unit, status, level: 'exact'|'near', reason, source, id, item_code, rate }]. Exact = red, near = amber.
+// `action(row)` may return extra button HTML (e.g. "Use this one").
+function similarBannerHTML(rows, what, action) {
+  rows = rows || [];
+  if (!rows.length) return '';
+  const exact = rows.some(r => r.level === 'exact');
+  const cap = what.charAt(0).toUpperCase() + what.slice(1);
+  const head = exact
+    ? `${esc(cap)} already exists - this is a duplicate:`
+    : `Similar ${esc(what)} found - check before adding a new one:`;
+  return `<div class="similar-banner" style="margin:8px 0;padding:8px 12px;border-radius:6px;border:1px solid ${exact ? '#e0a1a1' : '#e6c98a'};background:${exact ? '#fdf0f0' : '#fff8e8'};font-size:13px;">
+    <b>${head}</b>
+    <ul style="margin:6px 0 0 18px;padding:0;">${rows.map(r => `<li>${r.item_code ? '<b>' + esc(r.item_code) + '</b> - ' : ''}<b>${esc(r.title || r.name)}</b> (${esc(r.unit || 'Nos')}${r.rate ? ', ' + esc(r.rate) : ''}) &middot; ${esc(r.status || '')} &middot; <span class="muted">${esc(r.reason || '')}</span> ${action ? action(r) : ''}</li>`).join('')}</ul></div>`;
+}
+// Debounced runner: dupCheckLater('key', async () => {...}) - one pending call per key.
+function dupCheckLater(key, fn, ms) {
+  window.__dupTimers = window.__dupTimers || {};
+  clearTimeout(window.__dupTimers[key]);
+  window.__dupTimers[key] = setTimeout(() => { fn().catch(() => {}); }, ms || 350);
+}
