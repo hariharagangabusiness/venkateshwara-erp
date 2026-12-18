@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { db } = require('../db');
 const { EFFECTIVE_HOD_SQL } = require('../lib/hodDelegation');
-const { authRequired, requirePermission, requireRole, canViewSoAmounts, manufacturingDispatchGuard } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, canViewSoAmounts, manufacturingDispatchGuard, isManufacturingDispatchOnly } = require('../middleware/auth');
 const { soAmountMask, requireSoAmounts } = require('../lib/soAmountMask');
 const { generateAnnexureDocx } = require('../lib/annexureDocx');
 const { generateAnnexurePdf, pickGaDrawing } = require('../lib/annexurePdf');
@@ -23,6 +23,7 @@ const { sendMail } = require('../lib/mailer');
 const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates');
 const { formatDate } = require('../lib/dateFormat');
 const { HEADER_FIELDS, orderContent, saveOrderContent } = require('../lib/soContent');
+const dispatchTrucks = require('../lib/dispatchTrucks');
 const router = express.Router();
 router.use(authRequired);
 router.use(manufacturingDispatchGuard);
@@ -1314,7 +1315,7 @@ function nextSeqNo(prefix, keyBase) {
 
 router.get('/dispatches', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
   res.json(db.prepare(`
-    SELECT fd.*, so.order_no, c.name as client_name
+    SELECT fd.*, so.order_no, c.name as client_name, (SELECT COUNT(*) FROM fg_dispatch_vehicles v WHERE v.dispatch_id = fd.id) AS truck_count
     FROM fg_dispatches fd JOIN sales_orders so ON so.id = fd.sales_order_id LEFT JOIN clients c ON c.id = fd.client_id
     ORDER BY fd.id DESC
   `).all());
@@ -1362,6 +1363,7 @@ function unpaidPreDispatchProforma(salesOrderId) {
 const DISPATCH_NOTES_MAX = 1000;
 const dispatchNotes = (v) => String(v || '').replace(/\r\n/g, '\n').trim() || null;
 const DISPATCH_NOTES_TOO_LONG = `Comments / Notes can be at most ${DISPATCH_NOTES_MAX} characters.`;
+const LOGISTICS_KEYS = dispatchTrucks.LOGISTICS_FIELDS;
 router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) => {
   const { sales_order_id, vehicle_no, transporter_name, eway_bill_no } = req.body;
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
@@ -1415,9 +1417,16 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
     const dispatchId = info.lastInsertRowid;
     const insertItem = db.prepare(`INSERT INTO fg_dispatch_items (dispatch_id, sales_order_item_id, quantity, sort_order) VALUES (?,?,?,?)`);
     lines.forEach((l, i) => insertItem.run(dispatchId, l.sales_order_item_id, Number(l.quantity), i));
+    // Trucks: an explicit list, else the single vehicle / transporter / e-Way Bill fields become Truck #1. Truck #1 is mirrored back below.
+    const given = Array.isArray(req.body.trucks) ? req.body.trucks.filter(t => t && LOGISTICS_KEYS.some(k => String(t[k] || '').trim())) : [];
+    if (given.length > dispatchTrucks.MAX_TRUCKS) throw Object.assign(new Error(`A dispatch can have at most ${dispatchTrucks.MAX_TRUCKS} trucks.`), { http: 400 });
+    if (given.length) given.forEach((t, i) => { const tid = i === 0 ? dispatchTrucks.ensureTruck1(dispatchId).id : dispatchTrucks.addTruck(dispatchId); dispatchTrucks.updateLogistics(tid, t); });
+    else dispatchTrucks.ensureTruck1(dispatchId);
+    dispatchTrucks.syncTruck1(dispatchId);
     return dispatchId;
   });
-  const dispatchId = tx();
+  let dispatchId;
+  try { dispatchId = tx(); } catch (e) { if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
   const approvalId = approvals.startApproval('FgDispatch', 'fg_dispatch', dispatchId, totalAmount, req.user.id);
   db.prepare('UPDATE fg_dispatches SET approval_id = ? WHERE id = ?').run(approvalId, dispatchId);
   // startApproval() auto-approves when no chain step qualifies (an Admin-raised
@@ -1438,6 +1447,9 @@ function dispatchBundle(id) {
     FROM fg_dispatch_items fdi JOIN sales_order_items soi ON soi.id = fdi.sales_order_item_id
     WHERE fdi.dispatch_id = ? ORDER BY fdi.sort_order, fdi.id
   `).all(id);
+  // Every truck (Truck #1 first) with its photos / LR / e-Way Bill files; the PDFs read dispatch.trucks.
+  dispatchTrucks.ensureTruck1(dispatch.id);
+  dispatch.trucks = dispatchTrucks.trucksWithFiles(dispatch.id);
   return { dispatch, items };
 }
 router.get('/dispatches/:id', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
@@ -1492,6 +1504,7 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
         || db.prepare(`SELECT MIN(created_at) AS t FROM approvals WHERE id IN (${approvalIds.map(() => '?').join(',')})`).get(...approvalIds).t)
       : null;
     db.prepare('DELETE FROM fg_dispatch_items WHERE dispatch_id = ?').run(d.id);
+    db.prepare('DELETE FROM fg_dispatch_vehicles WHERE dispatch_id = ?').run(d.id);
     db.prepare('DELETE FROM fg_dispatch_emails WHERE dispatch_id = ?').run(d.id);
     step2Files.push(...db.prepare(`SELECT file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type IN (${STEP2_TAG_LIST.map(() => '?').join(',')})`).all(d.id, ...STEP2_TAG_LIST).map(r => r.file_path));
     db.prepare(`DELETE FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ?`).run(d.id);
@@ -1568,9 +1581,31 @@ router.post('/dispatches/:id/finalize-logistics', requirePermission('sales_order
   // Notes are touched only when sent, so a save that omits them keeps the existing remark.
   const notes = req.body && req.body.dispatch_notes !== undefined ? dispatchNotes(req.body.dispatch_notes) : dispatch.dispatch_notes;
   if (req.body && req.body.dispatch_notes !== undefined && notes && notes.length > DISPATCH_NOTES_MAX) return res.status(400).json({ error: DISPATCH_NOTES_TOO_LONG });
-  db.prepare(`UPDATE fg_dispatches SET invoice_number = ?, eway_bill_no = ?, vehicle_no = ?, transporter_name = ?, insurance_number = ?, dispatch_notes = ? WHERE id = ?`)
-    .run(t('invoice_number'), t('eway_bill_no'), t('vehicle_no'), t('transporter_name'), t('insurance_number'), notes, dispatch.id);
-  res.json({ ok: true });
+  const created = []; // ids of the trucks created by this save, in the order their cards were sent (the UI uploads their files next)
+  try {
+    db.transaction(() => {
+      db.prepare(`UPDATE fg_dispatches SET invoice_number = ?, insurance_number = ?, dispatch_notes = ? WHERE id = ?`)
+        .run(t('invoice_number'), t('insurance_number'), notes, dispatch.id);
+      const t1 = dispatchTrucks.ensureTruck1(dispatch.id);
+      if (Array.isArray(req.body.trucks)) {
+        // Multi-truck save: rows with an id are updated (must belong to this dispatch); rows without one are added. Nothing is deleted here.
+        for (const row of req.body.trucks) {
+          if (!row) continue;
+          if (row.id) {
+            const own = db.prepare('SELECT id FROM fg_dispatch_vehicles WHERE id = ? AND dispatch_id = ?').get(row.id, dispatch.id);
+            if (!own) throw Object.assign(new Error('That truck does not belong to this dispatch.'), { http: 400 });
+            dispatchTrucks.updateLogistics(own.id, row);
+          } else { // a new truck card: always creates the truck (the UI only sends cards the user added), cap enforced by addTruck
+            const tid = dispatchTrucks.addTruck(dispatch.id);
+            dispatchTrucks.updateLogistics(tid, row);
+            created.push(tid);
+          }
+        }
+      } else dispatchTrucks.updateLogistics(t1.id, { vehicle_no: t('vehicle_no'), transporter_name: t('transporter_name'), eway_bill_no: t('eway_bill_no') });
+      dispatchTrucks.syncTruck1(dispatch.id);
+    })();
+  } catch (e) { if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
+  res.json({ ok: true, created });
 });
 // ---- Step 2: Packing & Loading (2026-12-16) ----
 // Loading measurements (mm / kg) plus three attachment kinds, each capped at 1 MB. These tags are NOT in the generic
@@ -1587,21 +1622,44 @@ const STEP2_TAG_LIST = Object.keys(STEP2_TAGS);
 const step2Upload = makeUpload('attachments', 15).single('file');
 const tooBig = (name, bytes) => `${name} is ${(bytes / 1048576).toFixed(1)} MB - the limit is 1 MB. Reduce the file size and upload it again.`;
 const dropFile = (p) => { try { fs.unlinkSync(p); } catch (e) { /* already gone */ } };
+// Per-truck loading measurements + packing notes (Sales and Manufacturing). Without truck_id it edits Truck #1 (the pre-multi-truck behaviour).
 router.post('/dispatches/:id/loading-details', requirePermission('sales_order.manage'), (req, res) => {
   const d = db.prepare('SELECT * FROM fg_dispatches WHERE id = ?').get(req.params.id);
   if (!d) return res.status(404).json({ error: 'Not found' });
   if (['Cancelled', 'Rejected'].includes(d.status)) return res.status(400).json({ error: `This dispatch is ${d.status} and cannot be updated.` });
-  const out = {};
-  for (const [k, label] of [['load_length_mm', 'Total length'], ['load_width_mm', 'Total width'], ['load_height_mm', 'Total height'], ['load_weight_kg', 'Total weight']]) {
-    const v = req.body && req.body[k];
-    // blank never overwrites a stored value
-    if (v === undefined || v === null || String(v).trim() === '') { out[k] = d[k]; continue; }
-    const n = Number(v);
-    if (!Number.isFinite(n) || n < 0 || n > 1e9) return res.status(400).json({ error: `${label} must be a positive number.` });
-    out[k] = n;
-  }
-  db.prepare('UPDATE fg_dispatches SET load_length_mm = ?, load_width_mm = ?, load_height_mm = ?, load_weight_kg = ? WHERE id = ?')
-    .run(out.load_length_mm, out.load_width_mm, out.load_height_mm, out.load_weight_kg, d.id);
+  const t1 = dispatchTrucks.ensureTruck1(d.id);
+  const truck = req.body && req.body.truck_id ? db.prepare('SELECT * FROM fg_dispatch_vehicles WHERE id = ? AND dispatch_id = ?').get(req.body.truck_id, d.id) : t1;
+  if (!truck) return res.status(400).json({ error: 'That truck does not belong to this dispatch.' });
+  try { dispatchTrucks.updateLoading(truck.id, req.body || {}); dispatchTrucks.syncTruck1(d.id); }
+  catch (e) { if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
+  res.json({ ok: true });
+});
+// Add / remove a truck. Manufacturing may add a truck's loading entry and remove one that has no logistics data (vehicle, LR, e-Way Bill...) yet.
+router.post('/dispatches/:id/trucks', requirePermission('sales_order.manage'), (req, res) => {
+  const d = db.prepare('SELECT * FROM fg_dispatches WHERE id = ?').get(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Not found' });
+  if (['Cancelled', 'Rejected'].includes(d.status)) return res.status(400).json({ error: `This dispatch is ${d.status} and cannot be updated.` });
+  try {
+    const id = db.transaction(() => {
+      const tid = dispatchTrucks.addTruck(d.id);
+      if (!isManufacturingDispatchOnly(req.user) && req.body) dispatchTrucks.updateLogistics(tid, req.body);
+      return tid;
+    })();
+    res.json({ id });
+  } catch (e) { if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
+});
+router.delete('/dispatches/:id/trucks/:tid', requirePermission('sales_order.manage'), (req, res) => {
+  const d = db.prepare('SELECT * FROM fg_dispatches WHERE id = ?').get(req.params.id);
+  if (!d) return res.status(404).json({ error: 'Not found' });
+  if (['Cancelled', 'Rejected'].includes(d.status)) return res.status(400).json({ error: `This dispatch is ${d.status} and cannot be updated.` });
+  const trucks = dispatchTrucks.listTrucks(d.id);
+  const t = trucks.find(x => x.id === Number(req.params.tid));
+  if (!t) return res.status(404).json({ error: 'Not found' });
+  if (t.id === trucks[0].id) return res.status(400).json({ error: 'Truck 1 cannot be removed.' });
+  if (isManufacturingDispatchOnly(req.user) && dispatchTrucks.hasLogistics(t)) return res.status(403).json({ error: 'Manufacturing can only remove a truck that has no vehicle / LR / e-Way Bill details yet.' });
+  const files = db.prepare(`SELECT id, file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND truck_id = ?`).all(d.id, t.id);
+  db.transaction(() => { files.forEach(f => db.prepare('DELETE FROM attachments WHERE id = ?').run(f.id)); db.prepare('DELETE FROM fg_dispatch_vehicles WHERE id = ?').run(t.id); })();
+  files.forEach(f => dropFile(resolveUploadPath(f.file_path)));
   res.json({ ok: true });
 });
 router.post('/dispatches/:id/step2-files/:tag', requirePermission('sales_order.manage'), (req, res) => {
@@ -1616,6 +1674,13 @@ router.post('/dispatches/:id/step2-files/:tag', requirePermission('sales_order.m
       const d = db.prepare('SELECT id, status FROM fg_dispatches WHERE id = ?').get(req.params.id);
       if (!d) return fail(404, 'Not found');
       if (['Cancelled', 'Rejected'].includes(d.status)) return fail(400, `This dispatch is ${d.status} and cannot be updated.`);
+      // Vehicle photos belong to one truck (?truck_id=, default Truck #1); the packing list and weighment receipt stay per dispatch.
+      let truckId = null, t1 = null;
+      if (req.params.tag === 'vehicle_photo') {
+        t1 = dispatchTrucks.ensureTruck1(d.id);
+        truckId = req.query.truck_id ? Number(req.query.truck_id) : t1.id;
+        if (!db.prepare('SELECT 1 FROM fg_dispatch_vehicles WHERE id = ? AND dispatch_id = ?').get(truckId, d.id)) return fail(400, 'That truck does not belong to this dispatch.');
+      }
       const ext = path.extname(file.path).toLowerCase();
       if (!tag.exts.includes(ext)) return fail(400, `${tag.label}: only ${tag.exts.join(', ')} files are accepted.`);
       let filename = path.basename(file.path);
@@ -1633,11 +1698,13 @@ router.post('/dispatches/:id/step2-files/:tag', requirePermission('sales_order.m
       let id;
       try {
         db.transaction(() => {
-          const existing = db.prepare(`SELECT id, file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ?`).all(d.id, req.params.tag);
-          if (tag.multi && existing.length >= STEP2_MAX_PHOTOS) throw Object.assign(new Error(`At most ${STEP2_MAX_PHOTOS} vehicle photos per dispatch - remove one first.`), { http: 400 });
+          let existing = db.prepare(`SELECT id, file_path, truck_id FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ?`).all(d.id, req.params.tag);
+          // a photo saved before multi-truck (truck_id NULL) belongs to Truck #1
+          if (truckId) existing = existing.filter(x => (x.truck_id || t1.id) === truckId);
+          if (tag.multi && existing.length >= dispatchTrucks.MAX_PHOTOS_PER_TRUCK) throw Object.assign(new Error(`At most ${dispatchTrucks.MAX_PHOTOS_PER_TRUCK} vehicle photos per truck - remove one first.`), { http: 400 });
           if (!tag.multi) for (const old of existing) { stale.push(old.file_path); db.prepare('DELETE FROM attachments WHERE id = ?').run(old.id); }
-          id = db.prepare(`INSERT INTO attachments (entity_type, entity_id, file_path, original_name, uploaded_by, document_type) VALUES ('fg_dispatch',?,?,?,?,?)`)
-            .run(d.id, filePath, file.originalname, req.user.id, req.params.tag).lastInsertRowid;
+          id = db.prepare(`INSERT INTO attachments (entity_type, entity_id, file_path, original_name, uploaded_by, document_type, truck_id) VALUES ('fg_dispatch',?,?,?,?,?,?)`)
+            .run(d.id, filePath, file.originalname, req.user.id, req.params.tag, truckId).lastInsertRowid;
         })();
       } catch (e) { dropFile(resolveUploadPath(filePath)); if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
       stale.filter(f => f !== filePath).forEach(f => dropFile(resolveUploadPath(f)));
@@ -1690,11 +1757,24 @@ const BUNDLE_SLOTS = [
   ['Insurance Copy', 'insurance_file'], ['Packing List', 'packing_list_file'],
 ];
 // Covering letter + the uploaded slot documents as ONE PDF buffer (shared by the download route and Send Email).
+// E-Way Bill / Transporter Receipt (LR) are per truck, then each truck's loading photos; every other slot is one file per dispatch.
 function dispatchBundleSlots(id) {
-  return BUNDLE_SLOTS.map(([label, tag]) => {
-    const row = db.prepare(`SELECT file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ? ORDER BY id DESC LIMIT 1`).get(id, tag);
-    return { label, file: row ? resolveUploadPath(row.file_path) : null };
-  });
+  const latest = (tag) => db.prepare(`SELECT file_path FROM attachments WHERE entity_type = 'fg_dispatch' AND entity_id = ? AND document_type = ? ORDER BY id DESC LIMIT 1`).get(id, tag);
+  const trucks = dispatchTrucks.trucksWithFiles(id);
+  const multi = trucks.length > 1;
+  const tl = (t, base) => multi ? `${base} - Truck ${t.truck_seq}${t.vehicle_no ? ' (' + t.vehicle_no + ')' : ''}` : base;
+  const slots = [];
+  for (const [label, tag] of BUNDLE_SLOTS) {
+    if (multi && ['eway_bill_file', 'transporter_receipt_file'].includes(tag)) {
+      trucks.forEach(t => { const f = t.files.filter(x => x.document_type === tag).pop(); slots.push({ label: tl(t, label), file: f ? resolveUploadPath(f.file_path) : null }); });
+    } else {
+      const row = latest(tag);
+      slots.push({ label, file: row ? resolveUploadPath(row.file_path) : null });
+    }
+  }
+  // Loading photos only appear for a dispatch with more than one truck (a single-truck bundle stays exactly as before).
+  if (multi) trucks.forEach(t => t.files.filter(x => x.document_type === 'vehicle_photo').forEach((f, i) => slots.push({ label: `Loading Photo ${i + 1} - Truck ${t.truck_seq}`, file: resolveUploadPath(f.file_path) })));
+  return slots;
 }
 function dispatchFilenameBase(bundle, client) {
   return { reference: bundle.dispatch.dispatch_no, partyName: client && (client.legal_name || client.name),

@@ -8,10 +8,11 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
-const { authRequired } = require('../middleware/auth');
+const { authRequired, isManufacturingDispatchOnly } = require('../middleware/auth');
 const { makeUpload } = require('../lib/upload');
 const { resolveUploadPath } = require('../lib/paths');
 const { compressUploadedImageFile } = require('../lib/imageCompress');
+const dispatchTrucks = require('../lib/dispatchTrucks');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { PDFDocument } = require('pdf-lib');
 const router = express.Router();
@@ -81,6 +82,22 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
     try { fs.unlinkSync(req.file.path); } catch (e) { /* best effort */ }
     return res.status(400).json({ error: 'That document category only applies to a dispatch.' });
   }
+  // Logistics paperwork (LR copy, e-Way Bill, invoice...) is Sales-only; Manufacturing only touches Packing & Loading via /sales/dispatches.
+  if (isFgDoc && isManufacturingDispatchOnly(req.user)) {
+    try { fs.unlinkSync(req.file.path); } catch (e) { /* best effort */ }
+    return res.status(403).json({ error: 'Manufacturing users can only update Packing & Loading details' });
+  }
+  // LR copy / e-Way Bill can belong to one truck (body.truck_id); Truck #1's file is stored with truck_id NULL like pre-multi-truck uploads.
+  let truckId = null;
+  if (isFgDoc && ['eway_bill_file', 'transporter_receipt_file'].includes(documentType) && req.body.truck_id) {
+    const trucks = dispatchTrucks.listTrucks(Number(entityId));
+    const t = trucks.find(x => x.id === Number(req.body.truck_id));
+    if (!t) {
+      try { fs.unlinkSync(req.file.path); } catch (e) { /* best effort */ }
+      return res.status(400).json({ error: 'That truck does not belong to this dispatch.' });
+    }
+    truckId = t.id === trucks[0].id ? null : t.id;
+  }
   let filename = req.file.filename;
   if (isFgDoc) filename = await compressUploadedFile(req.file);
   const filePath = '/uploads/attachments/' + filename;
@@ -88,14 +105,15 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
   const stale = [];
   const info = db.transaction(() => {
     if (isFgDoc) {
-      for (const old of db.prepare('SELECT id, file_path FROM attachments WHERE entity_type = ? AND entity_id = ? AND document_type = ?').all(entityType, entityId, documentType)) {
+      // one live file per slot per truck: a truck's upload only replaces that truck's file (NULL = Truck #1 / the whole dispatch)
+      for (const old of db.prepare('SELECT id, file_path FROM attachments WHERE entity_type = ? AND entity_id = ? AND document_type = ? AND truck_id IS ?').all(entityType, entityId, documentType, truckId)) {
         stale.push(old.file_path);
         db.prepare('DELETE FROM attachments WHERE id = ?').run(old.id);
       }
     }
     return db.prepare(`
-      INSERT INTO attachments (entity_type, entity_id, file_path, original_name, uploaded_by, document_type) VALUES (?,?,?,?,?,?)
-    `).run(entityType, entityId, filePath, req.file.originalname, req.user.id, documentType);
+      INSERT INTO attachments (entity_type, entity_id, file_path, original_name, uploaded_by, document_type, truck_id) VALUES (?,?,?,?,?,?,?)
+    `).run(entityType, entityId, filePath, req.file.originalname, req.user.id, documentType, truckId);
   })();
   // Files only go once the DB swap committed (and never the one just saved).
   stale.filter(f => f !== filePath).forEach(f => { try { fs.unlinkSync(resolveUploadPath(f)); } catch (e) { /* already gone */ } });
@@ -108,6 +126,7 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
 router.delete('/:id', (req, res) => {
   const row = db.prepare('SELECT * FROM attachments WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
+  if (row.entity_type === 'fg_dispatch' && isManufacturingDispatchOnly(req.user)) return res.status(403).json({ error: 'Manufacturing users can only update Packing & Loading details' });
   db.prepare('DELETE FROM attachments WHERE id = ?').run(row.id);
   res.json({ ok: true });
 });

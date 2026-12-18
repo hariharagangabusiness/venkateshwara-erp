@@ -1595,6 +1595,26 @@ const MIGRATIONS = [
   `ALTER TABLE fg_dispatches ADD COLUMN load_width_mm REAL`,
   `ALTER TABLE fg_dispatches ADD COLUMN load_height_mm REAL`,
   `ALTER TABLE fg_dispatches ADD COLUMN load_weight_kg REAL`,
+  // Multiple trucks per dispatch: Truck #1 mirrors the legacy single-truck columns above (lib/dispatchTrucks.js syncTruck1).
+  `CREATE TABLE IF NOT EXISTS fg_dispatch_vehicles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dispatch_id INTEGER NOT NULL REFERENCES fg_dispatches(id),
+    truck_seq INTEGER NOT NULL DEFAULT 1,
+    vehicle_no TEXT, transporter_name TEXT, driver_name TEXT, driver_phone TEXT,
+    lr_no TEXT, lr_date TEXT, eway_bill_no TEXT,
+    load_length_mm REAL, load_width_mm REAL, load_height_mm REAL, load_weight_kg REAL,
+    packing_notes TEXT,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_fg_dispatch_vehicles_dispatch ON fg_dispatch_vehicles(dispatch_id)`,
+  `ALTER TABLE attachments ADD COLUMN truck_id INTEGER`,
+  // Existing dispatches with any vehicle / loading data get Truck #1 (idempotent: only dispatches with no truck row yet).
+  `INSERT INTO fg_dispatch_vehicles (dispatch_id, truck_seq, vehicle_no, transporter_name, eway_bill_no, load_length_mm, load_width_mm, load_height_mm, load_weight_kg)
+    SELECT fd.id, 1, fd.vehicle_no, fd.transporter_name, fd.eway_bill_no, fd.load_length_mm, fd.load_width_mm, fd.load_height_mm, fd.load_weight_kg
+    FROM fg_dispatches fd
+    WHERE NOT EXISTS (SELECT 1 FROM fg_dispatch_vehicles v WHERE v.dispatch_id = fd.id)
+      AND (COALESCE(fd.vehicle_no,'') != '' OR COALESCE(fd.transporter_name,'') != '' OR COALESCE(fd.eway_bill_no,'') != ''
+        OR fd.load_length_mm IS NOT NULL OR fd.load_width_mm IS NOT NULL OR fd.load_height_mm IS NOT NULL OR fd.load_weight_kg IS NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS offer_annexures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     offer_id INTEGER NOT NULL REFERENCES offers(id),

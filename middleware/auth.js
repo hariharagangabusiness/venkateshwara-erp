@@ -96,6 +96,8 @@ const MFG_DISPATCH_ALLOWED = [
   ['GET', /^\/dispatches\/?$/], ['GET', /^\/dispatches\/\d+\/?$/],
   ['POST', /^\/dispatches\/\d+\/loading-details$/],
   ['POST', /^\/dispatches\/\d+\/step2-files\/[^/]+$/], ['DELETE', /^\/dispatches\/\d+\/step2-files\/\d+$/],
+  // a truck's loading entry (the route itself refuses to remove a truck that already has logistics data)
+  ['POST', /^\/dispatches\/\d+\/trucks$/], ['DELETE', /^\/dispatches\/\d+\/trucks\/\d+$/],
 ];
 // Router-level guard for /sales: blocks every other dispatch route for a Manufacturing user.
 function manufacturingDispatchGuard(req, res, next) {
