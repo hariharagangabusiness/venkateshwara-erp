@@ -715,6 +715,11 @@ function scopeTermsHTML(d) {
 }
 const SCOPE_LABELS = [['inclusions', 'Inclusions'], ['exclusions', 'Exclusions'], ['utilities_requirement', 'Utilities Requirement'], ['instrument_air_supply', 'Instrument Air Supply']];
 const scopeBlocks = (h) => SCOPE_LABELS.map(([k, l]) => [l, h[k]]);
+// Shared by the Sales Order panel and the Service Request screens (GET /sales/orders/:id/terms-scope is open to every signed-in user and masks payment rows server-side).
+async function orderScopeHTML(id) {
+  const r = await api(`/sales/orders/${id}/terms-scope`);
+  return scopeTermsHTML({ source: r.offer_no ? 'from Offer ' + r.offer_no : '', terms: r.terms, paymentTerms: r.payment_terms, paymentMasked: r.payment_terms_masked, scope: scopeBlocks(r) });
+}
 window.toggleSOScope = async (id) => {
   const row = document.getElementById(`so-scope-row-${id}`), body = document.getElementById(`so-scope-body-${id}`);
   const showing = row.style.display !== 'none';
@@ -722,8 +727,7 @@ window.toggleSOScope = async (id) => {
   if (showing) return;
   body.innerHTML = '<span class="muted">Loading...</span>';
   try {
-    const r = await api(`/sales/orders/${id}/terms-scope`);
-    body.innerHTML = scopeTermsHTML({ source: r.offer_no ? 'from Offer ' + r.offer_no : '', terms: r.terms, paymentTerms: r.payment_terms, paymentMasked: r.payment_terms_masked, scope: scopeBlocks(r) });
+    body.innerHTML = await orderScopeHTML(id);
   } catch (e) { body.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 };
 window.toggleSOServiceReqs = async (id) => {
