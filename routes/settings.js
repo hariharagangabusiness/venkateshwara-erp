@@ -253,7 +253,8 @@ router.post('/email-channels/:key/test', requireRole('Admin'), async (req, res) 
 // convention as smtp_pass.
 router.get('/inbound-mail', requireRole('Admin'), (req, res) => {
   const cfg = getInboundMailSettings();
-  res.json(Object.assign({}, cfg, { imap_pass: cfg.imap_pass ? '••••••••' : '' }));
+  const st = db.prepare("SELECT value FROM settings WHERE key = 'inbound_mail_status'").get();
+  res.json(Object.assign({}, cfg, { imap_pass: cfg.imap_pass ? '••••••••' : '', last_poll: st ? JSON.parse(st.value) : null }));
 });
 router.put('/inbound-mail', requireRole('Admin'), (req, res) => {
   const body = Object.assign({}, req.body);

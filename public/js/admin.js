@@ -1879,6 +1879,10 @@ PAGES['company-settings'] = async (el) => {
           <button class="btn" onclick="saveInboundMailSettings()">Save Inbound Mail Settings</button>
           <button class="btn small outline" type="button" onclick="testInboundMailConnection()">Test Connection</button>
         </div>
+        ${inboundMail.last_poll ? (inboundMail.last_poll.ok
+          ? `<p class="muted">Last poll ${esc(inboundMail.last_poll.at)}: healthy (${inboundMail.last_poll.created} SR created, ${inboundMail.last_poll.quarantined} quarantined, ${inboundMail.last_poll.failed} failed).</p>`
+          : `<div class="msg err">Last poll ${esc(inboundMail.last_poll.at)} FAILED: ${esc(inboundMail.last_poll.message)}${inboundMail.last_poll.lastSuccessAt ? ` (last success ${esc(inboundMail.last_poll.lastSuccessAt)})` : ''}</div>`)
+          : '<p class="muted">No poll recorded yet.</p>'}
         <div id="im-err" class="msg err" style="display:none;margin-top:8px;"></div>
         <div id="im-test-result" class="msg" style="display:none;margin-top:8px;"></div>
       `) : ''}

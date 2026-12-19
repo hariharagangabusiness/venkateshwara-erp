@@ -92,14 +92,15 @@ window.srLogScopeLoad = async (det, orderId) => {
 };
 window.openLinkedSalesOrder = (orderNo) => { window.__SO_FOCUS = orderNo; navigate('orders'); };
 PAGES.service = async (el) => {
-  const [reqs, clients, inbox, orders] = await Promise.all([api('/service'), api('/masters/clients'), api('/service/inbox').catch(() => []), api('/service/sales-orders').catch(() => [])]);
+  const [reqs, clients, inbox, orders, mailHealth] = await Promise.all([api('/service'), api('/masters/clients'), api('/service/inbox').catch(() => []), api('/service/sales-orders').catch(() => []), api('/service/inbox/status').catch(() => null)]);
   window.__SERVICE_ORDERS = orders;
   window.__SERVICE_INBOX = inbox;
   window.__SERVICE_CLIENTS = clients;
   window.__SERVICE_REQS = reqs;
   const needsReview = inbox.filter(i => ['Pending', 'Quarantined'].includes(i.status));
   el.innerHTML = `
-    ${collapsiblePanel('service-incoming-requests', `Incoming Requests (Email) (${inbox.length}${needsReview.length ? `, ${needsReview.length} need review` : ''})`, `
+    ${collapsiblePanel('service-incoming-requests', `Incoming Requests (Email) (${inbox.length}) ${needsReview.length ? `<span class="badge" style="background:#f59e0b;color:#fff;">${needsReview.length} quarantined / need review</span>` : ''}`, `
+      ${mailPollHealthHTML(mailHealth)}
       <p class="muted">Every inbound email to the Service mailbox from the last Scan Window (days) setting is shown here - it rolls forward with the mailbox, so an older entry drops off this list once it ages past that window rather than sitting here forever (it stays on record - a linked Service Request's "View Original Email" still works regardless of age). A genuinely new request automatically becomes a Service Request awaiting HOD/Supervisor approval (My Approvals) - a follow-up in an existing conversation is appended to that request's Activity Log instead, and a message that couldn't be processed automatically (quarantined) needs manual review below. Only mail still unread in the mailbox at the time of a poll is picked up - opening it in a mail client first means it will be missed.</p>
       ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="scanIncomingMailNow()">Scan Mailbox Now</button> <span id="incoming-scan-result" class="muted" style="margin-left:8px;"></span>` : ''}
       ${inbox.length ? inbox.map(inboxItemCard).join('') : '<div class="empty">No incoming emails recorded yet.</div>'}
@@ -395,6 +396,16 @@ window.dismissIncoming = async (id) => {
     navigate('service');
   } catch (e) { alert(e.message); }
 };
+// One-line poller health (written by lib/inboundMail.js runInboundMailScan after every poll).
+function mailPollHealthHTML(h) {
+  if (!h) return '';
+  if (!h.enabled) return '<div class="msg err" style="margin-bottom:8px;">Inbound mail is switched OFF in Settings - no emails are being read.</div>';
+  const s = h.status;
+  if (!s) return '<div class="muted" style="margin-bottom:8px;">Poller: no poll recorded yet.</div>';
+  return s.ok
+    ? `<div class="muted" style="margin-bottom:8px;">Poller healthy &mdash; last poll ${esc(s.at)} (every ${esc(h.poll_minutes)} min): ${s.created} SR created, ${s.quarantined} quarantined, ${s.failed} failed.</div>`
+    : `<div class="msg err" style="margin-bottom:8px;">Poller NOT working &mdash; last poll ${esc(s.at)} failed: ${esc(s.message)}${s.lastSuccessAt ? ` (last success ${esc(s.lastSuccessAt)})` : ''}</div>`;
+}
 window.scanIncomingMailNow = async () => {
   const resultEl = document.getElementById('incoming-scan-result');
   resultEl.textContent = 'Scanning...';

@@ -132,6 +132,13 @@ router.get('/inbox', requirePermission('service_request.manage'), (req, res) => 
   res.json(rows.map(r => ({ ...r, can_confirm: isServiceHOD(req.user) })));
 });
 
+// Last-poll health (written by runInboundMailScan) for the Incoming Requests panel.
+router.get('/inbox/status', requirePermission('service_request.manage'), (req, res) => {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'inbound_mail_status'").get();
+  const cfg = getInboundMailSettings();
+  res.json({ enabled: !!cfg.enabled, poll_minutes: cfg.poll_minutes, status: row ? JSON.parse(row.value) : null });
+});
+
 router.post('/inbox/:id/confirm', requirePermission('service_request.manage'), (req, res) => {
   if (!isServiceHOD(req.user)) {
     return res.status(403).json({ error: 'Only the Service HOD/Supervisor (or Admin) can confirm an incoming request.' });

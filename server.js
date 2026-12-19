@@ -202,7 +202,8 @@ setTimeout(startAttachmentSync, 60000); // resume an attachment copy a restart c
 // so this ticks on a fixed 1-minute base and only actually polls once that
 // many minutes have elapsed since the last run - avoids needing a process
 // restart every time the interval is changed.
-const { runInboundMailScan } = require('./lib/inboundMail');
+const { runInboundMailScan, applyInboundMailFixOnce } = require('./lib/inboundMail');
+applyInboundMailFixOnce(); // flagged one-time: 5-min poll, created-after cutoff, 24h ack wording
 const { getInboundMailSettings } = require('./lib/settings');
 let lastInboundMailScanAt = 0;
 async function runInboundMailScanSafely() {
@@ -213,8 +214,9 @@ async function runInboundMailScanSafely() {
     if (Date.now() < dueAt) return;
     lastInboundMailScanAt = Date.now();
     const result = await runInboundMailScan();
-    if (result.ran && (result.stored || result.failed)) {
-      console.log(`[inbound-mail] ${result.stored} new item(s) queued for review, ${result.failed} failed`);
+    if (!result.ran) console.error('[inbound-mail] poll did not run:', result.reason);
+    else if (result.created || result.quarantined || result.failed) {
+      console.log(`[inbound-mail] ${result.created} SR(s) created, ${result.quarantined} quarantined, ${result.failed} failed`);
     }
   } catch (e) {
     console.error('[inbound-mail] scan failed:', e.message);
