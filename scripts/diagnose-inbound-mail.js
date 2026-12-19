@@ -4,6 +4,7 @@
 // Usage: DATA_DIR=<dir containing erp.db> node scripts/diagnose-inbound-mail.js   (HAS_ANTHROPIC=1|0 optional)
 'use strict';
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') }); // same .env the service loads
 const { DatabaseSync } = require('node:sqlite');
 const dbPath = path.join(process.env.DATA_DIR || path.join(__dirname, '..', 'db'), 'erp.db');
 const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -11,7 +12,7 @@ const row = db.prepare("SELECT value FROM settings WHERE key = 'inbound_mail'").
 const cfg = row ? JSON.parse(row.value) : {};
 const days = Number(cfg.scan_window_days || 14);
 console.log('DB:', dbPath);
-console.log('ANTHROPIC_API_KEY set on server process:', process.env.HAS_ANTHROPIC === '1' ? 'yes' : process.env.HAS_ANTHROPIC === '0' ? 'NO' : 'unknown');
+console.log('ANTHROPIC_API_KEY set in .env:', process.env.ANTHROPIC_API_KEY ? 'yes' : 'NO');
 console.log('Settings:', JSON.stringify({
   enabled: !!cfg.enabled, imap_host: cfg.imap_host || '', imap_port: cfg.imap_port, imap_user: cfg.imap_user || '',
   imap_pass: cfg.imap_pass ? '(set)' : '(EMPTY)', imap_secure: cfg.imap_secure, mailbox: cfg.mailbox, poll_minutes: cfg.poll_minutes, scan_window_days: days,
