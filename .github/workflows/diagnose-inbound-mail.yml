@@ -23,4 +23,4 @@ jobs:
             DATA_DIR=$(echo "$ENVDUMP" | sed -n 's/^DATA_DIR=//p' | head -1)
             if echo "$ENVDUMP" | grep -q '^ANTHROPIC_API_KEY=.\+'; then HAS=1; else HAS=0; fi
             cd "${{ secrets.DEPLOY_PATH }}"
-            DATA_DIR="$DATA_DIR" HAS_ANTHROPIC=$HAS node scripts/diagnose-inbound-mail.js
+            sudo -u erp env DATA_DIR="$DATA_DIR" HAS_ANTHROPIC=$HAS node scripts/diagnose-inbound-mail.js

@@ -47,6 +47,15 @@
         ],
         "createdAt": "2026-12-01T10:30:47.524Z",
         "reason": "assistant decision: pre-existing Arial in a printed dispatch slip PDF matching the shared company letterhead; not touched by this change, user did not confirm"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "public/index.html"
+        ],
+        "createdAt": "2026-12-03T06:47:41.149Z",
+        "reason": "agent verified: login logo imgs are hidden until loadBranding() in public/js/core.js sets src, alt and display"
       }
     ]
   }
