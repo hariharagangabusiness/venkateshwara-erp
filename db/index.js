@@ -1593,6 +1593,13 @@ const MIGRATIONS = [
   // 2026-12-22: a shipment that already left before / outside the ERP, recorded directly as Dispatched (no approval chain).
   `ALTER TABLE fg_dispatches ADD COLUMN is_historical INTEGER DEFAULT 0`,
   `ALTER TABLE fg_dispatches ADD COLUMN historical_reason TEXT`,
+  // 2026-12-22: a dispatch for an old order that is not in the ERP (sales_order_id NULL; see migrateFgDispatchesPreErp below)
+  `ALTER TABLE fg_dispatches ADD COLUMN external_so_no TEXT`,
+  `ALTER TABLE fg_dispatches ADD COLUMN external_so_date TEXT`,
+  `ALTER TABLE fg_dispatch_items ADD COLUMN description TEXT`,
+  `ALTER TABLE fg_dispatch_items ADD COLUMN unit TEXT`,
+  `ALTER TABLE fg_dispatch_items ADD COLUMN hsn_code TEXT`,
+  `ALTER TABLE fg_dispatch_items ADD COLUMN rate REAL`,
   `ALTER TABLE fg_dispatches ADD COLUMN insurance_number TEXT`,
   // Dispatcher's internal remarks for approvers - never printed or sent to the customer.
   `ALTER TABLE fg_dispatches ADD COLUMN dispatch_notes TEXT`,
@@ -2388,6 +2395,47 @@ function migrateOffersClientIdNullable() {
   createOfferChildLockTriggers();
 }
 migrateOffersClientIdNullable();
+
+// Pre-ERP dispatch (2026-12-22): fg_dispatches.sales_order_id and fg_dispatch_items.sales_order_item_id were NOT NULL. A dispatch for an old
+// order that never entered the ERP has neither, so both become nullable (its lines carry their own description / unit / rate). Rebuilt off the
+// live table, like the migrations above; dispatch_no keeps UNIQUE (table_info does not report it). Self-detecting, so idempotent on fresh and
+// upgraded databases. Children (MRNs, returns, vehicles, attachments) keep pointing at the same ids.
+function migrateFgDispatchesPreErp() {
+  const rebuild = (table, col, uniqueCols) => {
+    const cols = raw.prepare(`PRAGMA table_info(${table})`).all();
+    const target = cols.find(c => c.name === col);
+    if (!target || !target.notnull) return false;
+    const fkTableByColumn = new Map(raw.prepare(`PRAGMA foreign_key_list(${table})`).all().map(fk => [fk.from, fk.table]));
+    const colDefs = cols.map(c => {
+      if (c.pk) return `${c.name} INTEGER PRIMARY KEY AUTOINCREMENT`;
+      let def = `${c.name} ${c.type}`;
+      if (c.name !== col && c.notnull) def += ' NOT NULL';
+      if (uniqueCols.includes(c.name)) def += ' UNIQUE';
+      if (fkTableByColumn.has(c.name)) def += ` REFERENCES ${fkTableByColumn.get(c.name)}(id)`;
+      if (c.dflt_value !== null && c.dflt_value !== undefined) def += ` DEFAULT (${c.dflt_value})`;
+      return def;
+    });
+    const names = cols.map(c => c.name).join(', ');
+    raw.exec('PRAGMA foreign_keys = OFF');
+    raw.exec(`
+      BEGIN;
+      CREATE TABLE ${table}_new (${colDefs.join(',\n        ')});
+      INSERT INTO ${table}_new (${names}) SELECT ${names} FROM ${table};
+      DROP TABLE ${table};
+      ALTER TABLE ${table}_new RENAME TO ${table};
+      COMMIT;
+    `);
+    return true;
+  };
+  const a = rebuild('fg_dispatches', 'sales_order_id', ['dispatch_no']);
+  const b = rebuild('fg_dispatch_items', 'sales_order_item_id', []);
+  if (a || b) {
+    const violations = raw.prepare('PRAGMA foreign_key_check').all().filter(v => ['fg_dispatches', 'fg_dispatch_items'].includes(v.table) || ['fg_dispatches', 'fg_dispatch_items'].includes(v.parent));
+    raw.exec('PRAGMA foreign_keys = ON');
+    if (violations.length) throw new Error('migrateFgDispatchesPreErp: foreign_key_check failed: ' + JSON.stringify(violations.slice(0, 5)));
+  }
+}
+migrateFgDispatchesPreErp();
 
 // Project-level material requests (2026-12-16): store_material_requests.job_card_id was NOT NULL; a request raised against a
 // project (no job card) leaves it NULL. SQLite cannot drop NOT NULL in place, so rebuild off the live table (nothing has an FK into it).

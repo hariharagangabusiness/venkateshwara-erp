@@ -983,7 +983,7 @@ function renderDispatchLines() {
   const el = document.getElementById('disp-lines');
   if (!el) return;
   if (!DISPATCH_LINES.length) {
-    el.innerHTML = `<p class="muted">This order has no line items yet. Enter what is being dispatched - each line is added to the order and shipped in full.</p>
+    el.innerHTML = `<p class="muted">${dispIsPreErp() ? 'Enter what is being dispatched for the old order - each line ships in full.' : 'This order has no line items yet. Enter what is being dispatched - each line is added to the order and shipped in full.'}</p>
       <div id="disp-new-lines">${dispNewLineRowHTML()}</div><button type="button" class="btn small outline" onclick="dispAddNewLine()">+ Add line</button>`;
     return;
   }
@@ -997,11 +997,18 @@ function renderDispatchLines() {
     <td>${esc(l.unit)}</td></tr>`);
 }
 PAGES['fg-dispatches'] = async (el) => {
-  const [orders, dispatches] = await Promise.all([api('/sales/orders'), api('/sales/dispatches')]);
+  const canPreErp = ['Admin', 'Sales', 'Management'].includes(ME.role);
+  const [orders, dispatches, clients] = await Promise.all([api('/sales/orders'), api('/sales/dispatches'), canPreErp ? api('/masters/clients') : Promise.resolve([])]);
   el.innerHTML = `
     <div class="panel"><h3>New Dispatch</h3>
+      ${canPreErp ? `<div style="margin-bottom:8px;display:flex;gap:18px;flex-wrap:wrap;"><label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="disp-source" value="erp" checked onchange="setDispatchSource()"> Existing ERP order</label>
+        <label style="display:flex;gap:6px;align-items:center;"><input type="radio" name="disp-source" value="pre" onchange="setDispatchSource()"> Old / Pre-ERP order (not in ERP)</label></div>` : ''}
+      <div id="disp-pre-fields" style="display:none;"><div class="form-grid">
+        <div><label>Client *</label>${clientPickerHTML('disp-pre-client', clients, '')}</div>
+        <div><label>Old SO / Customer PO Ref *</label><input id="disp-pre-ref"></div>
+        <div><label>Old SO / PO Date</label><input id="disp-pre-date" type="date"></div></div></div>
       <div class="form-grid">
-        <div><label>Sales Order</label>${salesOrderPickerHTML('disp-so', orders, '', 'onchange="loadDispatchableLines()"')}</div>
+        <div id="disp-so-wrap"><label>Sales Order</label>${salesOrderPickerHTML('disp-so', orders, '', 'onchange="loadDispatchableLines()"')}</div>
         <div><label>Vehicle No</label><input id="disp-vehicle"></div>
         <div><label>Transporter</label><input id="disp-transporter"></div>
         <div><label>E-Way Bill No</label><input id="disp-eway"></div>
@@ -1042,7 +1049,7 @@ function lockDispatchUI(root) {
 function renderDispatchRows(dispatches) {
   document.getElementById('fg-dispatches-rows').innerHTML =
       `${tableHTML(['Dispatch No', 'Order', 'Client', 'Date', 'Status', ''], dispatches, d => `
-        <tr><td>${esc(d.dispatch_no)}${d.is_historical ? ' <span class="badge Draft" title="Recorded after the fact - no approval">Historical</span>' : ''}</td><td>${esc(d.order_no)}</td><td>${esc(d.client_name)}</td><td>${fmtDMY(d.dispatch_date)}</td><td>${badge(d.status)}</td>
+        <tr><td>${esc(d.dispatch_no)}${d.is_pre_erp ? ' <span class="badge Draft" title="For an old order that is not in the ERP">Pre-ERP</span>' : ''}${d.is_historical ? ' <span class="badge Draft" title="Recorded after the fact - no approval">Historical</span>' : ''}</td><td>${esc(d.order_no)}</td><td>${esc(d.client_name)}</td><td>${fmtDMY(d.dispatch_date)}</td><td>${badge(d.status)}</td>
         <td>${actionButtonsCell(`
           ${!['Cancelled', 'Rejected'].includes(d.status) ? `<button class="btn small grey-outline" type="button" onclick="openRequestVehicle(${d.id}, '${esc(d.dispatch_no)}')">1. Request Vehicle</button>
           <button class="btn small" type="button" onclick="openPackingLoading(${d.id}, '${esc(d.dispatch_no)}')">2. Packing &amp; Loading</button>
@@ -1071,6 +1078,15 @@ window.addNewDispatchTruck = () => {
   box.appendChild(row);
 };
 window.renumberNewDispatchTrucks = () => { [...document.querySelectorAll('#disp-extra-trucks .disp-truck-row')].forEach((r, i) => { r.querySelector('label').textContent = `Truck ${i + 2} - Vehicle No`; }); };
+// Pre-ERP mode: no order is picked; the lines are typed (each ships in full) and the old SO / PO reference travels on the dispatch.
+const dispIsPreErp = () => !!(document.querySelector('input[name=disp-source]:checked') && document.querySelector('input[name=disp-source]:checked').value === 'pre');
+window.setDispatchSource = () => {
+  const pre = dispIsPreErp();
+  document.getElementById('disp-pre-fields').style.display = pre ? '' : 'none';
+  document.getElementById('disp-so-wrap').style.display = pre ? 'none' : '';
+  const prior = document.getElementById('disp-prior'); if (prior) prior.innerHTML = '';
+  if (pre) { DISPATCH_LINES = []; renderDispatchLines(); } else { loadDispatchableLines(); }
+};
 window.toggleHistoricalDispatch = () => {
   const on = document.getElementById('disp-hist').checked;
   document.getElementById('disp-hist-fields').style.display = on ? '' : 'none';
@@ -1092,13 +1108,15 @@ function readDispNewLines() {
 }
 window.submitDispatch = async () => {
   let lines = DISPATCH_LINES.filter(l => l.dispatch_qty > 0).map(l => ({ sales_order_item_id: l.sales_order_item_id, quantity: l.dispatch_qty }));
+  const pre = dispIsPreErp();
   const newLines = DISPATCH_LINES.length ? [] : readDispNewLines();
-  if (!lines.length && !newLines.length) { alert('Pick a sales order and at least one line with quantity > 0.'); return; }
+  if (pre && (!val('disp-pre-client') || !val('disp-pre-ref').trim())) { alert('Pick the customer and enter the old SO / PO reference.'); return; }
+  if (!lines.length && !newLines.length) { alert(pre ? 'Add at least one line to dispatch.' : 'Pick a sales order and at least one line with quantity > 0.'); return; }
   const hist = document.getElementById('disp-hist') && document.getElementById('disp-hist').checked;
   if (hist && (!val('disp-hist-date') || !val('disp-hist-reason').trim())) { alert('Enter the dispatch date and the reason for recording this shipment.'); return; }
   try {
     await api('/sales/dispatches', { method: 'POST', body: JSON.stringify({
-      sales_order_id: val('disp-so'), vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'),
+      ...(pre ? { pre_erp: true, client_id: val('disp-pre-client'), external_so_no: val('disp-pre-ref'), external_so_date: val('disp-pre-date') } : { sales_order_id: val('disp-so') }), vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'),
       eway_bill_no: val('disp-eway'), dispatch_notes: val('disp-notes'), lines, ...(newLines.length ? { new_lines: newLines } : {}),
       ...(hist ? { historical: true, dispatch_date: val('disp-hist-date'), historical_reason: val('disp-hist-reason'), challan_ref: val('disp-hist-ref') } : {}),
       ...(document.querySelectorAll('#disp-extra-trucks .disp-truck-row').length ? { trucks: [
@@ -1559,7 +1577,7 @@ function renderMrnLines() {
 }
 PAGES['sale-rejection-mrns'] = async (el) => {
   const [dispatches, mrns] = await Promise.all([api('/sales/dispatches'), api('/sales/mrns')]);
-  const dispatchedOnes = dispatches.filter(d => d.status === 'Dispatched');
+  const dispatchedOnes = dispatches.filter(d => d.status === 'Dispatched' && !d.is_pre_erp);
   el.innerHTML = `
     <div class="panel"><h3>New Sale Rejection MRN</h3>
       <div class="form-grid">

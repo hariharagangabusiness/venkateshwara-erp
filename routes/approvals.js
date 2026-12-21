@@ -168,10 +168,10 @@ function describeEntity(entityType, entityId, viewer) {
     }
     case 'fg_dispatch': {
       const r = db.prepare(`
-        SELECT fd.dispatch_no as ref, so.order_no, c.name as client_name, u.full_name as raised_by_name, u.department_id as department_id, d.name as department_name,
+        SELECT fd.dispatch_no as ref, COALESCE(so.order_no, 'Pre-ERP SO: ' || COALESCE(fd.external_so_no, '-')) AS order_no, c.name as client_name, u.full_name as raised_by_name, u.department_id as department_id, d.name as department_name,
           (SELECT COUNT(*) FROM fg_dispatch_items WHERE dispatch_id = fd.id) as item_count,
           fd.payment_override_note, fd.dispatch_notes
-        FROM fg_dispatches fd JOIN sales_orders so ON so.id = fd.sales_order_id LEFT JOIN clients c ON c.id = fd.client_id
+        FROM fg_dispatches fd LEFT JOIN sales_orders so ON so.id = fd.sales_order_id LEFT JOIN clients c ON c.id = fd.client_id
         LEFT JOIN users u ON u.id = fd.created_by LEFT JOIN departments d ON d.id = u.department_id WHERE fd.id = ?`).get(entityId);
       if (!r) return {};
       const note = String(r.dispatch_notes || '').replace(/\s+/g, ' ').trim();

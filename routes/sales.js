@@ -1349,8 +1349,8 @@ function nextSeqNo(prefix, keyBase) {
 
 router.get('/dispatches', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
   res.json(db.prepare(`
-    SELECT fd.*, so.order_no, c.name as client_name, (SELECT COUNT(*) FROM fg_dispatch_vehicles v WHERE v.dispatch_id = fd.id) AS truck_count
-    FROM fg_dispatches fd JOIN sales_orders so ON so.id = fd.sales_order_id LEFT JOIN clients c ON c.id = fd.client_id
+    SELECT fd.*, ${DISPATCH_ORDER_LABEL_SQL} AS order_no, fd.sales_order_id IS NULL AS is_pre_erp, c.name as client_name, (SELECT COUNT(*) FROM fg_dispatch_vehicles v WHERE v.dispatch_id = fd.id) AS truck_count
+    FROM fg_dispatches fd LEFT JOIN sales_orders so ON so.id = fd.sales_order_id LEFT JOIN clients c ON c.id = fd.client_id
     ORDER BY fd.id DESC
   `).all());
 });
@@ -1398,11 +1398,27 @@ const DISPATCH_NOTES_MAX = 1000;
 const dispatchNotes = (v) => String(v || '').replace(/\r\n/g, '\n').trim() || null;
 const DISPATCH_NOTES_TOO_LONG = `Comments / Notes can be at most ${DISPATCH_NOTES_MAX} characters.`;
 const LOGISTICS_KEYS = dispatchTrucks.LOGISTICS_FIELDS;
+// A dispatch for an old order that is not in the ERP has no sales_orders row: its order label is 'Pre-ERP SO: <ref>' (fd.sales_order_id IS NULL).
+const DISPATCH_ORDER_LABEL_SQL = `COALESCE(so.order_no, 'Pre-ERP SO: ' || COALESCE(fd.external_so_no, '-'))`;
 router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) => {
   const { sales_order_id, vehicle_no, transporter_name, eway_bill_no } = req.body;
   let lines = Array.isArray(req.body.lines) ? req.body.lines : [];
-  const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(sales_order_id);
-  if (!so) return res.status(400).json({ error: 'That sales order no longer exists - refresh the page and pick again.' });
+  // Pre-ERP (2026-12-22): a dispatch for an old order that never entered the ERP - no sales_orders row, the lines carry their own text.
+  const preErp = !!req.body.pre_erp;
+  const externalSoNo = preErp ? String(req.body.external_so_no || '').trim() : null;
+  const externalSoDate = preErp && req.body.external_so_date ? String(req.body.external_so_date).slice(0, 10) : null;
+  let so;
+  if (preErp) {
+    if (!['Admin', 'Sales', 'Management'].includes(req.user.role_name)) return res.status(403).json({ error: 'Only Admin, Sales or Management can raise a dispatch for an order that is not in the ERP.' });
+    if (!externalSoNo) return res.status(400).json({ error: 'Enter the old Sales Order / Customer PO reference.' });
+    if (externalSoDate && !/^\d{4}-\d{2}-\d{2}$/.test(externalSoDate)) return res.status(400).json({ error: 'Enter a valid old order date.' });
+    const client = db.prepare('SELECT id FROM clients WHERE id = ?').get(req.body.client_id);
+    if (!client) return res.status(400).json({ error: 'Select the customer from the Clients list.' });
+    so = { id: null, client_id: client.id, status: 'Confirmed', order_date: externalSoDate };
+  } else {
+    so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(sales_order_id);
+    if (!so) return res.status(400).json({ error: 'That sales order no longer exists - refresh the page and pick again.' });
+  }
   // Historical / legacy record (2026-12-22): a shipment that already left, entered directly as Dispatched - no approval chain, no payment
   // gate, no job card completion, no reminders. Admin / Sales / Management only; a reason and a real past date are mandatory.
   const historical = !!req.body.historical;
@@ -1418,8 +1434,9 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   }
   // An order with no line items (legacy / simple) can have them entered right here; the dispatch then ships each new line in full.
   const newLines = Array.isArray(req.body.new_lines) ? req.body.new_lines : [];
-  const creatingLines = newLines.length > 0 && !db.prepare('SELECT 1 FROM sales_order_items WHERE sales_order_id = ?').get(so.id);
-  if (creatingLines) {
+  const creatingLines = !preErp && newLines.length > 0 && !db.prepare('SELECT 1 FROM sales_order_items WHERE sales_order_id = ?').get(so.id);
+  if (preErp && !newLines.length) return res.status(400).json({ error: 'Add at least one line to dispatch.' });
+  if (creatingLines || preErp) {
     for (let i = 0; i < newLines.length; i++) {
       if (!newLines[i].description || !String(newLines[i].description).trim()) return res.status(400).json({ error: `New line ${i + 1}: enter a description.` });
       if (!(Number(newLines[i].quantity) > 0)) return res.status(400).json({ error: `New line ${i + 1}: enter a quantity greater than 0.` });
@@ -1430,7 +1447,7 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   const notes = dispatchNotes(req.body.dispatch_notes);
   if (notes && notes.length > DISPATCH_NOTES_MAX) return res.status(400).json({ error: DISPATCH_NOTES_TOO_LONG });
   const soItems = new Map(db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ?').all(so.id).map(i => [i.id, i]));
-  for (let i = 0; i < (creatingLines ? 0 : lines.length); i++) {
+  for (let i = 0; i < (creatingLines || preErp ? 0 : lines.length); i++) {
     const l = lines[i];
     const item = soItems.get(Number(l.sales_order_item_id));
     if (!item) return res.status(400).json({ error: `Line ${i + 1}: that order line no longer exists.` });
@@ -1446,7 +1463,7 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   // person creating this dispatch is Management (or Admin, which bypasses
   // every gate in this app), in which case it's let through with the
   // override recorded and shown visibly on the dispatch.
-  const unpaid = historical ? null : unpaidPreDispatchProforma(so.id);
+  const unpaid = historical || preErp ? null : unpaidPreDispatchProforma(so.id);
   const isOverrideEligible = req.user.role_name === 'Management' || req.user.role_name === 'Admin';
   if (unpaid && !isOverrideEligible) {
     return res.status(400).json({
@@ -1457,11 +1474,11 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
     ? `Dispatched despite Pre-Dispatch Proforma Invoice ${unpaid.proforma_no} not yet marked Received - overridden by ${req.user.full_name} (${req.user.role_name}).`
     : null;
 
-  const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(so.id);
+  const project = so.id ? db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(so.id) : null;
   const dispatchNo = nextSeqNo('DISP', 'dispatch');
   const seeAmt = canViewSoAmounts(req.user);
   const newRate = (n) => (seeAmt && Number(n.rate) > 0 ? Number(n.rate) : 0);
-  const totalAmount = creatingLines ? newLines.reduce((s, n) => s + Number(n.quantity) * newRate(n), 0) : lines.reduce((s, l) => {
+  const totalAmount = creatingLines || preErp ? newLines.reduce((s, n) => s + Number(n.quantity) * newRate(n), 0) : lines.reduce((s, l) => {
     const item = soItems.get(Number(l.sales_order_item_id));
     return s + Number(l.quantity) * (item ? item.rate : 0);
   }, 0);
@@ -1479,14 +1496,19 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
     }
     const info = db.prepare(`
       INSERT INTO fg_dispatches (dispatch_no, sales_order_id, project_id, client_id, vehicle_no, transporter_name, eway_bill_no,
-        status, payment_override_by, payment_override_note, created_by, dispatch_notes, is_historical, historical_reason, dispatch_date, invoice_number)
-      VALUES (?,?,?,?,?,?,?, ?, ?,?,?,?, ?,?, COALESCE(?, datetime('now','localtime')), ?)
+        status, payment_override_by, payment_override_note, created_by, dispatch_notes, is_historical, historical_reason, dispatch_date, invoice_number,
+        external_so_no, external_so_date)
+      VALUES (?,?,?,?,?,?,?, ?, ?,?,?,?, ?,?, COALESCE(?, datetime('now','localtime')), ?, ?,?)
     `).run(dispatchNo, so.id, project ? project.id : null, so.client_id, vehicle_no || null, transporter_name || null, eway_bill_no || null,
       historical ? 'Dispatched' : 'PendingApproval', paymentOverrideNote ? req.user.id : null, paymentOverrideNote, req.user.id, notes,
-      historical ? 1 : 0, historicalReason, historical ? historicalDate + ' 00:00:00' : null, historical ? (String(req.body.challan_ref || '').trim() || null) : null);
+      historical ? 1 : 0, historicalReason, historical ? historicalDate + ' 00:00:00' : null, historical ? (String(req.body.challan_ref || '').trim() || null) : null,
+      externalSoNo, externalSoDate);
     const dispatchId = info.lastInsertRowid;
     const insertItem = db.prepare(`INSERT INTO fg_dispatch_items (dispatch_id, sales_order_item_id, quantity, sort_order) VALUES (?,?,?,?)`);
-    lines.forEach((l, i) => insertItem.run(dispatchId, l.sales_order_item_id, Number(l.quantity), i));
+    if (preErp) {
+      const insertFree = db.prepare(`INSERT INTO fg_dispatch_items (dispatch_id, sales_order_item_id, quantity, sort_order, description, unit, rate) VALUES (?,NULL,?,?,?,?,?)`);
+      newLines.forEach((n, i) => insertFree.run(dispatchId, Number(n.quantity), i, String(n.description).trim(), n.unit || 'Nos', newRate(n)));
+    } else lines.forEach((l, i) => insertItem.run(dispatchId, l.sales_order_item_id, Number(l.quantity), i));
     // Trucks: an explicit list, else the single vehicle / transporter / e-Way Bill fields become Truck #1. Truck #1 is mirrored back below.
     const given = Array.isArray(req.body.trucks) ? req.body.trucks.filter(t => t && LOGISTICS_KEYS.some(k => String(t[k] || '').trim())) : [];
     if (given.length > dispatchTrucks.MAX_TRUCKS) throw Object.assign(new Error(`A dispatch can have at most ${dispatchTrucks.MAX_TRUCKS} trucks.`), { http: 400 });
@@ -1498,10 +1520,10 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   let dispatchId;
   try { dispatchId = tx(); } catch (e) { if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
   if (historical) {
-    syncSalesOrderDispatchStatus(so.id, req.user.id);
+    if (so.id) syncSalesOrderDispatchStatus(so.id, req.user.id);
     const summary = `${dispatchNo} recorded as already dispatched on ${historicalDate} by ${req.user.full_name}. Reason: ${historicalReason}.`;
     const audit = db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)');
-    audit.run(req.user.id, 'dispatch_recorded_historical', 'sales_order', so.id, summary);
+    if (so.id) audit.run(req.user.id, 'dispatch_recorded_historical', 'sales_order', so.id, summary);
     audit.run(req.user.id, 'dispatch_recorded_historical', 'fg_dispatch', dispatchId, summary);
     return res.json({ id: dispatchId, dispatch_no: dispatchNo, status: 'Dispatched' });
   }
@@ -1516,13 +1538,15 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
 });
 function dispatchBundle(id) {
   const dispatch = db.prepare(`
-    SELECT fd.*, so.order_no, so.po_number, so.po_date
-    FROM fg_dispatches fd JOIN sales_orders so ON so.id = fd.sales_order_id WHERE fd.id = ?
+    SELECT fd.*, ${DISPATCH_ORDER_LABEL_SQL} AS order_no, fd.sales_order_id IS NULL AS is_pre_erp,
+      COALESCE(so.po_number, fd.external_so_no) AS po_number, COALESCE(so.po_date, fd.external_so_date) AS po_date
+    FROM fg_dispatches fd LEFT JOIN sales_orders so ON so.id = fd.sales_order_id WHERE fd.id = ?
   `).get(id);
   if (!dispatch) return null;
   const items = db.prepare(`
-    SELECT fdi.*, soi.description, soi.hsn_code, soi.unit, soi.rate
-    FROM fg_dispatch_items fdi JOIN sales_order_items soi ON soi.id = fdi.sales_order_item_id
+    SELECT fdi.*, COALESCE(soi.description, fdi.description) AS description, COALESCE(soi.hsn_code, fdi.hsn_code) AS hsn_code,
+      COALESCE(soi.unit, fdi.unit) AS unit, COALESCE(soi.rate, fdi.rate) AS rate
+    FROM fg_dispatch_items fdi LEFT JOIN sales_order_items soi ON soi.id = fdi.sales_order_item_id
     WHERE fdi.dispatch_id = ? ORDER BY fdi.sort_order, fdi.id
   `).all(id);
   // Every truck (Truck #1 first) with its photos / LR / e-Way Bill files; the PDFs read dispatch.trucks.
@@ -1555,7 +1579,7 @@ router.post('/dispatches/:id/cancel', requirePermission('sales_order.manage'), (
 // The DISP number is never reused: the sequence counter is left alone, so the number stays a gap.
 router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
   const d = db.prepare(`
-    SELECT fd.*, so.order_no, so.status AS order_status FROM fg_dispatches fd JOIN sales_orders so ON so.id = fd.sales_order_id WHERE fd.id = ?
+    SELECT fd.*, ${DISPATCH_ORDER_LABEL_SQL} AS order_no, so.status AS order_status FROM fg_dispatches fd LEFT JOIN sales_orders so ON so.id = fd.sales_order_id WHERE fd.id = ?
   `).get(req.params.id);
   if (!d) return res.status(404).json({ error: 'Not found' });
   const named = (rows, kind, no, extra) => rows.length
@@ -1569,7 +1593,7 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
     })();
   if (blocker) return res.status(400).json({ error: blocker });
   const lines = db.prepare(`
-    SELECT soi.description, soi.unit, fdi.quantity FROM fg_dispatch_items fdi JOIN sales_order_items soi ON soi.id = fdi.sales_order_item_id
+    SELECT COALESCE(soi.description, fdi.description) AS description, COALESCE(soi.unit, fdi.unit) AS unit, fdi.quantity FROM fg_dispatch_items fdi LEFT JOIN sales_order_items soi ON soi.id = fdi.sales_order_item_id
     WHERE fdi.dispatch_id = ? ORDER BY fdi.sort_order, fdi.id
   `).all(d.id);
   const lineSummary = lines.map(l => `${l.description} x ${l.quantity}${l.unit ? ' ' + l.unit : ''}`).join('; ') || 'no lines';
@@ -1592,14 +1616,14 @@ router.delete('/dispatches/:id', requireRole('Admin'), (req, res) => {
       db.prepare('DELETE FROM approvals WHERE id = ?').run(id);
     });
     const jobCards = d.status === 'Dispatched' ? reopenDispatchJobCards(d, approvedAt, req.user.id) : { reopened: [], kept: [] };
-    syncSalesOrderDispatchStatus(d.sales_order_id, req.user.id, { allowRevert: true, silent: true });
-    const orderStatus = db.prepare('SELECT status FROM sales_orders WHERE id = ?').get(d.sales_order_id).status;
+    if (d.sales_order_id) syncSalesOrderDispatchStatus(d.sales_order_id, req.user.id, { allowRevert: true, silent: true });
+    const orderStatus = d.sales_order_id ? db.prepare('SELECT status FROM sales_orders WHERE id = ?').get(d.sales_order_id).status : null;
     const details = `${d.dispatch_no} (was ${d.status}) deleted by ${req.user.full_name}. Lines: ${lineSummary}. `
-      + (orderStatus === d.order_status ? `Order status stays ${orderStatus}.` : `Order status ${d.order_status} -> ${orderStatus}.`)
+      + (!d.sales_order_id ? 'Pre-ERP dispatch (no ERP order).' : orderStatus === d.order_status ? `Order status stays ${orderStatus}.` : `Order status ${d.order_status} -> ${orderStatus}.`)
       + (jobCards.reopened.length ? ` Job cards reopened: ${jobCards.reopened.join(', ')}.` : '')
       + (jobCards.kept.length ? ` Job cards left Completed (${jobCards.kept.map(k => `${k.stage}: ${k.reason}`).join('; ')}).` : '');
     const audit = db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)');
-    audit.run(req.user.id, 'dispatch_deleted', 'sales_order', d.sales_order_id, details);
+    if (d.sales_order_id) audit.run(req.user.id, 'dispatch_deleted', 'sales_order', d.sales_order_id, details);
     audit.run(req.user.id, 'dispatch_deleted', 'fg_dispatch', d.id, `${d.order_no}: ${details}`);
     return { orderStatus, jobCards };
   })();
@@ -2066,6 +2090,7 @@ router.post('/mrns', requirePermission('sales_order.manage'), (req, res) => {
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
   const dispatch = db.prepare('SELECT * FROM fg_dispatches WHERE id = ?').get(fg_dispatch_id);
   if (!dispatch) return res.status(400).json({ error: 'That dispatch no longer exists - refresh the page and pick again.' });
+  if (!dispatch.sales_order_id) return res.status(400).json({ error: 'This dispatch is for an order that is not in the ERP, so a rejection cannot be raised against it here.' });
   if (dispatch.status !== 'Dispatched') return res.status(400).json({ error: 'Only a fully Dispatched shipment can have a rejection raised against it.' });
   if (!lines.length) return res.status(400).json({ error: 'Add at least one rejected line item.' });
   const dispatchItems = new Map(db.prepare('SELECT * FROM fg_dispatch_items WHERE dispatch_id = ?').all(dispatch.id).map(i => [i.id, i]));
@@ -2228,6 +2253,7 @@ router.post('/returns', requirePermission('sales_order.manage'), (req, res) => {
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
   const client = db.prepare('SELECT id FROM clients WHERE id = ?').get(client_id);
   if (!client) return res.status(400).json({ error: 'Select a real customer.' });
+  if (fg_dispatch_id && !db.prepare('SELECT sales_order_id FROM fg_dispatches WHERE id = ?').get(fg_dispatch_id)?.sales_order_id) return res.status(400).json({ error: 'That dispatch is for an order that is not in the ERP, so a return cannot be linked to it here.' });
   if (!lines.length) return res.status(400).json({ error: 'Add at least one returned line item.' });
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
