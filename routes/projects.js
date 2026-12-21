@@ -177,6 +177,7 @@ router.get('/pipeline-stages', (req, res) => res.json(PIPELINE_STAGES));
 router.get('/', (req, res) => {
   res.json(db.prepare(`
     SELECT p.*, so.order_no, so.annexure_path, c.name as client_name, u.full_name as pm_name,
+      (SELECT 1 FROM attachments a WHERE a.entity_type = 'sales_order' AND a.entity_id = p.sales_order_id AND a.document_type = 'approved_ga_drawing' LIMIT 1) IS NOT NULL AS has_approved_ga,
       COALESCE(so.order_type, 'Standard') = 'Spares' AS is_spares,
       (SELECT 1 FROM fg_dispatches fd WHERE fd.sales_order_id = p.sales_order_id AND fd.status = 'Dispatched' LIMIT 1) IS NOT NULL AS is_dispatched,
       COALESCE(so.status, '') = 'Cancelled' AS order_cancelled,
@@ -210,7 +211,8 @@ router.patch('/:id/status', requirePermission('project.manage'), (req, res) => {
 // ===================== Targets sheet (PM top-level planning) =====================
 router.get('/by-sales-order/:soId', (req, res) => {
   const project = db.prepare(`
-    SELECT p.*, so.order_no, so.annexure_path, c.name as client_name
+    SELECT p.*, so.order_no, so.annexure_path, c.name as client_name,
+      (SELECT 1 FROM attachments a WHERE a.entity_type = 'sales_order' AND a.entity_id = p.sales_order_id AND a.document_type = 'approved_ga_drawing' LIMIT 1) IS NOT NULL AS has_approved_ga
     FROM projects p
     JOIN sales_orders so ON so.id = p.sales_order_id
     LEFT JOIN clients c ON c.id = so.client_id
@@ -517,7 +519,8 @@ router.get('/job-cards/by-stage/:stage', requirePermission('project.manage'), (r
 router.get('/job-cards/:id/detail', (req, res) => {
   const jc = db.prepare(`
     SELECT jc.*, u.full_name as assigned_to_name, c.name as client_name,
-      so.id as so_id, so.annexure_path as so_annexure_path, so.order_no as so_order_no
+      so.id as so_id, so.annexure_path as so_annexure_path, so.order_no as so_order_no,
+      (SELECT 1 FROM attachments a WHERE a.entity_type = 'sales_order' AND a.entity_id = so.id AND a.document_type = 'approved_ga_drawing' LIMIT 1) IS NOT NULL AS has_approved_ga
     FROM job_cards jc LEFT JOIN users u ON u.id = jc.assigned_to
     LEFT JOIN projects p ON p.id = jc.project_id
     LEFT JOIN sales_orders so ON so.id = p.sales_order_id

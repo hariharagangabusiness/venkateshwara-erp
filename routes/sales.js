@@ -129,7 +129,13 @@ function loadAnnexureData(salesOrder) {
   // simply nothing to show. Most recent one wins if more than one was ever
   // uploaded (re-uploads aren't deduped on that tab).
   let gaDrawing = null;
-  if (offer) {
+  // 2026-12-21: the customer-approved drawing attached on the order supersedes the offer's preliminary one.
+  const approvedGa = db.prepare(`
+    SELECT file_path, original_name, uploaded_at FROM attachments
+    WHERE entity_type = 'sales_order' AND entity_id = ? AND document_type = 'approved_ga_drawing' ORDER BY id DESC LIMIT 1
+  `).get(salesOrder.id);
+  if (approvedGa) gaDrawing = { ...approvedGa, approved: true };
+  else if (offer) {
     const att = db.prepare(`
       SELECT file_path, original_name FROM attachments
       WHERE entity_type = 'offer' AND entity_id = ? AND document_type = 'GADrawing'

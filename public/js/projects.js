@@ -184,11 +184,12 @@ window.viewProjectCards = async (id, code) => {
 // Card detail panel (reuses the same downloadAnnexure() global), so the PM
 // can review scope right from wherever they're assigning targets instead
 // of needing a GET /annexure directly.
+const APPROVED_GA_BADGE = ' <span class="badge Approved" title="The customer-approved GA drawing is printed in the Annexure PDF">Approved GA Drawing</span>';
 function annexureLinkHTML(p) {
   if (!p.sales_order_id) return '<span class="muted">No sales order</span>';
-  return p.annexure_path
+  return (p.has_approved_ga ? APPROVED_GA_BADGE.trim() + ' ' : '') + (p.annexure_path
     ? `<a href="/api/sales/orders/${p.sales_order_id}/annexure" onclick="return downloadAnnexure(event, ${p.sales_order_id})">Annexure</a> <a href="#" onclick="return downloadAnnexure(event, ${p.sales_order_id}, 'pdf')">PDF</a>`
-    : `<a href="#" onclick="return generateAnnexureForTargets(event, ${p.sales_order_id})">Generate</a>`;
+    : `<a href="#" onclick="return generateAnnexureForTargets(event, ${p.sales_order_id})">Generate</a>`);
 }
 // Same link, worded as a prominent line right above the plan editor's own
 // stage table - this is where the PM actually benefits from reviewing scope
@@ -746,7 +747,7 @@ window.openJobCardDetail = async (id) => {
   const routedHTML = routedTo.length ? `<p class="muted">Routed onward to: ${routedTo.map(d => `${esc(STAGE_LABELS[d.stage]||d.stage)} (${esc(d.title)}) ${badge(d.status)}`).join(', ')}</p>` : '';
 
   const annexureHTML = c.so_annexure_path ? `
-    <p><b>Sales Order Annexure</b> (${esc(c.so_order_no)||'-'}, read-only): <a href="#" onclick="return downloadAnnexure(event, ${c.so_id})">Download</a> / <a href="#" onclick="return downloadAnnexure(event, ${c.so_id}, 'pdf')">PDF</a></p>
+    <p><b>Sales Order Annexure</b> (${esc(c.so_order_no)||'-'}, read-only): <a href="#" onclick="return downloadAnnexure(event, ${c.so_id})">Download</a> / <a href="#" onclick="return downloadAnnexure(event, ${c.so_id}, 'pdf')">PDF</a>${c.has_approved_ga ? APPROVED_GA_BADGE : ''}</p>
   ` : '';
 
   const materialHTML = `

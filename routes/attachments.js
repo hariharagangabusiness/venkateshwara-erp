@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
-const { authRequired, isManufacturingDispatchOnly } = require('../middleware/auth');
+const { authRequired, isManufacturingDispatchOnly, hasPermission } = require('../middleware/auth');
 const { makeUpload } = require('../lib/upload');
 const { resolveUploadPath } = require('../lib/paths');
 const { compressUploadedImageFile } = require('../lib/imageCompress');
@@ -30,13 +30,19 @@ const VALID_TYPES = new Set([
 // Invoice, Other) - every other entity type leaves this NULL and just
 // doesn't show a category, same as before this column existed.
 const VALID_DOCUMENT_TYPES = new Set(['PaymentAdvice', 'BillOfEntry', 'BillOfLading', 'VendorInvoice', 'ProformaInvoice', 'GADrawing', 'CADFile', 'CustomerPO', 'Other',
-  'return_receipt', 'release_letter', ...['invoice_file', 'insurance_file', 'eway_bill_file', 'transporter_receipt_file', 'packing_list_file']]);
+  'return_receipt', 'release_letter', 'approved_ga_drawing', 'ga_approval_email', ...['invoice_file', 'insurance_file', 'eway_bill_file', 'transporter_receipt_file', 'packing_list_file']]);
 
 // FG Dispatch document slots (2026-10-23): one live file per slot per dispatch -
 // a new upload under the same tag replaces the previous one - and the file is
 // compressed on the way in (images via sharp, PDFs via a pdf-lib re-save,
 // whichever is smaller). Only meaningful against entity_type 'fg_dispatch'.
 const FG_DOC_TAGS = new Set(['invoice_file', 'insurance_file', 'eway_bill_file', 'transporter_receipt_file', 'packing_list_file']);
+
+// Sales Order customer-approval documents (2026-12-21): the approved GA drawing is ONE live file per order (a new upload
+// replaces it) and is printed in the Annexure PDF, so only a PDF / image is accepted; the approval email can be several files.
+const SO_APPROVAL_TAGS = new Set(['approved_ga_drawing', 'ga_approval_email']);
+const GA_DRAWING_EXT = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif'];
+function refreshAnnexure(entityId) { return require('./sales').regenerateAnnexureIfUnlocked(Number(entityId)); }
 
 // Best-effort: never throws, leaves the file untouched if it can't help.
 async function compressUploadedFile(file) {
@@ -78,6 +84,17 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
   const documentType = req.body.document_type && VALID_DOCUMENT_TYPES.has(req.body.document_type) ? req.body.document_type : null;
   const isFgDoc = FG_DOC_TAGS.has(documentType);
+  const isApproval = SO_APPROVAL_TAGS.has(documentType);
+  if (isApproval) {
+    const bad = entityType !== 'sales_order' ? 'That document category only applies to a sales order.'
+      : !hasPermission(req.user, 'sales_order.manage') ? 'You do not have permission to attach customer approval documents.'
+      : (documentType === 'approved_ga_drawing' && !GA_DRAWING_EXT.includes(path.extname(req.file.originalname).toLowerCase())) ? 'The approved GA drawing must be a PDF or an image.'
+      : null;
+    if (bad) {
+      try { fs.unlinkSync(req.file.path); } catch (e) { /* best effort */ }
+      return res.status(bad.startsWith('You') ? 403 : 400).json({ error: bad });
+    }
+  }
   if (isFgDoc && entityType !== 'fg_dispatch') {
     try { fs.unlinkSync(req.file.path); } catch (e) { /* best effort */ }
     return res.status(400).json({ error: 'That document category only applies to a dispatch.' });
@@ -104,7 +121,7 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
   // Insert the new row and retire the old one(s) for the same slot together.
   const stale = [];
   const info = db.transaction(() => {
-    if (isFgDoc) {
+    if (isFgDoc || documentType === 'approved_ga_drawing') {
       // one live file per slot per truck: a truck's upload only replaces that truck's file (NULL = Truck #1 / the whole dispatch)
       for (const old of db.prepare('SELECT id, file_path FROM attachments WHERE entity_type = ? AND entity_id = ? AND document_type = ? AND truck_id IS ?').all(entityType, entityId, documentType, truckId)) {
         stale.push(old.file_path);
@@ -120,14 +137,18 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
   // A Bill of Entry upload against a Foreign Payment is exactly the event the
   // FP_BOE_DUE system To-Do (lib/foreignPaymentBoeScan.js) exists to wait for.
   if (entityType === 'foreign_payment' && documentType === 'BillOfEntry') autoCompleteSystemTodos('FP_BOE_DUE', entityId);
+  if (documentType === 'approved_ga_drawing') await refreshAnnexure(entityId);
   res.json({ id: info.lastInsertRowid, file_path: filePath, document_type: documentType });
 });
 
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const row = db.prepare('SELECT * FROM attachments WHERE id = ?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (row.entity_type === 'fg_dispatch' && isManufacturingDispatchOnly(req.user)) return res.status(403).json({ error: 'Manufacturing users can only update Packing & Loading details' });
+  const approval = row.entity_type === 'sales_order' && SO_APPROVAL_TAGS.has(row.document_type);
+  if (approval && !hasPermission(req.user, 'sales_order.manage')) return res.status(403).json({ error: 'You do not have permission to remove customer approval documents.' });
   db.prepare('DELETE FROM attachments WHERE id = ?').run(row.id);
+  if (approval && row.document_type === 'approved_ga_drawing') await refreshAnnexure(row.entity_id);
   res.json({ ok: true });
 });
 
