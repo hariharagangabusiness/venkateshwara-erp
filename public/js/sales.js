@@ -982,7 +982,11 @@ window.loadDispatchableLines = async () => {
 function renderDispatchLines() {
   const el = document.getElementById('disp-lines');
   if (!el) return;
-  if (!DISPATCH_LINES.length) { el.innerHTML = '<p class="muted">This order has no line items yet - add them via the Sales Orders page\'s "Items" button before dispatching.</p>'; return; }
+  if (!DISPATCH_LINES.length) {
+    el.innerHTML = `<p class="muted">This order has no line items yet. Enter what is being dispatched - each line is added to the order and shipped in full.</p>
+      <div id="disp-new-lines">${dispNewLineRowHTML()}</div><button type="button" class="btn small outline" onclick="dispAddNewLine()">+ Add line</button>`;
+    return;
+  }
   const anyDispatchable = DISPATCH_LINES.some(l => l.dispatchable_qty > 0);
   el.innerHTML = (anyDispatchable ? '' : '<p class="msg err" style="display:block;">Every line on this order is already fully dispatched, or fully claimed by another dispatch still awaiting approval.</p>') +
     tableHTML(['Line', 'Ordered Qty', 'Already Claimed', 'Dispatchable Qty', 'Dispatch Qty', 'Unit'], DISPATCH_LINES, (l, i) => `
@@ -1007,7 +1011,12 @@ PAGES['fg-dispatches'] = async (el) => {
       <div id="disp-prior"></div>
       <div id="disp-lines"><p class="muted">Pick a sales order with dispatchable lines.</p></div>
       ${dispatchNotesFieldHTML('disp-notes', '')}
-      <div class="hig-savebar"><button type="button" class="btn" onclick="submitDispatch()">Dispatch</button></div>
+      ${['Admin', 'Sales', 'Management'].includes(ME.role) ? `<div style="margin:10px 0;"><label style="display:flex;gap:8px;align-items:center;font-weight:600;"><input type="checkbox" id="disp-hist" onchange="toggleHistoricalDispatch()"> Record an already-dispatched (historical) shipment</label>
+        <div id="disp-hist-fields" style="display:none;margin-top:8px;"><p class="muted" style="margin:0 0 6px;">For a shipment that already left (e.g. before the ERP). It is recorded straight as Dispatched - no approval, no payment gate, no job cards completed, no reminders. Quantities still count against the order.</p>
+          <div class="form-grid"><div><label>Dispatch Date *</label><input id="disp-hist-date" type="date" max="${localDateStr(new Date())}"></div>
+          <div><label>Challan / Invoice Ref</label><input id="disp-hist-ref"></div>
+          <div><label>Reason *</label><input id="disp-hist-reason" placeholder="e.g. Shipped before ERP go-live"></div></div></div></div>` : ''}
+      <div class="hig-savebar"><button type="button" class="btn" id="disp-submit-btn" onclick="submitDispatch()">Dispatch</button></div>
     </div>
     ${collapsiblePanel('dispatches-list', `Dispatches (${dispatches.length})`, `
       ${renderListSearch('fg-dispatches-list', dispatches, ['dispatch_no', 'order_no', 'client_name', 'status'], renderDispatchRows, 'Search by dispatch no, order, client, or status...')}
@@ -1033,7 +1042,7 @@ function lockDispatchUI(root) {
 function renderDispatchRows(dispatches) {
   document.getElementById('fg-dispatches-rows').innerHTML =
       `${tableHTML(['Dispatch No', 'Order', 'Client', 'Date', 'Status', ''], dispatches, d => `
-        <tr><td>${esc(d.dispatch_no)}</td><td>${esc(d.order_no)}</td><td>${esc(d.client_name)}</td><td>${fmtDMY(d.dispatch_date)}</td><td>${badge(d.status)}</td>
+        <tr><td>${esc(d.dispatch_no)}${d.is_historical ? ' <span class="badge Draft" title="Recorded after the fact - no approval">Historical</span>' : ''}</td><td>${esc(d.order_no)}</td><td>${esc(d.client_name)}</td><td>${fmtDMY(d.dispatch_date)}</td><td>${badge(d.status)}</td>
         <td>${actionButtonsCell(`
           ${!['Cancelled', 'Rejected'].includes(d.status) ? `<button class="btn small grey-outline" type="button" onclick="openRequestVehicle(${d.id}, '${esc(d.dispatch_no)}')">1. Request Vehicle</button>
           <button class="btn small" type="button" onclick="openPackingLoading(${d.id}, '${esc(d.dispatch_no)}')">2. Packing &amp; Loading</button>
@@ -1062,19 +1071,42 @@ window.addNewDispatchTruck = () => {
   box.appendChild(row);
 };
 window.renumberNewDispatchTrucks = () => { [...document.querySelectorAll('#disp-extra-trucks .disp-truck-row')].forEach((r, i) => { r.querySelector('label').textContent = `Truck ${i + 2} - Vehicle No`; }); };
+window.toggleHistoricalDispatch = () => {
+  const on = document.getElementById('disp-hist').checked;
+  document.getElementById('disp-hist-fields').style.display = on ? '' : 'none';
+  document.getElementById('disp-submit-btn').textContent = on ? 'Record Dispatch' : 'Dispatch';
+};
+// Legacy / simple order with no lines: the lines are typed here and created with the dispatch (each ships in full).
+function dispNewLineRowHTML() {
+  return `<div class="disp-new-line" style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;align-items:center;">
+    <input class="dnl-desc" placeholder="Description" style="flex:3 1 200px;min-width:0;"><input class="dnl-qty" type="number" min="0" placeholder="Qty" style="flex:0 1 80px;">
+    <input class="dnl-unit" placeholder="Unit" value="Nos" style="flex:0 1 80px;">${canSoAmt() ? '<input class="dnl-rate" type="number" min="0" placeholder="Rate (optional)" style="flex:0 1 120px;">' : ''}
+    <button class="btn small red" type="button" onclick="this.closest('.disp-new-line').remove()">Remove</button></div>`;
+}
+window.dispAddNewLine = () => document.getElementById('disp-new-lines').insertAdjacentHTML('beforeend', dispNewLineRowHTML());
+function readDispNewLines() {
+  return [...document.querySelectorAll('#disp-new-lines .disp-new-line')].map(r => ({
+    description: r.querySelector('.dnl-desc').value, quantity: Number(r.querySelector('.dnl-qty').value),
+    unit: r.querySelector('.dnl-unit').value, ...(r.querySelector('.dnl-rate') ? { rate: r.querySelector('.dnl-rate').value } : {}),
+  })).filter(l => l.description.trim() || l.quantity);
+}
 window.submitDispatch = async () => {
-  const lines = DISPATCH_LINES.filter(l => l.dispatch_qty > 0).map(l => ({ sales_order_item_id: l.sales_order_item_id, quantity: l.dispatch_qty }));
-  if (!lines.length) { alert('Pick a sales order and at least one line with quantity > 0.'); return; }
+  let lines = DISPATCH_LINES.filter(l => l.dispatch_qty > 0).map(l => ({ sales_order_item_id: l.sales_order_item_id, quantity: l.dispatch_qty }));
+  const newLines = DISPATCH_LINES.length ? [] : readDispNewLines();
+  if (!lines.length && !newLines.length) { alert('Pick a sales order and at least one line with quantity > 0.'); return; }
+  const hist = document.getElementById('disp-hist') && document.getElementById('disp-hist').checked;
+  if (hist && (!val('disp-hist-date') || !val('disp-hist-reason').trim())) { alert('Enter the dispatch date and the reason for recording this shipment.'); return; }
   try {
     await api('/sales/dispatches', { method: 'POST', body: JSON.stringify({
       sales_order_id: val('disp-so'), vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'),
-      eway_bill_no: val('disp-eway'), dispatch_notes: val('disp-notes'), lines,
+      eway_bill_no: val('disp-eway'), dispatch_notes: val('disp-notes'), lines, ...(newLines.length ? { new_lines: newLines } : {}),
+      ...(hist ? { historical: true, dispatch_date: val('disp-hist-date'), historical_reason: val('disp-hist-reason'), challan_ref: val('disp-hist-ref') } : {}),
       ...(document.querySelectorAll('#disp-extra-trucks .disp-truck-row').length ? { trucks: [
         { vehicle_no: val('disp-vehicle'), transporter_name: val('disp-transporter'), eway_bill_no: val('disp-eway') },
         ...[...document.querySelectorAll('#disp-extra-trucks .disp-truck-row')].map(r => ({ vehicle_no: r.querySelector('.dt-vehicle').value, transporter_name: r.querySelector('.dt-transporter').value, eway_bill_no: r.querySelector('.dt-eway').value })),
       ] } : {}),
     })});
-    alert('Dispatch submitted for approval - Accounts, then Management.');
+    alert(hist ? 'Historical dispatch recorded.' : 'Dispatch submitted for approval - Accounts, then Management.');
     navigate('fg-dispatches');
   } catch (e) { alert(e.message); }
 };
@@ -1089,6 +1121,7 @@ window.toggleDispatchDetail = async (id) => {
   box.innerHTML = `
     <div class="panel">
       ${dispatch.payment_override_note ? `<p class="msg err">${esc(dispatch.payment_override_note)}</p>` : ''}
+      ${dispatch.is_historical ? `<p class="muted"><b>Historical record</b> - already dispatched; no approval. Reason: ${esc(dispatch.historical_reason)}</p>` : ''}
       ${!['Cancelled', 'Rejected'].includes(dispatch.status) ? `<p><button class="btn small" type="button" onclick="openSendDispatchEmail(${id})">Send Email</button></p>` : ''}
       <p><b>Vehicle:</b> ${esc(dispatch.vehicle_no)||'-'} &nbsp; <b>Transporter:</b> ${esc(dispatch.transporter_name)||'-'} &nbsp; <b>E-Way Bill:</b> ${esc(dispatch.eway_bill_no)||'-'} &nbsp; <b>Invoice:</b> ${esc(dispatch.invoice_number)||'-'} &nbsp; <b>Insurance:</b> ${esc(dispatch.insurance_number)||'-'}</p>
       ${dispatchNotesHTML(dispatch.dispatch_notes)}

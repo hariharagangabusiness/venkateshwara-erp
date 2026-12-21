@@ -1400,14 +1400,37 @@ const DISPATCH_NOTES_TOO_LONG = `Comments / Notes can be at most ${DISPATCH_NOTE
 const LOGISTICS_KEYS = dispatchTrucks.LOGISTICS_FIELDS;
 router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) => {
   const { sales_order_id, vehicle_no, transporter_name, eway_bill_no } = req.body;
-  const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+  let lines = Array.isArray(req.body.lines) ? req.body.lines : [];
   const so = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(sales_order_id);
   if (!so) return res.status(400).json({ error: 'That sales order no longer exists - refresh the page and pick again.' });
+  // Historical / legacy record (2026-12-22): a shipment that already left, entered directly as Dispatched - no approval chain, no payment
+  // gate, no job card completion, no reminders. Admin / Sales / Management only; a reason and a real past date are mandatory.
+  const historical = !!req.body.historical;
+  const historicalReason = historical ? String(req.body.historical_reason || '').trim() : null;
+  const historicalDate = historical ? String(req.body.dispatch_date || '').slice(0, 10) : null;
+  if (historical) {
+    if (so.status === 'Cancelled') return res.status(400).json({ error: 'This order is Cancelled - a shipment cannot be recorded against it.' });
+    if (!['Admin', 'Sales', 'Management'].includes(req.user.role_name)) return res.status(403).json({ error: 'Only Admin, Sales or Management can record a historical dispatch.' });
+    if (!historicalReason) return res.status(400).json({ error: 'Enter a reason for recording this shipment as already dispatched.' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(historicalDate) || isNaN(new Date(historicalDate))) return res.status(400).json({ error: 'Enter the dispatch date.' });
+    if (historicalDate > localDateStr()) return res.status(400).json({ error: 'The dispatch date cannot be in the future.' });
+    if (so.order_date && historicalDate < String(so.order_date).slice(0, 10)) return res.status(400).json({ error: 'The dispatch date cannot be before the order date.' });
+  }
+  // An order with no line items (legacy / simple) can have them entered right here; the dispatch then ships each new line in full.
+  const newLines = Array.isArray(req.body.new_lines) ? req.body.new_lines : [];
+  const creatingLines = newLines.length > 0 && !db.prepare('SELECT 1 FROM sales_order_items WHERE sales_order_id = ?').get(so.id);
+  if (creatingLines) {
+    for (let i = 0; i < newLines.length; i++) {
+      if (!newLines[i].description || !String(newLines[i].description).trim()) return res.status(400).json({ error: `New line ${i + 1}: enter a description.` });
+      if (!(Number(newLines[i].quantity) > 0)) return res.status(400).json({ error: `New line ${i + 1}: enter a quantity greater than 0.` });
+    }
+    lines = newLines.map(() => ({}));
+  }
   if (!lines.length) return res.status(400).json({ error: 'Add at least one line item to dispatch.' });
   const notes = dispatchNotes(req.body.dispatch_notes);
   if (notes && notes.length > DISPATCH_NOTES_MAX) return res.status(400).json({ error: DISPATCH_NOTES_TOO_LONG });
   const soItems = new Map(db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ?').all(so.id).map(i => [i.id, i]));
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; i < (creatingLines ? 0 : lines.length); i++) {
     const l = lines[i];
     const item = soItems.get(Number(l.sales_order_item_id));
     if (!item) return res.status(400).json({ error: `Line ${i + 1}: that order line no longer exists.` });
@@ -1423,7 +1446,7 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   // person creating this dispatch is Management (or Admin, which bypasses
   // every gate in this app), in which case it's let through with the
   // override recorded and shown visibly on the dispatch.
-  const unpaid = unpaidPreDispatchProforma(so.id);
+  const unpaid = historical ? null : unpaidPreDispatchProforma(so.id);
   const isOverrideEligible = req.user.role_name === 'Management' || req.user.role_name === 'Admin';
   if (unpaid && !isOverrideEligible) {
     return res.status(400).json({
@@ -1436,18 +1459,31 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
 
   const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(so.id);
   const dispatchNo = nextSeqNo('DISP', 'dispatch');
-  const totalAmount = lines.reduce((s, l) => {
+  const seeAmt = canViewSoAmounts(req.user);
+  const newRate = (n) => (seeAmt && Number(n.rate) > 0 ? Number(n.rate) : 0);
+  const totalAmount = creatingLines ? newLines.reduce((s, n) => s + Number(n.quantity) * newRate(n), 0) : lines.reduce((s, l) => {
     const item = soItems.get(Number(l.sales_order_item_id));
     return s + Number(l.quantity) * (item ? item.rate : 0);
   }, 0);
 
   const tx = db.transaction(() => {
+    if (creatingLines) {
+      const ins = db.prepare(`INSERT INTO sales_order_items (sales_order_id, description, quantity, unit, rate, value, gst_rate, sort_order, unit_price, discount_amount) VALUES (?,?,?,?,?,?,18,?,?,0)`);
+      lines = newLines.map((n, i) => {
+        const r = newRate(n), q = Number(n.quantity);
+        return { sales_order_item_id: ins.run(so.id, String(n.description).trim(), q, n.unit || 'Nos', r, q * r, i, r).lastInsertRowid, quantity: q };
+      });
+      // An unpriced legacy line must not zero an order value that was typed in by hand.
+      if (totalAmount > 0) recomputeOrderValue(so.id, req.user.id, false);
+      logSalesOrderEvent(req.user.id, 'item_added', so.id, `${newLines.length} order line(s) added while creating dispatch ${dispatchNo}.`);
+    }
     const info = db.prepare(`
       INSERT INTO fg_dispatches (dispatch_no, sales_order_id, project_id, client_id, vehicle_no, transporter_name, eway_bill_no,
-        status, payment_override_by, payment_override_note, created_by, dispatch_notes)
-      VALUES (?,?,?,?,?,?,?, 'PendingApproval', ?,?,?,?)
+        status, payment_override_by, payment_override_note, created_by, dispatch_notes, is_historical, historical_reason, dispatch_date, invoice_number)
+      VALUES (?,?,?,?,?,?,?, ?, ?,?,?,?, ?,?, COALESCE(?, datetime('now','localtime')), ?)
     `).run(dispatchNo, so.id, project ? project.id : null, so.client_id, vehicle_no || null, transporter_name || null, eway_bill_no || null,
-      paymentOverrideNote ? req.user.id : null, paymentOverrideNote, req.user.id, notes);
+      historical ? 'Dispatched' : 'PendingApproval', paymentOverrideNote ? req.user.id : null, paymentOverrideNote, req.user.id, notes,
+      historical ? 1 : 0, historicalReason, historical ? historicalDate + ' 00:00:00' : null, historical ? (String(req.body.challan_ref || '').trim() || null) : null);
     const dispatchId = info.lastInsertRowid;
     const insertItem = db.prepare(`INSERT INTO fg_dispatch_items (dispatch_id, sales_order_item_id, quantity, sort_order) VALUES (?,?,?,?)`);
     lines.forEach((l, i) => insertItem.run(dispatchId, l.sales_order_item_id, Number(l.quantity), i));
@@ -1461,6 +1497,14 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   });
   let dispatchId;
   try { dispatchId = tx(); } catch (e) { if (e.http) return res.status(e.http).json({ error: e.message }); throw e; }
+  if (historical) {
+    syncSalesOrderDispatchStatus(so.id, req.user.id);
+    const summary = `${dispatchNo} recorded as already dispatched on ${historicalDate} by ${req.user.full_name}. Reason: ${historicalReason}.`;
+    const audit = db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)');
+    audit.run(req.user.id, 'dispatch_recorded_historical', 'sales_order', so.id, summary);
+    audit.run(req.user.id, 'dispatch_recorded_historical', 'fg_dispatch', dispatchId, summary);
+    return res.json({ id: dispatchId, dispatch_no: dispatchNo, status: 'Dispatched' });
+  }
   const approvalId = approvals.startApproval('FgDispatch', 'fg_dispatch', dispatchId, totalAmount, req.user.id);
   db.prepare('UPDATE fg_dispatches SET approval_id = ? WHERE id = ?').run(approvalId, dispatchId);
   // startApproval() auto-approves when no chain step qualifies (an Admin-raised
