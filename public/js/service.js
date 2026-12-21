@@ -402,6 +402,7 @@ function mailPollHealthHTML(h) {
   if (!h.enabled) return '<div class="msg err" style="margin-bottom:8px;">Inbound mail is switched OFF in Settings - no emails are being read.</div>';
   const s = h.status;
   if (!s) return '<div class="muted" style="margin-bottom:8px;">Poller: no poll recorded yet.</div>';
+  if (s.notRunning) return `<div class="muted" style="margin-bottom:8px;">Poller not running &mdash; ${esc(s.message)}</div>`;
   return s.ok
     ? `<div class="muted" style="margin-bottom:8px;">Poller healthy &mdash; last poll ${esc(s.at)} (every ${esc(h.poll_minutes)} min): ${s.created} SR created, ${s.quarantined} quarantined, ${s.failed} failed.</div>`
     : `<div class="msg err" style="margin-bottom:8px;">Poller NOT working &mdash; last poll ${esc(s.at)} failed: ${esc(s.message)}${s.lastSuccessAt ? ` (last success ${esc(s.lastSuccessAt)})` : ''}</div>`;
