@@ -1590,6 +1590,9 @@ const MIGRATIONS = [
   // / eway_bill_no already exist on fg_dispatches and are reused as-is; only
   // the externally-issued invoice number and the insurance reference are new.
   `ALTER TABLE fg_dispatches ADD COLUMN invoice_number TEXT`,
+  // 2026-12-22: a shipment that already left before / outside the ERP, recorded directly as Dispatched (no approval chain).
+  `ALTER TABLE fg_dispatches ADD COLUMN is_historical INTEGER DEFAULT 0`,
+  `ALTER TABLE fg_dispatches ADD COLUMN historical_reason TEXT`,
   `ALTER TABLE fg_dispatches ADD COLUMN insurance_number TEXT`,
   // Dispatcher's internal remarks for approvers - never printed or sent to the customer.
   `ALTER TABLE fg_dispatches ADD COLUMN dispatch_notes TEXT`,
