@@ -1881,6 +1881,7 @@ PAGES['company-settings'] = async (el) => {
         </div>
         ${inboundMail.last_poll ? (inboundMail.last_poll.ok
           ? `<p class="muted">Last poll ${esc(inboundMail.last_poll.at)}: healthy (${inboundMail.last_poll.created} SR created, ${inboundMail.last_poll.quarantined} quarantined, ${inboundMail.last_poll.failed} failed).</p>`
+          : inboundMail.last_poll.notRunning ? `<p class="muted">Poller not running (${esc(inboundMail.last_poll.message)})</p>`
           : `<div class="msg err">Last poll ${esc(inboundMail.last_poll.at)} FAILED: ${esc(inboundMail.last_poll.message)}${inboundMail.last_poll.lastSuccessAt ? ` (last success ${esc(inboundMail.last_poll.lastSuccessAt)})` : ''}</div>`)
           : '<p class="muted">No poll recorded yet.</p>'}
         <div id="im-err" class="msg err" style="display:none;margin-top:8px;"></div>

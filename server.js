@@ -214,8 +214,8 @@ async function runInboundMailScanSafely() {
     if (Date.now() < dueAt) return;
     lastInboundMailScanAt = Date.now();
     const result = await runInboundMailScan();
-    if (!result.ran) console.error('[inbound-mail] poll did not run:', result.reason);
-    else if (result.created || result.quarantined || result.failed) {
+    if (!result.ran && !result.notRunning) console.error('[inbound-mail] poll did not run:', result.reason);
+    else if (result.ran && (result.created || result.quarantined || result.failed)) {
       console.log(`[inbound-mail] ${result.created} SR(s) created, ${result.quarantined} quarantined, ${result.failed} failed`);
     }
   } catch (e) {
