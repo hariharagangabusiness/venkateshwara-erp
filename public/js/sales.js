@@ -1834,10 +1834,12 @@ window.openEditSalesOrder = async (id) => {
     <div><label>Trigger Conditions</label><textarea id="eso-ld-notes" rows="2" style="width:100%;">${esc(o.ld_trigger_notes || '')}</textarea></div>
     ${bgTermsFormFields('eso', o)}
     <div><label>Payment Terms</label><textarea id="eso-payment-terms" rows="2" style="width:100%;">${esc(o.payment_terms || '')}</textarea></div>
+    <details style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">Customer Approvals (GA Drawing &amp; Approval Email)</summary><div id="eso-appr-${id}" style="margin-top:8px;"></div></details>
     <div class="hig-savebar"><button type="button" class="btn" id="eso-save-btn-${id}" onclick="saveEditSalesOrder(${id})">Save Changes</button></div>
   `);
   document.querySelector('.app-modal-box').style.width = 'min(1100px,100%)'; // the 9-column line grid needs more than the default 560px
   esoRecalc();
+  renderSoApprovalDocs(id, document.getElementById(`eso-appr-${id}`));
 };
 window.esoRecalc = () => {
   const items = window.__ESO_ITEMS || [];
@@ -2428,8 +2430,10 @@ async function renderSOPoBody(id) {
           <button class="btn small outline" type="button" onclick="acknowledgePoMismatch(${id})">Acknowledge &amp; Override</button>
         </div>`}
       </div>` : ''}
-    <div id="so-po-attachments-${id}" style="margin-top:10px;"></div>`;
+    <div id="so-po-attachments-${id}" style="margin-top:10px;"></div>
+    <details style="margin-top:12px;"><summary style="cursor:pointer;font-weight:600;">Customer Approvals (GA Drawing &amp; Approval Email)</summary><div id="so-appr-${id}" style="margin-top:8px;"></div></details>`;
   renderAttachmentsWidget('sales_order', id, document.getElementById(`so-po-attachments-${id}`), ['CustomerPO', 'Other']);
+  renderSoApprovalDocs(id, document.getElementById(`so-appr-${id}`));
 }
 window.saveSOPo = async (id) => {
   const errEl = document.getElementById(`so-po-err-${id}`);
@@ -2482,9 +2486,44 @@ async function apiUpload(path, formData, method) {
 // Payment Advice/Bill of Entry/... categories), a category dropdown shows
 // next to the file picker and is sent as document_type on upload; every
 // other caller omits it and behaves exactly as before.
+// Customer-approved GA drawing (one live file, a new upload replaces it; printed in the Annexure PDF) + approval email / sign-off
+// files (several). Needs sales_order.manage server-side; the buttons are simply refused for anyone without it.
+const SO_APPROVAL_SLOTS = [
+  ['approved_ga_drawing', 'Approved GA Drawing', '.pdf,image/*', 'PDF or image. One live file - attaching another replaces it. Printed in the Annexure PDF.'],
+  ['ga_approval_email', 'Approval Email / Sign-off', '.pdf,.eml,.msg,image/*', 'The customer\'s approval mail or sign-off (.eml, .msg, PDF or screenshot). Kept on the order only.'],
+];
+async function renderSoApprovalDocs(orderId, container) {
+  if (!container) return;
+  const list = await api(`/attachments/sales_order/${orderId}`);
+  container.innerHTML = SO_APPROVAL_SLOTS.map(([tag, label, accept, hint]) => {
+    const rows = list.filter(a => a.document_type === tag);
+    return `<div style="margin-bottom:12px;" data-appr="${tag}">
+      <div style="font-weight:600;font-size:13px;">${label} <span class="muted" style="font-weight:400;">${esc(hint)}</span></div>
+      ${rows.length ? rows.map(a => `<div style="display:flex;gap:8px;align-items:center;font-size:13px;margin:2px 0;">
+        <a href="${esc(a.file_path)}" target="_blank">${esc(a.original_name || a.file_path)}</a>
+        <span class="muted">${esc(fmtDMY(a.uploaded_at))} ${a.uploaded_by_name ? '(' + esc(a.uploaded_by_name) + ')' : ''}</span>
+        <button class="btn small outline" type="button" data-appr-remove="${a.id}">Remove</button></div>`).join('') : '<div class="muted" style="font-size:13px;">Nothing attached yet.</div>'}
+      <div style="margin-top:4px;display:flex;gap:8px;align-items:center;"><input type="file" accept="${accept}" data-appr-file>
+        <button class="btn small" type="button" data-appr-upload>${tag === 'approved_ga_drawing' && rows.length ? 'Replace' : 'Attach File'}</button></div></div>`;
+  }).join('');
+  const again = () => renderSoApprovalDocs(orderId, container);
+  container.querySelectorAll('[data-appr-remove]').forEach(b => { b.onclick = async () => {
+    if (!confirm('Remove this file?')) return;
+    try { await api('/attachments/' + b.getAttribute('data-appr-remove'), { method: 'DELETE' }); again(); } catch (e) { alert(e.message); }
+  }; });
+  container.querySelectorAll('[data-appr]').forEach(box => {
+    box.querySelector('[data-appr-upload]').onclick = async () => {
+      const f = box.querySelector('[data-appr-file]').files[0];
+      if (!f) return alert('Choose a file first.');
+      const fd = new FormData(); fd.append('file', f); fd.append('document_type', box.getAttribute('data-appr'));
+      try { await apiUpload(`/attachments/sales_order/${orderId}`, fd); again(); } catch (e) { alert(e.message); }
+    };
+  });
+}
 async function renderAttachmentsWidget(entityType, entityId, container, documentTypes) {
   if (!entityId) { container.innerHTML = ''; return; }
-  const list = await api(`/attachments/${entityType}/${entityId}`);
+  // the Customer Approvals block (renderSoApprovalDocs) owns the approved-drawing / approval-email files
+  const list = (await api(`/attachments/${entityType}/${entityId}`)).filter(a => !(entityType === 'sales_order' && SO_APPROVAL_SLOTS.some(sl => sl[0] === a.document_type)));
   container.innerHTML = `
     <div class="attachments-widget" style="margin-top:8px;">
       <div style="font-weight:600;font-size:13px;margin-bottom:4px;">Attachments</div>
