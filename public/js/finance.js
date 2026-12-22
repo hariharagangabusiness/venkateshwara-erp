@@ -1567,9 +1567,11 @@ function pfTotalsHTML(p, pf = {}) {
     <div class="pf-box"><label for="${p}-gt">Grand Total (₹)</label><input id="${p}-gt" readonly tabindex="-1"></div>
     <div class="pf-box"><label for="${p}-advance">Less: Advance Received (₹)</label><input id="${p}-advance" type="number" min="0" step="any" value="${pf.advance_received || ''}"><div class="muted pf-hint" id="${p}-from"></div></div>
     <div class="pf-box" id="${p}-before"><label for="${p}-bd" id="${p}-bl"></label><input id="${p}-bd" readonly tabindex="-1"></div>
-    <div class="pf-box" id="${p}-claim"><div class="form-grid">
-      <div><label for="${p}-cp">Advance to be Claimed %</label><input id="${p}-cp" type="number" min="0" step="any" placeholder="Optional" value="${!byAmount && pf.advance_claim_percent != null ? pf.advance_claim_percent : ''}"></div>
-      <div><label for="${p}-ca">Advance to be Claimed Amount ₹</label><input id="${p}-ca" type="number" min="0" step="any" placeholder="Optional" value="${byAmount ? pf.advance_claim_amount : ''}"></div>
+    <div class="pf-box" id="${p}-claim"><div style="margin-bottom:6px;"><label for="${p}-cm" id="${p}-cml">Claim Before Dispatch</label>
+      <select id="${p}-cm"><option value="full" ${!pf.advance_claim_mode ? 'selected' : ''}>Full Amount</option><option value="percent" ${pf.advance_claim_mode === 'percent' ? 'selected' : ''}>% Claim</option><option value="amount" ${byAmount ? 'selected' : ''}>Custom Amount</option></select></div>
+      <div class="form-grid">
+      <div id="${p}-cpw"><label for="${p}-cp">Claim %</label><input id="${p}-cp" type="number" min="0" step="any" placeholder="Optional" value="${!byAmount && pf.advance_claim_percent != null ? pf.advance_claim_percent : ''}"></div>
+      <div id="${p}-caw"><label for="${p}-ca">Claim Amount ₹</label><input id="${p}-ca" type="number" min="0" step="any" placeholder="Optional" value="${byAmount ? pf.advance_claim_amount : ''}"></div>
     </div><div class="muted pf-hint" id="${p}-cn"></div></div>
     <div class="msg err" id="${p}-warn" style="display:none;"></div>
   </div>`;
@@ -1579,6 +1581,10 @@ function pfFromText(p, ctx) {
   if (el) el.textContent = ctx && ctx.received_from.length ? 'Received so far on this order: ' + ctx.received_from.map(r => `${r.proforma_no} ₹${pfMoney(Math.round(r.amount * 100))}`).join(', ') : 'No proforma on this order is marked Received yet.';
 }
 window.pfInput = (p, e) => {
+  if (e.target.id === p + '-cm') {
+    const m = e.target.value, c = (s) => document.getElementById(p + '-' + s);
+    if (m === 'full') { c('cp').value = ''; c('ca').value = ''; } else PF_FORM[p].claimBy = m;
+  }
   if (e.target.id === p + '-cp') PF_FORM[p].claimBy = 'percent';
   if (e.target.id === p + '-ca') PF_FORM[p].claimBy = 'amount';
   pfRecalc(p);
@@ -1600,18 +1606,21 @@ function pfRecalc(p) {
   lines.forEach(l => { const t = (Number(l.quantity) || 1) * (Number(l.rate) || 0); taxable += t; tax += t * gstOf(l) / 100; });
   ['pf', 'cc', 'ins'].forEach(k => { const v = Math.max(0, Number(val(`${p}-${k}-value`)) || 0); extra += val(`${p}-${k}-mode`) === 'amount' ? v : taxable * v / 100; });
   const G = Math.round((taxable + tax + extra + extra * gstOf(lines[0]) / 100) * 100);
-  const cp = el('cp'), ca = el('ca');
+  const cp = el('cp'), ca = el('ca'), mode = el('cm').value, adv = val(p + '-type') === 'Advance';
+  el('cpw').style.display = mode === 'percent' ? '' : 'none';
+  el('caw').style.display = mode === 'amount' ? '' : 'none';
+  el('cml').textContent = adv ? 'Advance Claim' : 'Claim Before Dispatch';
   if (st.claimBy === 'percent') ca.value = cp.value === '' ? '' : (Math.round(G * Number(cp.value) / 100) / 100).toFixed(2);
   else cp.value = ca.value === '' || !G ? '' : +(Number(ca.value) * 10000 / G).toFixed(2);
   const R = Math.round((Number(el('advance').value) || 0) * 100), C = Math.round((Number(ca.value) || 0) * 100);
   const balanceClaim = !C && R > 0, over = R + C > G;
   el('gt').value = pfMoney(G);
   el('before').style.display = C || R ? '' : 'none';
-  el('bl').textContent = (balanceClaim ? 'Amount Claimed Before Dispatch' : 'Amount to be Received Before Dispatch') + ' (₹)';
+  el('bl').textContent = (balanceClaim ? 'Amount Claimed Before Dispatch' : (adv ? 'Balance Payable After This Advance' : 'Balance Payable After Dispatch')) + ' (₹)';
   el('bd').value = over ? '-' : pfMoney(G - R - C);
   el('before').classList.toggle('pf-active', balanceClaim);
   el('claim').classList.toggle('pf-active', C > 0);
-  el('cn').textContent = C ? `Advance now claimed: ${cp.value}% of Grand Total ₹${pfMoney(G)} = ₹${pfMoney(C)}` : (balanceClaim ? 'Leave blank to claim the whole balance, or enter a further partial advance.' : '');
+  el('cn').textContent = C ? `${adv ? 'Advance' : 'Before dispatch'} now claimed: ${cp.value}% of Grand Total ₹${pfMoney(G)} = ₹${pfMoney(C)}` : (balanceClaim ? 'Leave blank to claim the whole balance, or enter a further partial advance.' : '');
   const t = st.ctx && st.ctx.template;
   const warn = over ? 'Advance received plus the advance claimed is more than the Grand Total.'
     : (t && Math.round(t.grand_total * 100) !== G ? `Grand Total differs from ₹${pfMoney(Math.round(t.grand_total * 100))} on received proforma ${t.proforma_no} - check the lines and charges.` : '');
@@ -1638,9 +1647,10 @@ window.pfDefaults = () => {
   document.getElementById('pf-cp').value = ticked && pct > 0 && !received ? pct : '';
   document.getElementById('pf-ca').value = '';
   st.claimBy = 'percent';
+  document.getElementById('pf-cm').value = ticked && pct > 0 && !received ? 'percent' : 'full';
   pfRecalc('pf');
 };
-const pfClaimPayload = (p) => (PF_FORM[p].claimBy === 'amount' ? { advance_claim_amount: val(p + '-ca'), advance_claim_percent: '' } : { advance_claim_percent: val(p + '-cp'), advance_claim_amount: '' });
+const pfClaimPayload = (p) => (val(p + '-cm') === 'full' ? { advance_claim_amount: '', advance_claim_percent: '' } : PF_FORM[p].claimBy === 'amount' ? { advance_claim_amount: val(p + '-ca'), advance_claim_percent: '' } : { advance_claim_percent: val(p + '-cp'), advance_claim_amount: '' });
 window.generateProforma = async () => {
   const errEl = document.getElementById('pf-err'); errEl.style.display = 'none';
   const soId = val('pf-so');
