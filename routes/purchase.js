@@ -2625,6 +2625,15 @@ router.get('/store/challans', (req, res) => {
 // oldest first, since that's the one most overdue for follow-up. Registered
 // before the literal-:id route below - this app's own recurring route-
 // shadowing bug class (:id matching any path segment, including this one).
+// Line-item export (one row per challan line, grouped by Consignee). Registered before /store/challans/:id.
+router.get('/store/challans/export-items', (req, res) => {
+  const q = req.query, fmt = q.format === 'xlsx' ? 'xlsx' : 'csv';
+  const file = require('../lib/challanExport').build(db, { consignee: q.consignee, type: q.type, returnable: q.returnable, from: q.from, to: q.to, q: q.q }, fmt);
+  res.setHeader('Content-Disposition', `attachment; filename="${require('../lib/challanExport').fileName(file.consignee, file.ext)}"`);
+  res.setHeader('Content-Type', file.contentType);
+  res.send(file.buffer);
+});
+
 router.get('/store/challans/open-returnable', (req, res) => {
   res.json(db.prepare(`
     SELECT c.*, u.full_name as created_by_name, p.project_code,

@@ -3137,10 +3137,32 @@ function challanReturnableStatusHTML(c) {
   if (c.has_partial_return) return 'Yes — <b style="color:#b45309;">Partially Received</b>';
   return 'Yes — <b style="color:#b45309;">Open</b>';
 }
+const CHF = { consignee: '', type: '', returnable: '', from: '', to: '' };
+function challanListFiltered(challans) {
+  const q = listQuery('challans');
+  return challans.filter(c => {
+    if (CHF.consignee && String(c.consignee_name || '').trim().toLowerCase() !== CHF.consignee.toLowerCase()) return false;
+    if (CHF.type && c.challan_type !== CHF.type) return false;
+    if (CHF.returnable === 'open' && !(c.is_returnable && !c.received_back)) return false;
+    if (CHF.returnable === 'received' && !(c.is_returnable && c.received_back)) return false;
+    if (CHF.returnable === 'none' && c.is_returnable) return false;
+    const day = String(c.challan_date || '').slice(0, 10);
+    if (CHF.from && day < CHF.from) return false;
+    if (CHF.to && day > CHF.to) return false;
+    return !q || listMatches(q, [c.challan_no, c.vehicle_no, c.from_location, c.to_location, c.challan_type, c.consignee_name].join(' '));
+  });
+}
+window.challanFilterSet = (k, v) => { CHF[k] = v; renderChallanList(); };
+window.challanExportItems = (fmtName, btn) => {
+  const p = new URLSearchParams({ format: fmtName, q: listQuery('challans') });
+  Object.entries(CHF).forEach(([k, v]) => { if (v) p.set(k, v); });
+  return ledgerDownload('/api/purchase/store/challans/export-items?' + p.toString(), btn, 'Challan_Items.' + fmtName);
+};
 async function renderChallanList() {
   const listEl = document.getElementById('challan-list');
   if (!listEl) return;
   const challans = await api('/purchase/store/challans');
+  const consignees = [...new Set(challans.map(c => String(c.consignee_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const renderRows = (rows) => tableHTML(['Challan No', 'Date', 'Type', 'From', 'To', 'Vehicle', 'Items', 'Value', 'Returnable', 'Return Due', ''], rows, c => `
       <tr><td>${esc(c.challan_no)}</td><td>${fmtDMY(c.challan_date)}</td><td>${esc(c.challan_type)||'-'}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.vehicle_no)||'-'}</td><td>${c.item_count}</td><td>₹${fmt(c.total_value)}</td><td>${challanReturnableStatusHTML(c)}</td><td>${challanDueHTML(c)}</td>
       <td>${actionButtonsCell(`<button class="btn small outline" onclick="editChallan(${c.id})">Edit</button>
@@ -3148,12 +3170,27 @@ async function renderChallanList() {
         <button class="btn small outline" onclick="downloadChallanPdf(${c.id}, '${esc(c.challan_no)}')">Download PDF</button>
         ${c.is_returnable ? `<button class="btn small outline" onclick="showChallanReceiveHistory(${c.id}, '${esc(c.challan_no)}')">Receipt History</button>` : ''}
         ${c.is_returnable && !c.received_back ? `<button class="btn small" onclick="openRecordReceiptModal(${c.id})">Record Receipt</button>` : ''}`)}</td></tr>`);
-  listEl.innerHTML = collapsiblePanel('challans-list', `<span id="ch-list-count">Saved Challans (${challans.length})</span>`, `
-    ${renderListSearch('challans', challans, ['challan_no', 'vehicle_no', 'from_location', 'to_location', 'challan_type'], (rows) => {
-      document.getElementById('ch-list-table').innerHTML = renderRows(rows);
-      document.getElementById('ch-list-count').textContent = 'Saved Challans (' + rows.length + ')';
-    }, 'Search by challan no, vehicle, from/to location...')}
-    <div id="ch-list-table">${renderRows(challans)}</div>
+  const redraw = () => {
+    const rows = challanListFiltered(challans);
+    document.getElementById('ch-list-table').innerHTML = renderRows(rows);
+    document.getElementById('ch-list-count').textContent = 'Saved Challans (' + rows.length + (rows.length === challans.length ? '' : ' of ' + challans.length) + ')';
+  };
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(label)}</option>`;
+  const shown = challanListFiltered(challans);
+  listEl.innerHTML = collapsiblePanel('challans-list', `<span id="ch-list-count">Saved Challans (${shown.length}${shown.length === challans.length ? '' : ' of ' + challans.length})</span>`, `
+    <div class="form-grid" style="margin-bottom:6px;">
+      <div><label>Consignee</label><select onchange="challanFilterSet('consignee', this.value)">${opt('', 'All consignees', CHF.consignee)}${consignees.map(n => opt(n, n, CHF.consignee)).join('')}</select></div>
+      <div><label>Type</label><select onchange="challanFilterSet('type', this.value)">${opt('', 'All types', CHF.type)}${CHALLAN_TYPES.map(t => opt(t, t, CHF.type)).join('')}</select></div>
+      <div><label>Returnable</label><select onchange="challanFilterSet('returnable', this.value)">${opt('', 'All', CHF.returnable)}${opt('open', 'Returnable - open', CHF.returnable)}${opt('received', 'Returnable - received back', CHF.returnable)}${opt('none', 'Not returnable', CHF.returnable)}</select></div>
+      <div><label>From date</label><input type="date" value="${esc(CHF.from)}" onchange="challanFilterSet('from', this.value)"></div>
+      <div><label>To date</label><input type="date" value="${esc(CHF.to)}" onchange="challanFilterSet('to', this.value)"></div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      ${listSearchBoxHTML('challans', 'Search by challan no, consignee, vehicle, from/to location...', redraw)}
+      <button class="btn small outline" title="Export line items as CSV" aria-label="Export line items as CSV" onclick="challanExportItems('csv', this)">Export Line Items (CSV)</button>
+      <button class="btn small outline" title="Export line items as Excel" aria-label="Export line items as Excel" onclick="challanExportItems('xlsx', this)">Export Line Items (Excel)</button>
+    </div>
+    <div id="ch-list-table">${renderRows(shown)}</div>
   `);
 }
 // Record Receipt (2026-11-18) - replaces the old single whole-challan
