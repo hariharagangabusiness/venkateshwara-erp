@@ -2916,7 +2916,7 @@ function challanItemCellHTML(arrName, i, it, rerenderFn) {
   const picked = items.find(x => String(x.id) === String(it.item_id));
   const label = x => `${x.item_code || ''} ${x.name}`;
   const info = picked ? `<div class="muted" style="font-size:11px;white-space:normal;">${esc(picked.item_code || '')} · stock ${fmt(Number(picked.current_stock) || 0)} ${esc(picked.unit || '')}</div>` : '';
-  if (it.locked) return `<div style="white-space:normal;">${picked ? esc(label(picked)) : '— none —'}</div>${info}`;
+  if (Number(it.returned_qty) > 0) return `<div style="white-space:normal;">${picked ? esc(label(picked)) : '— none —'}</div>${info}`; // received back: its item cannot change
   return searchPickerHTML(`${arrName}-item-${i}`, items, it.item_id,
     (sel, list) => '<option value="">— none —</option>' + list.map(x => `<option value="${x.id}" ${String(sel) === String(x.id) ? 'selected' : ''}>${esc(label(x))} (stock ${fmt(Number(x.current_stock) || 0)})</option>`).join(''),
     (x, q) => [x.name, x.item_code, x.hsn_code, x.barcode].some(v => String(v || '').toLowerCase().includes(q)),
@@ -3043,20 +3043,20 @@ function challanItemsTableHTML(items, arrName, rerenderFn, supplyTypeFieldId) {
       : `<tr><td colspan="9" style="text-align:right;">GST</td><td colspan="2">₹${fmt(totals.gst)}</td></tr>`;
   return tableHTML(['Item (moves stock)', 'Description', 'HSN Code', 'Qty', 'Unit', 'Rate (₹)', 'GST %', 'Taxable (₹)', 'GST (₹)', 'Line Total (₹)', ''], items, (it, i) => {
     const { taxable, gstAmt } = lineFigures(it);
-    const lock = it.locked ? ' disabled title="This challan already moved stock or has receipts - item and quantity are locked"' : '';
+    const minQty = Number(it.returned_qty) > 0 ? ` min="${it.returned_qty}" title="${it.returned_qty} already received back - quantity cannot go below that"` : '';
     return `
     <tr>
       <td><div style="min-width:240px;">${challanItemCellHTML(arrName, i, it, rerenderFn)}</div></td>
       <td><input value="${esc(it.description)}" onchange="${arrName}[${i}].description=this.value"></td>
       <td><input value="${esc(it.hsn_code)}" onchange="${arrName}[${i}].hsn_code=this.value" style="width:80px;"></td>
-      <td><input type="number" value="${it.quantity}" onchange="${arrName}[${i}].quantity=Number(this.value);${rerenderFn}()" style="width:70px;"${lock}></td>
+      <td><input type="number" value="${it.quantity}" onchange="${arrName}[${i}].quantity=Number(this.value);${rerenderFn}()" style="width:70px;"${minQty}></td>
       <td><input value="${esc(it.unit)}" onchange="${arrName}[${i}].unit=this.value" style="width:60px;"></td>
       <td><input type="number" value="${it.rate}" onchange="${arrName}[${i}].rate=Number(this.value);${rerenderFn}()" style="width:80px;"></td>
       <td><input type="number" value="${it.gst_rate}" onchange="${arrName}[${i}].gst_rate=Number(this.value);${rerenderFn}()" style="width:70px;"></td>
       <td>₹${fmt(taxable)}</td>
       <td>₹${fmt(gstAmt)}</td>
       <td>₹${fmt(taxable + gstAmt)}</td>
-      <td>${it.locked ? '' : `<button class="btn small outline" type="button" onclick="${arrName}.splice(${i},1);${rerenderFn}()">✕</button>`}</td>
+      <td>${Number(it.returned_qty) > 0 ? '' : `<button class="btn small outline" type="button" onclick="${arrName}.splice(${i},1);${rerenderFn}()">✕</button>`}</td>
     </tr>`;
   }).replace('</tbody></table>', `</tbody><tfoot>
     <tr><td colspan="9" style="text-align:right;">Taxable Value</td><td colspan="2">₹${fmt(totals.taxable)}</td></tr>
@@ -3164,12 +3164,12 @@ async function renderChallanList() {
   const challans = await api('/purchase/store/challans');
   const consignees = [...new Set(challans.map(c => String(c.consignee_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const renderRows = (rows) => tableHTML(['Challan No', 'Date', 'Type', 'From', 'To', 'Vehicle', 'Items', 'Value', 'Returnable', 'Return Due', ''], rows, c => `
-      <tr><td>${esc(c.challan_no)}</td><td>${fmtDMY(c.challan_date)}</td><td>${esc(c.challan_type)||'-'}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.vehicle_no)||'-'}</td><td>${c.item_count}</td><td>₹${fmt(c.total_value)}</td><td>${challanReturnableStatusHTML(c)}</td><td>${challanDueHTML(c)}</td>
+      <tr><td>${esc(c.challan_no)}${c.edit_approval_status === 'PendingApproval' ? ' <span class="badge" style="background:#fef3c7;color:#92400e;white-space:nowrap;">Pending Edit Approval</span>' : ''}</td><td>${fmtDMY(c.challan_date)}</td><td>${esc(c.challan_type)||'-'}</td><td>${esc(c.from_location)}</td><td>${esc(c.to_location)}</td><td>${esc(c.vehicle_no)||'-'}</td><td>${c.item_count}</td><td>₹${fmt(c.total_value)}</td><td>${challanReturnableStatusHTML(c)}</td><td>${challanDueHTML(c)}</td>
       <td>${actionButtonsCell(`<button class="btn small outline" onclick="editChallan(${c.id})">Edit</button>
         <button class="btn small outline" onclick="printChallan(${c.id})">Print</button>
         <button class="btn small outline" onclick="downloadChallanPdf(${c.id}, '${esc(c.challan_no)}')">Download PDF</button>
         ${c.is_returnable ? `<button class="btn small outline" onclick="showChallanReceiveHistory(${c.id}, '${esc(c.challan_no)}')">Receipt History</button>` : ''}
-        ${c.is_returnable && !c.received_back ? `<button class="btn small" onclick="openRecordReceiptModal(${c.id})">Record Receipt</button>` : ''}`)}</td></tr>`);
+        ${c.is_returnable && !c.received_back && c.edit_approval_status !== 'PendingApproval' ? `<button class="btn small" onclick="openRecordReceiptModal(${c.id})">Record Receipt</button>` : ''}`)}</td></tr>`);
   const redraw = () => {
     const rows = challanListFiltered(challans);
     document.getElementById('ch-list-table').innerHTML = renderRows(rows);
@@ -3333,13 +3333,19 @@ window.editChallan = async (id) => {
   if (!window.__CH_COMPANY) await loadChallanLookups();
   // Always fresh: saving with the linked record missing from the list would silently drop the link. A failed load stops the edit.
   window.__CH_PARTIES = await api('/purchase/store/challan-parties');
-  const posted = !!c.stock_posted || items.some(it => it.returned_qty > 0); // lines are locked by a stock movement or a receipt
-  EDIT_CHALLAN_ITEMS = items.map(it => ({ description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0, item_id: it.item_id || null, locked: posted }));
+  const posted = !!c.stock_posted || items.some(it => it.returned_qty > 0); // item / quantity / type edits of these go for approval
+  if (c.edit_approval_status === 'PendingApproval') {
+    const mine = ME.role === 'Admin' || Number(c.edit_requested_by) === Number(ME.id);
+    return openAppModal('Edit Challan — ' + c.challan_no, `<div class="box" style="border-left:4px solid #b45309;background:#fffbeb;color:#92400e;padding:10px 12px;">
+      <b>Pending Edit Approval.</b> A change to the items / quantities of this challan was submitted ${fmtDMY(c.edit_requested_at, true)} and is waiting for approval. Store stock and this challan stay as they are until it is decided; no further edits or receipts can be recorded meanwhile.</div>
+      ${mine ? `<div class="hig-savebar"><button class="btn outline" id="ech-withdraw-${id}" onclick="withdrawChallanEdit(${id})">Withdraw Pending Edit</button></div>` : '<p class="muted">Only the person who submitted it, or an Admin, can withdraw it.</p>'}`);
+  }
+  EDIT_CHALLAN_ITEMS = items.map(it => ({ id: it.id, returned_qty: it.returned_qty || 0, description: it.description, hsn_code: it.hsn_code || '', quantity: it.quantity, unit: it.unit, rate: it.rate, gst_rate: it.gst_rate || 0, item_id: it.item_id || null }));
   openAppModal('Edit Challan — ' + c.challan_no, `
     <div class="form-grid">
-      <div><label>Challan Type</label><select id="ech-type" ${posted ? 'disabled' : ''}>${challanTypeOptions(c.challan_type)}</select></div>
+      <div><label>Challan Type</label><select id="ech-type" ${items.some(it => it.returned_qty > 0) ? 'disabled' : ''}>${challanTypeOptions(c.challan_type)}</select></div>
       <div><label>GST Type (Place of Supply)</label><select id="ech-supply" onchange="renderEditChallanItemRows()">${challanSupplyTypeOptions(c.supply_type)}</select></div>
-      <div><label>Returnable (expected back)?</label><select id="ech-returnable" ${posted ? 'disabled' : ''}>${challanReturnableOptions(c.is_returnable)}</select></div>
+      <div><label>Returnable (expected back)?</label><select id="ech-returnable" ${items.some(it => it.returned_qty > 0) ? 'disabled' : ''}>${challanReturnableOptions(c.is_returnable)}</select></div>
       <div><label>Expected Return Date (returnable)</label><input id="ech-expected" type="date" value="${esc(c.expected_return_date || '')}"></div>
       <div><label>From Location</label><input id="ech-from" value="${esc(c.from_location)}"></div>
       <div><label>To Location</label><input id="ech-to" value="${esc(c.to_location)}"></div>
@@ -3353,11 +3359,11 @@ window.editChallan = async (id) => {
     </div>
     ${challanPartyHTML('ech', c)}
     <h4 style="margin:14px 0 8px;">Material Being Transported</h4>
-    ${posted ? '<p class="muted" style="margin:0 0 6px;">This challan already moved stock or has receipts, so its type, returnable setting, items and quantities are locked. Descriptions, rates and header details can still be edited.</p>'
+    ${posted ? '<div class="box" style="margin:0 0 8px;border-left:4px solid #b45309;background:#fffbeb;color:#92400e;padding:8px 10px;">Editing items, quantities, type, or returnable status will submit the changes for approval before updating Store stock. Header details, descriptions, HSN and rates save straight away. A line already received back cannot be removed or reduced below what came back.</div>'
       : '<p class="muted" style="margin:0 0 6px;">Editing never moves stock - only creating a challan does.</p>'}
     <div id="ech-items" class="hig-entry"></div>
-    ${posted ? '' : '<button class="btn small outline" type="button" onclick="addEditChallanItemRow()">+ Add Line Item</button>'}
-    <div class="hig-savebar"><button class="btn" id="ech-save-btn-${id}" onclick="saveEditChallan(${id})">Save Changes</button></div>
+    <button class="btn small outline" type="button" onclick="addEditChallanItemRow()">+ Add Line Item</button>
+    <div class="hig-savebar"><button class="btn" id="ech-save-btn-${id}" onclick="saveEditChallan(${id})">${posted ? 'Save / Submit for Approval' : 'Save Changes'}</button></div>
   `);
   challanSetState('ech-cstate', c.consignor_state);
   challanSetState('ech-estate', c.consignee_state);
@@ -3369,11 +3375,15 @@ function renderEditChallanItemRows() {
   el.innerHTML = challanItemsTableHTML(EDIT_CHALLAN_ITEMS, 'EDIT_CHALLAN_ITEMS', 'renderEditChallanItemRows', 'ech-supply');
 }
 window.addEditChallanItemRow = () => { EDIT_CHALLAN_ITEMS.push({ description: '', hsn_code: '', quantity: 1, unit: 'Nos', rate: 0, gst_rate: CHALLAN_DEFAULT_GST, item_id: null }); renderEditChallanItemRows(); };
+window.withdrawChallanEdit = async (id) => {
+  if (!confirm('Withdraw the pending edit? Nothing will change on the challan or in stock.')) return;
+  try { await api('/purchase/store/challans/' + id + '/withdraw-edit', { method: 'POST', body: '{}' }); confirmSavedThenClose('ech-withdraw-' + id, 'challans'); } catch (e) { alert(e.message); }
+};
 window.saveEditChallan = async (id) => {
   if (!val('ech-type')) return alert('Pick a Challan Type before saving.');
   if (!val('ech-supply')) return alert('Pick a GST Type (Within State / Outside State) before saving.');
   try {
-    await api('/purchase/store/challans/' + id, { method: 'PUT', body: JSON.stringify({
+    const r = await api('/purchase/store/challans/' + id, { method: 'PUT', body: JSON.stringify({
       challan_type: val('ech-type'), supply_type: val('ech-supply'), is_returnable: val('ech-returnable') === 'Yes',
       expected_return_date: val('ech-expected'),
       from_location: val('ech-from'), to_location: val('ech-to'), vehicle_no: val('ech-vehicle'), transport_mode: val('ech-mode'),
@@ -3381,6 +3391,7 @@ window.saveEditChallan = async (id) => {
       ...challanPartyValues('ech'), reason: val('ech-reason'),
       eway_bill_no: val('ech-eway'), po_no: val('ech-po'), items: EDIT_CHALLAN_ITEMS.filter(it => it.description),
     })});
+    if (r && r.pending_approval) alert('Submitted for approval. Store stock and the challan stay as they are until it is approved.');
     confirmSavedThenClose('ech-save-btn-' + id, 'challans');
   } catch (e) { alert(e.message); }
 };

@@ -2618,7 +2618,7 @@ router.get('/store/challans', (req, res) => {
       (SELECT 1 FROM challan_items ci WHERE ci.challan_id = c.id AND ci.returned_qty > 0 AND ci.returned_qty < ci.quantity LIMIT 1) IS NOT NULL as has_partial_return
     FROM challans c LEFT JOIN users u ON u.id = c.created_by LEFT JOIN projects p ON p.id = c.project_id
     ORDER BY c.id DESC
-  `).all().map(c => withDue(c)));
+  `).all().map(({ pending_edit_json, ...c }) => withDue(c))); // the parked payload only travels with the single-challan read
 });
 
 // Report: every returnable challan still awaiting full "Received Back" -
@@ -2799,72 +2799,188 @@ router.post('/store/challans', requirePermission('store.manage'), (req, res) => 
   res.json({ id, challan_no: challanNo, stock_posted: postLines.length > 0 });
 });
 
-router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) => {
-  const existing = db.prepare('SELECT * FROM challans WHERE id = ?').get(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'Not found' });
-  const {
-    from_location, to_location, vehicle_no, transport_mode, transporter_name, distance_km,
-    consignor_name, consignor_gstin, consignee_name, consignee_gstin, reason, eway_bill_no,
-    po_no, project_id, items, challan_type, is_returnable, supply_type, expected_return_date,
-  } = req.body;
-  if (!CHALLAN_TYPES.includes(challan_type)) return res.status(400).json({ error: 'Pick a Challan Type before saving.' });
-  if (!CHALLAN_SUPPLY_TYPES.includes(supply_type)) return res.status(400).json({ error: 'Pick a GST Type (Within State / Outside State) before saving.' });
+// ---- Challan edit (2026-12-22) ----
+// A header / text / rate edit saves at once. Adding or removing a line, changing a quantity or item, or changing the type / returnable flag of a
+// challan that already moved stock (or has receipts) is a STRUCTURAL edit: the proposed body is parked in challans.pending_edit_json and goes through
+// the 'ChallanEdit' approval; the live rows and Store stock stay untouched until it is approved (applyChallanEdit, called from routes/approvals.js).
+const postsStock = (type) => STOCK_OUT_CHALLAN_TYPES.includes(type);
+// Validates `body` against the LIVE challan and works out everything the write needs. Returns { error } or the plan.
+function planChallanEdit(existing, body) {
+  const { challan_type, is_returnable, supply_type, expected_return_date, items } = body;
+  if (!CHALLAN_TYPES.includes(challan_type)) return { error: 'Pick a Challan Type before saving.' };
+  if (!CHALLAN_SUPPLY_TYPES.includes(supply_type)) return { error: 'Pick a GST Type (Within State / Outside State) before saving.' };
   const lineItems = Array.isArray(items) ? items : [];
-  const total = computeChallanTotal(lineItems);
-  const { cgst, sgst, igst } = challanGstSplit(lineItems, supply_type);
-  // A challan that already moved stock keeps its type / returnable flag and its item + quantity lines (the movements were posted from them);
-  // only descriptive and rate fields can change, updated in place so each line keeps its id and returned_qty.
-  // A receipt locks the lines the same way: receipt history points at them, so they cannot be deleted and re-inserted.
   const hasReceipts = !!db.prepare('SELECT 1 FROM challan_receive_events WHERE challan_id = ?').get(existing.id);
   const posted = !!existing.stock_posted || hasReceipts;
-  const lockReason = existing.stock_posted ? 'This challan already moved stock' : 'This challan already has recorded receipts';
   // Omitted = keep the stored date; blank = clear it. Not kept on a non-returnable challan.
   const expected = !is_returnable ? null : (expected_return_date === undefined ? existing.expected_return_date : expected_return_date || null);
   // Only a changed date is validated, so an older value never blocks an unrelated edit.
   const dateError = expected !== existing.expected_return_date && challanDateError(String(existing.challan_date || '').slice(0, 10), expected);
-  if (dateError) return res.status(400).json({ error: dateError });
-  let currentLines = [];
-  if (posted) {
-    currentLines = db.prepare('SELECT * FROM challan_items WHERE challan_id = ? ORDER BY sort_order, id').all(existing.id);
-    if (challan_type !== existing.challan_type || !!is_returnable !== !!existing.is_returnable) {
-      return res.status(400).json({ error: lockReason + ', so its Challan Type and Returnable setting can no longer be changed.' });
-    }
-    if (lineItems.length !== currentLines.length || lineItems.some((l, i) => Number(l.quantity) !== Number(currentLines[i].quantity) || Number(l.item_id || 0) !== Number(currentLines[i].item_id || 0))) {
-      return res.status(400).json({ error: lockReason + ', so its items and quantities can no longer be changed. Descriptions, rates and header details can.' });
-    }
-  }
-  const tx = db.transaction(() => {
-    db.prepare(`
-      UPDATE challans SET challan_type=?, from_location=?, to_location=?, vehicle_no=?, transport_mode=?, transporter_name=?,
-        distance_km=?, consignor_name=?, consignor_gstin=?, consignee_name=?, consignee_gstin=?, reason=?,
-        eway_bill_no=?, po_no=?, project_id=?, total_value=?, is_returnable=?, supply_type=?, cgst_amount=?, sgst_amount=?, igst_amount=?, expected_return_date=? WHERE id = ?
-    `).run(challan_type, from_location, to_location, vehicle_no || null, transport_mode || 'Road', transporter_name || null,
-      distance_km || null, consignor_name === undefined ? existing.consignor_name : consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
-      consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
-      project_id === undefined ? existing.project_id : project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, expected, existing.id);
-    saveChallanParty(existing.id, req.body);
-    if (posted) {
-      const upd = db.prepare('UPDATE challan_items SET description=?, hsn_code=?, unit=?, rate=?, gst_rate=?, gst_amount=?, value=? WHERE id=?');
-      lineItems.forEach((it, i) => {
-        const { taxable, gstRate, gstAmount } = challanLineFigures(it);
-        upd.run(it.description, it.hsn_code || null, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, currentLines[i].id);
-      });
-      return;
-    }
-    db.prepare('DELETE FROM challan_items WHERE challan_id = ?').run(existing.id);
-    const insertItem = db.prepare(`
-      INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order, item_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)
-    `);
-    // Editing never posts stock (only creating a challan does); an item picked here is kept as information on the line.
-    lineItems.forEach((it, i) => {
-      const { taxable, gstRate, gstAmount } = challanLineFigures(it);
-      insertItem.run(existing.id, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, gstRate, gstAmount, taxable, i, it.item_id || null);
-    });
+  if (dateError) return { error: dateError };
+  const plan = { lineItems, posted, expected, structural: false, delta: [], currentLines: [], lineIds: [] };
+  if (!posted) return plan;
+  const currentLines = db.prepare('SELECT * FROM challan_items WHERE challan_id = ? ORDER BY sort_order, id').all(existing.id);
+  plan.currentLines = currentLines;
+  // Lines are matched by id; a body without any ids (older caller) is matched by position when the count is unchanged.
+  const positional = lineItems.length === currentLines.length && lineItems.every(l => !l.id);
+  plan.lineIds = lineItems.map((l, i) => positional ? currentLines[i].id : (currentLines.some(c => c.id === Number(l.id)) ? Number(l.id) : null));
+  const keptIds = new Set(plan.lineIds.filter(Boolean));
+  const removed = currentLines.filter(c => !keptIds.has(c.id));
+  const changedLine = lineItems.some((l, i) => {
+    const cur = currentLines.find(c => c.id === plan.lineIds[i]);
+    return !cur || Number(l.quantity) !== Number(cur.quantity) || Number(l.item_id || 0) !== Number(cur.item_id || 0);
   });
-  tx();
+  const typeChanged = challan_type !== existing.challan_type || !!is_returnable !== !!existing.is_returnable;
+  plan.structural = typeChanged || changedLine || removed.length > 0;
+  if (!plan.structural) return plan;
+  if (hasReceipts && typeChanged) return { error: 'This challan already has recorded receipts, so its Challan Type and Returnable setting can no longer be changed.' };
+  if (!lineItems.length) return { error: 'A challan needs at least one line item.' };
+  for (const c of removed) {
+    if (Number(c.returned_qty) > 0) return { error: `"${c.description}" has already been received back (${c.returned_qty}), so the line cannot be removed.` };
+  }
+  for (let i = 0; i < lineItems.length; i++) {
+    const cur = currentLines.find(c => c.id === plan.lineIds[i]);
+    const qty = Number(lineItems[i].quantity);
+    if (!(qty > 0)) return { error: `Quantity on "${lineItems[i].description || 'a line'}" must be more than 0.` };
+    if (cur && qty < Number(cur.returned_qty)) return { error: `"${cur.description}" has ${cur.returned_qty} already received back, so its quantity cannot go below that.` };
+    if (cur && Number(cur.returned_qty) > 0 && Number(lineItems[i].item_id || 0) !== Number(cur.item_id || 0)) return { error: `"${cur.description}" has receipts, so its Item Master item cannot change.` };
+  }
+  // Stock effect: what this challan holds out of the store now vs. what it will hold after the edit (item-linked lines of a stock-posting type).
+  const held = (type, lines) => { const m = new Map(); if (existing.stock_posted && postsStock(type)) lines.filter(l => l.item_id).forEach(l => m.set(Number(l.item_id), (m.get(Number(l.item_id)) || 0) + Number(l.quantity))); return m; };
+  const before = held(existing.challan_type, currentLines), after = held(challan_type, lineItems);
+  new Set([...before.keys(), ...after.keys()]).forEach(id => { const d = (after.get(id) || 0) - (before.get(id) || 0); if (Math.abs(d) > 1e-9) plan.delta.push({ item_id: id, qty: d }); });
+  return plan;
+}
+// Throws a user-facing Error when an increased OUT would take stock below zero.
+function assertChallanStock(delta) {
+  for (const d of delta) {
+    if (d.qty <= 0) continue;
+    const it = db.prepare('SELECT name, current_stock, unit FROM items WHERE id = ?').get(d.item_id);
+    if (!it || Number(it.current_stock) < d.qty) throw Object.assign(new Error(`Insufficient stock for ${it ? it.name : 'item #' + d.item_id} - only ${it ? it.current_stock : 0} ${it ? it.unit || '' : ''} available, ${d.qty} more needed for this edit.`), { userMessage: true });
+  }
+}
+// Writes the edit (header + lines) and, for an approved structural edit, the stock delta. Caller wraps it in a transaction.
+function writeChallanEdit(existing, body, plan, userId, withStock) {
+  const {
+    from_location, to_location, vehicle_no, transport_mode, transporter_name, distance_km,
+    consignor_name, consignor_gstin, consignee_name, consignee_gstin, reason, eway_bill_no,
+    po_no, project_id, challan_type, is_returnable, supply_type,
+  } = body;
+  const { lineItems, posted, expected, currentLines } = plan;
+  const total = computeChallanTotal(lineItems);
+  const { cgst, sgst, igst } = challanGstSplit(lineItems, supply_type);
+  db.prepare(`
+    UPDATE challans SET challan_type=?, from_location=?, to_location=?, vehicle_no=?, transport_mode=?, transporter_name=?,
+      distance_km=?, consignor_name=?, consignor_gstin=?, consignee_name=?, consignee_gstin=?, reason=?,
+      eway_bill_no=?, po_no=?, project_id=?, total_value=?, is_returnable=?, supply_type=?, cgst_amount=?, sgst_amount=?, igst_amount=?, expected_return_date=? WHERE id = ?
+  `).run(challan_type, from_location, to_location, vehicle_no || null, transport_mode || 'Road', transporter_name || null,
+    distance_km || null, consignor_name === undefined ? existing.consignor_name : consignor_name || 'Venkateshwara Engineers', consignor_gstin || null, consignee_name || null,
+    consignee_gstin || null, reason || 'Stock Transfer (Own Use - Not For Sale)', eway_bill_no || null, po_no || null,
+    project_id === undefined ? existing.project_id : project_id || null, total, is_returnable ? 1 : 0, supply_type, cgst, sgst, igst, expected, existing.id);
+  saveChallanParty(existing.id, body);
+  const insertItem = db.prepare(`
+    INSERT INTO challan_items (challan_id, description, hsn_code, quantity, unit, rate, gst_rate, gst_amount, value, sort_order, item_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+  `);
+  if (!posted) {
+    // Editing an unposted challan never posts stock; an item picked here is kept as information on the line.
+    db.prepare('DELETE FROM challan_items WHERE challan_id = ?').run(existing.id);
+    lineItems.forEach((it, i) => { const f = challanLineFigures(it); insertItem.run(existing.id, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, f.gstRate, f.gstAmount, f.taxable, i, it.item_id || null); });
+    return;
+  }
+  // Posted: lines keep their id (receipt history points at them) - update in place, insert new, delete removed.
+  const upd = db.prepare('UPDATE challan_items SET description=?, hsn_code=?, quantity=?, unit=?, rate=?, gst_rate=?, gst_amount=?, value=?, sort_order=?, item_id=? WHERE id=?');
+  lineItems.forEach((it, i) => {
+    const f = challanLineFigures(it), id = plan.lineIds[i];
+    if (id) upd.run(it.description, it.hsn_code || null, it.quantity, it.unit || 'Nos', it.rate || 0, f.gstRate, f.gstAmount, f.taxable, i, it.item_id || null, id);
+    else insertItem.run(existing.id, it.description, it.hsn_code || null, it.quantity || 0, it.unit || 'Nos', it.rate || 0, f.gstRate, f.gstAmount, f.taxable, i, it.item_id || null);
+  });
+  const keep = new Set(plan.lineIds.filter(Boolean));
+  currentLines.filter(c => !keep.has(c.id)).forEach(c => db.prepare('DELETE FROM challan_items WHERE id = ?').run(c.id));
+  if (!withStock) return;
+  const mv = db.prepare(`INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, moved_by, sub_type, challan_id) VALUES (?,?,?,?,?,?,'CHALLAN_EDIT',?)`);
+  for (const d of plan.delta) {
+    mv.run(d.item_id, d.qty > 0 ? 'OUT' : 'IN', Math.abs(d.qty), 'CHALLAN-EDIT#' + existing.challan_no, project_id === undefined ? existing.project_id : project_id || null, userId, existing.id);
+    db.prepare('UPDATE items SET current_stock = current_stock - ? WHERE id = ?').run(d.qty, d.item_id);
+  }
+  const fresh = db.prepare('SELECT quantity, returned_qty FROM challan_items WHERE challan_id = ?').all(existing.id);
+  db.prepare('UPDATE challans SET stock_posted = ?, received_back = ? WHERE id = ?').run(
+    existing.stock_posted && postsStock(challan_type) && lineItems.some(l => l.item_id) ? 1 : 0, // never turns on for a challan that never posted OUT
+    is_returnable && fresh.length && fresh.every(l => Number(l.returned_qty) >= Number(l.quantity) - 1e-9) ? 1 : 0, existing.id);
+}
+// Approval outcome for a 'challan_edit' approval (routes/approvals.js). 'Approved' applies the parked edit; anything else but a
+// step advance / info request discards it. Stock is re-checked here because other movements may have happened since it was raised.
+function applyChallanEdit(challanId, result, actorId) {
+  const existing = db.prepare('SELECT * FROM challans WHERE id = ?').get(challanId);
+  if (!existing || !existing.pending_edit_json) return;
+  if (result === 'Rejected') {
+    db.prepare('UPDATE challans SET pending_edit_json = NULL, edit_approval_status = NULL WHERE id = ?').run(challanId);
+    return;
+  }
+  if (result !== 'Approved') return; // Pending / InfoRequested: stays parked
+  const body = JSON.parse(existing.pending_edit_json);
+  db.transaction(() => {
+    const plan = planChallanEdit(existing, body);
+    if (plan.error) throw Object.assign(new Error(plan.error), { userMessage: true });
+    assertChallanStock(plan.delta);
+    writeChallanEdit(existing, body, plan, actorId, true);
+    db.prepare('UPDATE challans SET pending_edit_json = NULL, edit_approval_status = NULL WHERE id = ?').run(challanId);
+    db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`)
+      .run(actorId, 'challan_edit_applied', 'challan', challanId, JSON.stringify({ stock_delta: plan.delta, type: body.challan_type, lines: body.items.length }));
+  })();
+}
+// Called by POST /approvals/:id/act BEFORE the approval is marked Approved, so a stock shortage refuses the approval instead of leaving it half done.
+function checkChallanEditApprovable(challanId) {
+  const existing = db.prepare('SELECT * FROM challans WHERE id = ?').get(challanId);
+  if (!existing || !existing.pending_edit_json) throw new Error('This challan has no pending edit any more.');
+  const plan = planChallanEdit(existing, JSON.parse(existing.pending_edit_json));
+  if (plan.error) throw new Error(plan.error);
+  assertChallanStock(plan.delta);
+}
+
+router.put('/store/challans/:id', requirePermission('store.manage'), (req, res) => {
+  const existing = db.prepare('SELECT * FROM challans WHERE id = ?').get(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Not found' });
+  if (existing.edit_approval_status === 'PendingApproval') return res.status(409).json({ error: 'An edit of this challan is already waiting for approval. Withdraw it or wait for the decision before editing again.' });
+  const plan = planChallanEdit(existing, req.body);
+  if (plan.error) return res.status(400).json({ error: plan.error });
+  if (!plan.structural) {
+    db.transaction(() => writeChallanEdit(existing, req.body, plan, req.user.id, false))();
+    return res.json({ ok: true });
+  }
+  try { assertChallanStock(plan.delta); } catch (e) { return res.status(400).json({ error: e.message }); }
+  // Chain amount = value of the extra stock going out, so the Management step only applies to a big edit.
+  const amount = plan.delta.reduce((s, d) => d.qty > 0 ? s + d.qty * (Number((plan.lineItems.find(l => Number(l.item_id) === d.item_id) || {}).rate) || 0) : s, 0);
+  let approvalId;
+  try {
+    db.transaction(() => {
+      db.prepare(`UPDATE challans SET pending_edit_json = ?, edit_approval_status = 'PendingApproval', edit_requested_by = ?, edit_requested_at = (datetime('now','localtime')) WHERE id = ?`)
+        .run(JSON.stringify(req.body), req.user.id, existing.id);
+      approvalId = require('../lib/approvals').startApproval('ChallanEdit', 'challan_edit', existing.id, amount, req.user.id);
+    })();
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+  db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`).run(req.user.id, 'challan_edit_submitted', 'challan', existing.id, JSON.stringify({ approval_id: approvalId }));
+  // A chain with no qualifying step approves at once (Admin emptied it): apply right away.
+  if (db.prepare('SELECT status FROM approvals WHERE id = ?').get(approvalId).status === 'Approved') {
+    try { applyChallanEdit(existing.id, 'Approved', req.user.id); } catch (e) { return res.status(400).json({ error: e.message }); }
+    return res.json({ ok: true });
+  }
+  res.json({ ok: true, pending_approval: true, approval_id: approvalId });
+});
+// Requester (or Admin) takes a parked edit back; the approval is closed as Cancelled and nothing changes.
+router.post('/store/challans/:id/withdraw-edit', requirePermission('store.manage'), (req, res) => {
+  const c = db.prepare('SELECT * FROM challans WHERE id = ?').get(req.params.id);
+  if (!c || c.edit_approval_status !== 'PendingApproval') return res.status(400).json({ error: 'No pending edit to withdraw.' });
+  if (req.user.role_name !== 'Admin' && Number(c.edit_requested_by) !== Number(req.user.id)) return res.status(403).json({ error: 'Only the person who submitted the edit (or an Admin) can withdraw it.' });
+  db.transaction(() => {
+    db.prepare(`UPDATE approvals SET status = 'Cancelled' WHERE entity_type = 'challan_edit' AND entity_id = ? AND status IN ('Pending','InfoRequested')`).run(c.id);
+    db.prepare('UPDATE challans SET pending_edit_json = NULL, edit_approval_status = NULL WHERE id = ?').run(c.id);
+    db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`).run(req.user.id, 'challan_edit_withdrawn', 'challan', c.id, null);
+  })();
   res.json({ ok: true });
 });
+router.applyChallanEdit = applyChallanEdit;
+router.checkChallanEditApprovable = checkChallanEditApprovable;
 
 // "Record Receipt" - a returnable challan can be received back in several
 // real-world batches over time (2026-11-18 revision of the original
@@ -2880,6 +2996,7 @@ router.post('/store/challans/:id/receive-back', requirePermission('store.manage'
   if (!existing) return fail(404, 'Not found');
   if (!existing.is_returnable) return fail(400, 'This challan is not marked Returnable.');
   if (existing.received_back) return fail(400, 'Already fully received back.');
+  if (existing.edit_approval_status === 'PendingApproval') return fail(409, 'An edit of this challan is waiting for approval. Receipts can be recorded once it is decided or withdrawn.');
   const items = db.prepare('SELECT * FROM challan_items WHERE challan_id = ?').all(existing.id);
   // multipart sends `lines` as a JSON string
   let lines = req.body.lines;

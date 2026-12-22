@@ -256,6 +256,12 @@ function describeEntity(entityType, entityId, viewer) {
       const summary = items.map(it => `${it.item_text} x${it.quantity} (${it.condition_status})`).join(', ');
       return { ref: r.return_no, summary: `${r.client_name || 'Customer'}: ${summary}` };
     }
+    case 'challan_edit': {
+      const r = db.prepare('SELECT challan_no, challan_type, consignee_name, pending_edit_json FROM challans WHERE id = ?').get(entityId);
+      if (!r) return {};
+      let n = 0; try { n = (JSON.parse(r.pending_edit_json || '{}').items || []).length; } catch (e) { /* summary only */ }
+      return { ref: r.challan_no, summary: `${r.challan_type || 'Challan'}${r.consignee_name ? ' to ' + r.consignee_name : ''}: edit of items / quantities (${n} lines proposed)` };
+    }
     default:
       return {};
   }
@@ -605,6 +611,10 @@ function syncEntityStatus(entityType, entityId, result, actorId) {
   // Return Challan (no GST - that stays on the separate Sales Credit Note
   // path) is auto-generated for the whole return, mirroring the existing
   // 'Sales Return' Challan Type that previously had no workflow behind it.
+  if (entityType === 'challan_edit') {
+    require('./purchase').applyChallanEdit(entityId, result, actorId);
+    return;
+  }
   if (entityType === 'sales_return') {
     if (result === 'Approved') {
       const ret = db.prepare('SELECT * FROM sales_returns WHERE id = ?').get(entityId);
@@ -712,6 +722,7 @@ const ENTITY_LABELS = {
   grn_reconciliation: 'GRN Reconciliation (Store)',
   todo: 'To-Do Completion',
   sales_return: 'Sales Return',
+  challan_edit: 'Challan Edit (Store)',
 };
 
 // Best-effort email to whoever originally raised the request, telling them
@@ -814,6 +825,8 @@ router.post('/:id/act', (req, res) => {
     if (approval.entity_type === 'purchase_request' && action === 'Rejected' && !String(comment || '').trim()) {
       return res.status(400).json({ error: 'A rejection reason is required.' });
     }
+    // A stock shortage must refuse the approval itself, not leave it Approved with nothing applied.
+    if (approval.entity_type === 'challan_edit' && action === 'Approved' && approvalsLib.canAct(approval, req.user)) require('./purchase').checkChallanEditApprovable(approval.entity_id);
     const result = approvalsLib.act(req.params.id, req.user, action, comment);
     syncEntityStatus(approval.entity_type, approval.entity_id, result, req.user.id);
     db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`)
@@ -859,7 +872,7 @@ const SLA_DAYS = {
   expense_voucher: 3, leave_request: 2, purchase_request: 5, salary_advance: 3,
   salary_schedule: 5, foc_request: 3, bg_reminder_log: 2, purchase_order: 3, purchase_invoice: 3,
   referral_incentive: 5, salary_hike_cycle: 5, fg_dispatch: 2, sale_rejection_mrn: 3, service_request: 1,
-  grn_reconciliation: 3, todo: 2, sales_return: 3,
+  grn_reconciliation: 3, todo: 2, sales_return: 3, challan_edit: 2,
 };
 const ENTITY_TABLE = {
   expense_voucher: 'expense_vouchers', leave_request: 'leave_requests', purchase_request: 'purchase_requests',
@@ -867,7 +880,7 @@ const ENTITY_TABLE = {
   purchase_order: 'purchase_orders', purchase_invoice: 'purchase_invoices',
   referral_incentive: 'referral_incentives', salary_hike_cycle: 'salary_hike_cycles',
   fg_dispatch: 'fg_dispatches', sale_rejection_mrn: 'sale_rejection_mrns', service_request: 'service_requests',
-  grn_reconciliation: 'grn_reconciliations', todo: 'todos', sales_return: 'sales_returns',
+  grn_reconciliation: 'grn_reconciliations', todo: 'todos', sales_return: 'sales_returns', challan_edit: 'challans',
 };
 function ageDays(isoTs) {
   return (Date.now() - new Date(isoTs).getTime()) / 86400000;

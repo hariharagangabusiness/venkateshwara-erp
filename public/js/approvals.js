@@ -544,6 +544,30 @@ async function renderApprovalDrilldown(key) {
         ${tableHTML(['Description', 'Qty Rejected', 'Unit', 'Rate (₹)'], items, it => `
           <tr><td>${esc(it.description)}</td><td>${it.quantity_rejected}</td><td>${esc(it.unit)}</td><td>${soAmt(it.rate)}</td></tr>`)}
       `;
+    } else if (r.entity_type === 'challan_edit') {
+      const [bundle, hist] = await Promise.all([api(`/purchase/store/challans/${r.entity_id}`), api(`/approvals/${r.id}/history`)]);
+      const { challan: c, items: cur } = bundle;
+      history = hist;
+      let p = {}; try { p = JSON.parse(c.pending_edit_json || '{}'); } catch (e) { /* shown as empty below */ }
+      const next = p.items || [];
+      const byId = new Map(cur.map(l => [l.id, l]));
+      const keptIds = new Set(next.map(l => Number(l.id)).filter(Boolean));
+      const stockNote = (l, d) => !c.stock_posted || !l.item_id ? '' : ` <span class="muted">(${d > 0 ? 'OUT ' + d : 'IN ' + (-d)} on approval)</span>`;
+      const rows = [
+        ...next.map(l => {
+          const old = byId.get(Number(l.id));
+          if (!old) return `<tr style="background:#f0fdf4;"><td><b>+ Added</b></td><td>${esc(l.description)}</td><td>${Number(l.quantity)} ${esc(l.unit || '')}${stockNote(l, Number(l.quantity))}</td></tr>`;
+          const d = Number(l.quantity) - Number(old.quantity);
+          return `<tr><td>${d ? 'Changed' : 'Unchanged'}</td><td>${esc(l.description)}</td><td>${d ? `${old.quantity} → <b>${Number(l.quantity)}</b>${stockNote(l, d)}` : Number(l.quantity)} ${esc(l.unit || '')}</td></tr>`;
+        }),
+        ...cur.filter(l => !keptIds.has(l.id)).map(l => `<tr style="background:#fef2f2;"><td><b>- Removed</b></td><td>${esc(l.description)}</td><td>${l.quantity} ${esc(l.unit || '')}${stockNote(l, -Number(l.quantity))}</td></tr>`),
+      ];
+      const typeChange = p.challan_type !== c.challan_type || !!p.is_returnable !== !!c.is_returnable;
+      extraHtml = `
+        <h5 style="margin:8px 0 4px;">Proposed Edit of ${esc(c.challan_no)}</h5>
+        <p style="font-size:13px;margin:0 0 8px;"><b>Consignee:</b> ${esc(c.consignee_name) || '-'} &nbsp; <b>Type:</b> ${typeChange ? `${esc(c.challan_type)} → <b>${esc(p.challan_type)}</b>` : esc(c.challan_type)} &nbsp; <b>Returnable:</b> ${typeChange ? `${c.is_returnable ? 'Yes' : 'No'} → <b>${p.is_returnable ? 'Yes' : 'No'}</b>` : (c.is_returnable ? 'Yes' : 'No')}</p>
+        ${tableHTML(['Change', 'Item', 'Qty'], rows, x => x)}
+        <p class="muted" style="font-size:12px;">Approving applies these lines and posts the stock difference to the Store ledger (stock is checked first). Rejecting leaves the challan and stock untouched.</p>`;
     } else if (r.entity_type === 'sales_return') {
       const [bundle, hist] = await Promise.all([api(`/sales/returns/${r.entity_id}`), api(`/approvals/${r.id}/history`)]);
       const { ret, items } = bundle;

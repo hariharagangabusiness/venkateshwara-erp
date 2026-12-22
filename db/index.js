@@ -2016,6 +2016,11 @@ const MIGRATIONS = [
     qty_received REAL NOT NULL
   )`,
   `ALTER TABLE challans ADD COLUMN return_comments TEXT`,
+  // Structural edit of a stock-moved challan waits here for approval (chain 'ChallanEdit'); the live rows stay untouched until approved.
+  `ALTER TABLE challans ADD COLUMN pending_edit_json TEXT`,
+  `ALTER TABLE challans ADD COLUMN edit_approval_status TEXT`,
+  `ALTER TABLE challans ADD COLUMN edit_requested_by INTEGER`,
+  `ALTER TABLE challans ADD COLUMN edit_requested_at TEXT`,
   `ALTER TABLE bank_guarantees ADD COLUMN release_comments TEXT`,
   `ALTER TABLE bank_guarantees ADD COLUMN released_date TEXT`,
   `CREATE TABLE IF NOT EXISTS settings_audit_log (
@@ -3530,11 +3535,29 @@ function bootstrapSalesReturnApproval() {
   } catch (e) { console.error('[db] Sales Return approval bootstrap failed:', e.message); }
 }
 
+// Structural edits (items / quantities / type / returnable) of a stock-moved challan: Store HOD, then Management when the extra
+// stock going out is worth more than the step's min_amount (Admin edits both in the Approval Matrix). Same idempotent shape as SalesReturn.
+function bootstrapChallanEditApproval() {
+  try {
+    const storeRoleId = raw.prepare(`SELECT id FROM roles WHERE name = 'Store'`).get()?.id;
+    const managementRoleId = raw.prepare(`SELECT id FROM roles WHERE name = 'Management'`).get()?.id;
+    const upsertStep = raw.prepare(`
+      INSERT INTO approval_chain_steps (chain_id, step_order, approver_role_id, min_amount, requires_supervisor)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(chain_id, step_order) DO NOTHING
+    `);
+    raw.exec(`INSERT OR IGNORE INTO approval_chains (name, description) VALUES ('ChallanEdit', 'Edit of items / quantities / type of a Store challan that already moved stock (Store HOD -> Management above the amount)')`);
+    const chainId = raw.prepare(`SELECT id FROM approval_chains WHERE name = 'ChallanEdit'`).get().id;
+    if (storeRoleId) upsertStep.run(chainId, 1, storeRoleId, 0, 1);
+    if (managementRoleId) upsertStep.run(chainId, 2, managementRoleId, 50000, 0);
+  } catch (e) { console.error('[db] Challan edit approval bootstrap failed:', e.message); }
+}
+
 module.exports = { bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,
   bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals,
   bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields,
   bootstrapServiceRequestApproval, bootstrapGrnReconciliationApproval,
   bootstrapTodoCompletionApproval, bootstrapJobCardRecallPermission,
-  bootstrapProjectPlanSparesPermission, bootstrapTourExpenseGrant, bootstrapSalesReturnApproval,
+  bootstrapProjectPlanSparesPermission, bootstrapTourExpenseGrant, bootstrapSalesReturnApproval, bootstrapChallanEditApproval,
 };
