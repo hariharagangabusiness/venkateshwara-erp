@@ -2164,19 +2164,78 @@ window.sendSoaEmail = async (id) => {
 // way until actually needed.
 let OE_LIST_MONTH = null;
 let OE_SUMMARY_YEAR = null;
+// Search / filters run in the browser over the loaded rows; the CSV is built from the same rows, so it always matches the screen.
+const OE_F = { category: '', paidVia: '', from: '', to: '' };
+const OE_NO_CATEGORY = '(Uncategorized)';
+let OE_LOADED = null; // which ?month= the rows in window.__OE_ROWS came from
+const oeScope = () => (OE_F.from || OE_F.to ? 'all' : OE_LIST_MONTH); // a date range looks across all months
+function oeFiltered() {
+  const q = listQuery('opex');
+  return (window.__OE_ROWS || []).filter(r => {
+    const day = String(r.expense_date || '').slice(0, 10);
+    if (OE_F.category && (r.category || OE_NO_CATEGORY) !== OE_F.category) return false;
+    if (OE_F.paidVia && r.paid_via !== OE_F.paidVia) return false;
+    if (OE_F.from && day < OE_F.from) return false;
+    if (OE_F.to && day > OE_F.to) return false;
+    return !q || listMatches(q, [r.voucher_no, r.description, r.category, r.paid_via, r.payment_reference, r.created_by_name].join(' '));
+  });
+}
+const oeTableHTML = (rows) => tableHTML(['Date', 'Category', 'Description', 'Amount', 'Paid Via', ''], rows, r => `
+        <tr><td>${fmtDMY(r.expense_date)}</td><td>${esc(r.category)}</td><td>${esc(r.description)}</td><td>₹${fmt(r.amount)}</td><td>${esc(r.paid_via)}</td>
+        <td>${r.edit_state === 'ok' ? actionButtonsCell(`<button class="btn small outline" type="button" onclick="openEditOpex(${r.id})">Edit</button>`)
+          : r.edit_state === 'voucher' ? actionButtonsCell(`<button class="btn small outline" type="button" disabled title="${esc('Created from Expense Voucher ' + r.edit_voucher_no + ' - edit the voucher instead')}">Edit</button>`) + `<div class="muted" style="font-size:11px;">Via voucher ${esc(r.edit_voucher_no)}</div>` : ''}</td></tr>`);
+const oeOptionsHTML = (allLabel, values, current) => `<option value="">${allLabel}</option>`
+  + [...new Set([...values, current].filter(Boolean))].map(v => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(v)}</option>`).join('');
+// Redraws only the table, counts and dropdown choices, so the search box and date fields keep focus while typing.
+async function oeRedraw() {
+  const scope = oeScope();
+  if (scope !== OE_LOADED) {
+    const rows = await api('/finance/operating-expenses?month=' + scope);
+    if (scope !== oeScope()) return; // the filters moved on while loading
+    window.__OE_ROWS = rows; OE_LOADED = scope;
+  }
+  const table = document.getElementById('oe-table');
+  if (!table) return;
+  const all = window.__OE_ROWS, rows = oeFiltered(), ranged = !!(OE_F.from || OE_F.to);
+  table.innerHTML = oeTableHTML(rows);
+  document.getElementById('oe-head').textContent = `Operating Expenses - ${ranged ? 'Date Range' : OE_LIST_MONTH === 'all' ? 'All Time' : OE_LIST_MONTH} (${rows.length}${rows.length === all.length ? '' : ' of ' + all.length})`;
+  document.getElementById('oe-total').textContent = `${rows.length} of ${all.length} expenses · Filtered total ₹${fmt(rows.reduce((t, r) => t + (Number(r.amount) || 0), 0))}`;
+  document.getElementById('oe-f-category').innerHTML = oeOptionsHTML('All categories', [...(window.__OE_CATS || []), ...all.map(r => r.category || OE_NO_CATEGORY)].sort((a, b) => a.localeCompare(b)), OE_F.category);
+  document.getElementById('oe-f-paid').innerHTML = oeOptionsHTML('All', [...(window.__OE_PAID || []), ...all.map(r => r.paid_via)], OE_F.paidVia);
+  ['oe-list-month', 'oe-show-all'].forEach(id => { document.getElementById(id).disabled = ranged; });
+}
+window.oeFilterSet = (k, v) => { OE_F[k] = v; oeRedraw().catch(e => alert(e.message)); };
+window.oeClearFilters = () => {
+  Object.keys(OE_F).forEach(k => { OE_F[k] = ''; });
+  LIST_QUERY.opex = '';
+  navigate('operating-expenses');
+};
+window.oeExportCsv = () => {
+  // Text starting with = + - @ would run as a formula in Excel, so it gets a leading apostrophe.
+  const cell = (v) => {
+    let s = v === null || v === undefined ? '' : String(v);
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const aoa = [['Date', 'Voucher No', 'Category', 'Description', 'Amount', 'Paid Via', 'Payment Reference', 'Created By'],
+    ...oeFiltered().map(r => [fmtDMY(r.expense_date), r.voucher_no, r.category, r.description, Number(r.amount), r.paid_via, r.payment_reference, r.created_by_name])];
+  openOrDownloadBlob(new Blob(['\ufeff' + aoa.map(a => a.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Operating_Expenses_${localDateStr(new Date())}.csv`);
+};
 PAGES['operating-expenses'] = async (el) => {
   const listMonth = OE_LIST_MONTH || thisMonth();
   OE_LIST_MONTH = listMonth;
   const summaryYear = OE_SUMMARY_YEAR || String(new Date().getFullYear());
   OE_SUMMARY_YEAR = summaryYear;
+  const scope = oeScope();
   const [rows, categories, summary, paidVia] = await Promise.all([
-    api('/finance/operating-expenses?month=' + listMonth),
+    api('/finance/operating-expenses?month=' + scope),
     api('/finance/operating-expense-categories'),
     api('/finance/operating-expenses/summary?year=' + summaryYear),
     api('/settings/paid-via').catch(() => ({ options: ['Bank', 'Cash'] })),
   ]);
   const activeCats = categories.filter(c => c.active);
-  window.__OE_ROWS = rows;
+  window.__OE_ROWS = rows; OE_LOADED = scope;
+  window.__OE_CATS = activeCats.map(c => c.name); window.__OE_PAID = paidVia.options;
   const isAdmin = ME && ME.role === 'Admin';
   const monthLabels = summary.months.map(m => m.slice(5));
   el.innerHTML = `
@@ -2195,15 +2254,24 @@ PAGES['operating-expenses'] = async (el) => {
       ${isAdmin ? `<button class="btn small outline" type="button" onclick="openOeCategoryManager()">Manage Categories</button> <button class="btn small outline" type="button" onclick="openPaidViaManager()">Manage Paid Via</button>` : ''}
       <div id="oe-err" class="msg err" style="display:none;"></div>
     </div>
-    ${collapsiblePanel('operating-expenses-list', `Operating Expenses - ${listMonth === 'all' ? 'All Time' : listMonth} (${rows.length})`, `
+    ${collapsiblePanel('operating-expenses-list', `<span id="oe-head">Operating Expenses</span>`, `
       <div class="form-grid">
         <div><label>Month</label><input type="month" id="oe-list-month" value="${listMonth === 'all' ? '' : listMonth}" onchange="OE_LIST_MONTH=this.value;navigate('operating-expenses')"></div>
-        <div><button class="btn small outline" type="button" onclick="OE_LIST_MONTH='all';navigate('operating-expenses')">Show All</button></div>
+        <div><button class="btn small outline" type="button" id="oe-show-all" onclick="OE_LIST_MONTH='all';navigate('operating-expenses')">Show All</button></div>
       </div>
-      ${tableHTML(['Date', 'Category', 'Description', 'Amount', 'Paid Via', ''], rows, r => `
-        <tr><td>${fmtDMY(r.expense_date)}</td><td>${esc(r.category)}</td><td>${esc(r.description)}</td><td>₹${fmt(r.amount)}</td><td>${esc(r.paid_via)}</td>
-        <td>${r.edit_state === 'ok' ? actionButtonsCell(`<button class="btn small outline" type="button" onclick="openEditOpex(${r.id})">Edit</button>`)
-          : r.edit_state === 'voucher' ? actionButtonsCell(`<button class="btn small outline" type="button" disabled title="${esc('Created from Expense Voucher ' + r.edit_voucher_no + ' - edit the voucher instead')}">Edit</button>`) + `<div class="muted" style="font-size:11px;">Via voucher ${esc(r.edit_voucher_no)}</div>` : ''}</td></tr>`)}
+      <div class="form-grid">
+        <div><label for="oe-f-category">Category</label><select id="oe-f-category" onchange="oeFilterSet('category', this.value)"></select></div>
+        <div><label for="oe-f-paid">Paid Via</label><select id="oe-f-paid" onchange="oeFilterSet('paidVia', this.value)"></select></div>
+        <div><label for="oe-f-from">From date</label><input type="date" id="oe-f-from" value="${esc(OE_F.from)}" onchange="oeFilterSet('from', this.value)"></div>
+        <div><label for="oe-f-to">To date</label><input type="date" id="oe-f-to" value="${esc(OE_F.to)}" onchange="oeFilterSet('to', this.value)"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        ${listSearchBoxHTML('opex', 'Search voucher no, description, category, reference, created by...', () => oeRedraw())}
+        <button class="btn small outline" type="button" onclick="oeClearFilters()">Clear Filters</button>
+        <button class="btn small outline" type="button" title="Export CSV" aria-label="Export CSV" onclick="oeExportCsv()">Export CSV</button>
+      </div>
+      <p><b id="oe-total" aria-live="polite"></b></p>
+      <div id="oe-table"></div>
     `)}
     ${collapsiblePanel('operating-expenses-summary', `Monthly Category Summary - ${summaryYear}`, `
   <div class="form-grid">
@@ -2220,6 +2288,7 @@ PAGES['operating-expenses'] = async (el) => {
         </table>
       </div>
     `)}`;
+  await oeRedraw();
 };
 // One save in flight at a time (Add and Edit share the lock): the button is disabled and relabelled the instant it is clicked, and the lock is
 // held until the page has re-rendered, so a double click or server lag can never post twice. Always released in `finally`.

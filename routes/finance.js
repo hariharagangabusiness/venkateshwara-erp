@@ -1597,7 +1597,13 @@ router.get('/operating-expenses', requirePermission('report.view_all', 'expense_
     rows = db.prepare(`SELECT * FROM operating_expenses WHERE expense_date LIKE ? ORDER BY id DESC`).all(month + '%');
   }
   const ctx = opexEditContext();
-  res.json(rows.map(r => { const e = opexEditState(req.user, r, ctx); return { ...r, edit_state: e.state, edit_voucher_no: e.voucher_no || null }; }));
+  // voucher_no / payment_reference / created_by_name feed the page's search and CSV export.
+  const vouchers = new Map(db.prepare('SELECT operating_expense_id as id, voucher_no, payment_reference FROM expense_vouchers WHERE operating_expense_id IS NOT NULL').all().map(v => [v.id, v]));
+  const names = new Map(db.prepare('SELECT id, full_name FROM users').all().map(u => [u.id, u.full_name]));
+  res.json(rows.map(r => {
+    const e = opexEditState(req.user, r, ctx), v = vouchers.get(r.id) || {};
+    return { ...r, edit_state: e.state, edit_voucher_no: e.voucher_no || null, voucher_no: v.voucher_no || null, payment_reference: v.payment_reference || null, created_by_name: names.get(r.created_by) || null };
+  }));
 });
 router.post('/operating-expenses', requirePermission('expense_voucher.create'), (req, res) => {
   const { expense_date, category, description, amount, paid_via } = req.body;
