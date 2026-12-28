@@ -2236,7 +2236,16 @@ router.post('/credit-notes/:id/cancel', requirePermission('sales_order.manage'),
 // the Store HOD approves does a 'Good' line actually credit real stock - see
 // syncEntityStatus's 'sales_return' case in routes/approvals.js for that and
 // the auto-generated Sales Return Challan.
-router.get('/returns', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
+// A Store-role user needs the Supervisor or HOD flag on top of the permission.
+function salesReturnAccess(...codes) {
+  const check = requirePermission(...codes, 'sales_return.manage');
+  return (req, res, next) => {
+    const u = req.user;
+    if (u.role_name === 'Store' && !u.is_supervisor && !u.is_hod) return res.status(403).json({ error: 'Access denied: only a Store Supervisor or HOD can use Sales Returns.' });
+    check(req, res, next);
+  };
+}
+router.get('/returns', salesReturnAccess('report.view_all', 'sales_order.manage'), (req, res) => {
   res.json(db.prepare(`
     SELECT r.*, c.name as client_name, so.order_no, fd.dispatch_no, m.mrn_no,
       (SELECT COUNT(*) FROM sales_return_items ri WHERE ri.return_id = r.id) as line_count
@@ -2248,7 +2257,7 @@ router.get('/returns', requirePermission('report.view_all', 'sales_order.manage'
     ORDER BY r.id DESC
   `).all());
 });
-router.post('/returns', requirePermission('sales_order.manage'), (req, res) => {
+router.post('/returns', salesReturnAccess('sales_order.manage'), (req, res) => {
   const { client_id, sales_order_id, fg_dispatch_id, mrn_id, reason } = req.body;
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
   const client = db.prepare('SELECT id FROM clients WHERE id = ?').get(client_id);
@@ -2287,12 +2296,12 @@ function salesReturnBundle(id) {
   const items = db.prepare('SELECT * FROM sales_return_items WHERE return_id = ? ORDER BY sort_order, id').all(id);
   return { ret, items };
 }
-router.get('/returns/:id', requirePermission('report.view_all', 'sales_order.manage'), (req, res) => {
+router.get('/returns/:id', salesReturnAccess('report.view_all', 'sales_order.manage'), (req, res) => {
   const bundle = salesReturnBundle(req.params.id);
   if (!bundle) return res.status(404).json({ error: 'Not found' });
   res.json(bundle);
 });
-router.post('/returns/:id/submit-for-approval', requirePermission('sales_order.manage'), (req, res) => {
+router.post('/returns/:id/submit-for-approval', salesReturnAccess('sales_order.manage'), (req, res) => {
   const bundle = salesReturnBundle(req.params.id);
   if (!bundle) return res.status(404).json({ error: 'Not found' });
   const { ret } = bundle;
@@ -2305,7 +2314,7 @@ router.post('/returns/:id/submit-for-approval', requirePermission('sales_order.m
 // notes), never a stock movement: a Damaged/Repair line was never credited
 // to stock in the first place, so there's nothing to reverse, and no second
 // approval is needed - it's recording what already physically happened.
-router.post('/returns/:id/items/:itemId/send-back', requirePermission('sales_order.manage'), (req, res) => {
+router.post('/returns/:id/items/:itemId/send-back', salesReturnAccess('sales_order.manage'), (req, res) => {
   const ret = db.prepare('SELECT * FROM sales_returns WHERE id = ?').get(req.params.id);
   if (!ret) return res.status(404).json({ error: 'Not found' });
   if (ret.status !== 'Approved') return res.status(400).json({ error: 'This return must be Approved before a line can be sent back to the customer.' });
@@ -2318,7 +2327,7 @@ router.post('/returns/:id/items/:itemId/send-back', requirePermission('sales_ord
     .run(ref || null, notes || null, item.id);
   res.json({ ok: true });
 });
-router.post('/returns/:id/cancel', requirePermission('sales_order.manage'), (req, res) => {
+router.post('/returns/:id/cancel', salesReturnAccess('sales_order.manage'), (req, res) => {
   const ret = db.prepare('SELECT * FROM sales_returns WHERE id = ?').get(req.params.id);
   if (!ret) return res.status(404).json({ error: 'Not found' });
   if (!['Draft', 'PendingApproval', 'InfoRequested'].includes(ret.status)) {

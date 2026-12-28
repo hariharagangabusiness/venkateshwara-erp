@@ -107,6 +107,7 @@ New page: add its `PAGES[...]` in the domain file that owns its NAV group, add t
 - Job cards: manual routing is blocked to departments already in the project's planned sequence; Admin recall (`job_card.recall`) only if no downstream work started; capacity warning (not a block) at 3+ projects per department per day.
 - Expense Voucher: Management -> Accounts, Mark Paid needs a payment reference and auto-creates the Operating Expense via the Admin category map.
 - Store: one consolidated, invoice-mandatory batch receipt per PO (`POST /store/receive-batch`); Short Ship closes a line without touching received history; Cancel is blocked on Closed lines.
+- Sales Return access (2026-12-28): the six `/sales/returns*` routes use `salesReturnAccess` (`routes/sales.js`): the old Sales permissions OR `sales_return.manage` (granted to `Store` once), and a `Store`-role user also needs `is_supervisor` or `is_hod`. Maker-checker in `lib/approvals.js` `act()`: the creator / submitter of a return cannot approve it, Admin included.
 - Removed on purpose, do not rebuild without asking: Offer Word (.docx) export; sidebar logo (login screen keeps it).
 
 ## Testing

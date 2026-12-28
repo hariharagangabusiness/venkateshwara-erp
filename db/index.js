@@ -3533,6 +3533,16 @@ function bootstrapSalesReturnApproval() {
     const chainId = raw.prepare(`SELECT id FROM approval_chains WHERE name = 'SalesReturn'`).get().id;
     if (storeRoleId) upsertStep.run(chainId, 1, storeRoleId, 0, 1);
   } catch (e) { console.error('[db] Sales Return approval bootstrap failed:', e.message); }
+  // Flagged one-time grant, so Admin's later revocation on Role Permissions sticks.
+  try {
+    raw.exec(`INSERT OR IGNORE INTO permissions (code) VALUES ('sales_return.manage')`);
+    if (raw.prepare(`SELECT value FROM settings WHERE key = 'sales_return_manage_granted'`).get()) return;
+    raw.exec(`
+      INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+      SELECT r.id, (SELECT id FROM permissions WHERE code = 'sales_return.manage') FROM roles r WHERE r.name = 'Store'
+    `);
+    raw.prepare(`INSERT INTO settings (key, value) VALUES ('sales_return_manage_granted', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
+  } catch (e) { console.error('[db] sales_return.manage grant failed:', e.message); }
 }
 
 // Structural edits (items / quantities / type / returnable) of a stock-moved challan: Store HOD, then Management when the extra
