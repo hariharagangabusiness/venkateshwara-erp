@@ -4,7 +4,7 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requireRole } = require('../middleware/auth');
-const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, getReturnableChallanDigestSettings, setReturnableChallanDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode, getBgLeadDays, setBgLeadDays } = require('../lib/settings');
+const { getCompanySettings, setCompanySettings, getEmailSettings, setEmailSettings, getInboundMailSettings, setInboundMailSettings, getPurchaseInboundMailSettings, setPurchaseInboundMailSettings, getPurchaseSettings, setPurchaseSettings, getSidebarGroupOrder, setSidebarGroupOrder, getPaidVia, setPaidVia, getWeeklyDigestSettings, setWeeklyDigestSettings, getDailyPurchaseDigestSettings, setDailyPurchaseDigestSettings, getReturnableChallanDigestSettings, setReturnableChallanDigestSettings, EMAIL_CHANNEL_KEYS, EMAIL_WORKFLOWS, getEmailChannels, setEmailChannels, addEmailChannel, deleteEmailChannel, parseEmailList, workflowAllowsExtras, getEmailWorkflowChannels, setEmailWorkflowChannels, getProjectPlanSparesMode, setProjectPlanSparesMode, getBgLeadDays, setBgLeadDays, getMessagingSettings, setMessagingSettings } = require('../lib/settings');
 const { sendMail } = require('../lib/mailer');
 const { getEmailTemplateCatalog, renderTemplate, templateTokens, createCustomTemplate, deleteCustomTemplate, getWorkflowTemplateAssignments, setWorkflowTemplateAssignments, validateTemplateAssignment, renderReportEmail, isHtmlTemplate, REPORT_BLOCK_RE } = require('../lib/emailTemplates');
 const { testConnection: testInboundMailConnection } = require('../lib/inboundMail');
@@ -409,6 +409,20 @@ router.get('/project-plan-spares-mode', (req, res) => res.json({ mode: getProjec
 router.put('/project-plan-spares-mode', requireRole('Admin'), (req, res) => {
   setProjectPlanSparesMode(req.body && req.body.mode);
   res.json({ mode: getProjectPlanSparesMode() });
+});
+
+// SMS gateway for customer OTPs. Secrets go out masked; a masked value coming back keeps the stored one.
+const MSG_FIELDS = ['provider', 'msg91_api_key', 'msg91_template_id', 'fast2sms_api_key', 'secret_url', 'secret_header', 'http_body'];
+const MSG_SECRETS = ['msg91_api_key', 'fast2sms_api_key', 'secret_header'];
+const maskMessaging = (cfg) => Object.fromEntries(MSG_FIELDS.map((k) => [k, MSG_SECRETS.includes(k) && cfg[k] ? '••••••••' : cfg[k] || '']));
+router.get('/messaging', requireRole('Admin'), (req, res) => res.json(maskMessaging(getMessagingSettings())));
+router.put('/messaging', requireRole('Admin'), (req, res) => {
+  const current = getMessagingSettings(), body = req.body || {};
+  const next = Object.fromEntries(MSG_FIELDS.map((k) => [k, String((body[k] === undefined || body[k] === '••••••••' ? current[k] : body[k]) || '').trim()]));
+  if (!['msg91', 'fast2sms', 'http'].includes(next.provider)) next.provider = 'none';
+  if (next.secret_url && !/^https?:\/\//i.test(next.secret_url)) return res.status(400).json({ error: 'The gateway URL must start with http:// or https://' });
+  setMessagingSettings(next);
+  res.json(maskMessaging(getMessagingSettings()));
 });
 
 module.exports = router;

@@ -5,13 +5,16 @@ const multer = require('multer');
 const { db } = require('../db');
 const { localDateStr, localMonthStr, localDateTimeStr } = require('../lib/dateUtil');
 const { siteVisitOn } = require('../lib/visitDays');
-const { authRequired, requirePermission } = require('../middleware/auth');
+const { authRequired, requirePermission, hasPermission } = require('../middleware/auth');
 const { generateServiceReportPdf } = require('../lib/serviceReportPdf');
 const { getCompanySettings, getServiceSettings, getServiceAckMailSettings, setServiceAckMailSettings, getInboundMailSettings } = require('../lib/settings');
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { runInboundMailScan } = require('../lib/inboundMail');
 const { makeUpload } = require('../lib/upload');
+const { badge: otpBadge } = require('../lib/otp');
 const signoff = require('../lib/serviceSignoff');
+const QRCode = require('qrcode');
+const { geo, visitInfo, newToken, openSegment, closeSegment, seedSegment, syncReport, splitByVisitDays } = require('../lib/serviceVisit');
 const router = express.Router();
 router.use(authRequired);
 
@@ -235,8 +238,10 @@ router.patch('/:id/schedule', requirePermission('service_request.manage'), (req,
   if (existing.status === 'PendingApproval') return res.status(400).json({ error: 'This request is still pending approval - it needs to be approved under My Approvals before it can be scheduled.' });
   const { employee_id, scheduled_date } = req.body;
   if (!employee_id || !scheduled_date) return res.status(400).json({ error: 'Pick both an employee and a date.' });
+  // Scheduling a paused (Pending Items) request resumes it: the technician can start the next visit.
   db.prepare(`
-    UPDATE service_requests SET employee_id = ?, scheduled_date = ?, status = CASE WHEN status IN ('Open','Pending Items') THEN 'Scheduled' ELSE status END
+    UPDATE service_requests SET employee_id = ?, scheduled_date = ?, status = CASE WHEN status IN ('Open','Pending Items') THEN 'Scheduled' ELSE status END,
+      job_status = CASE WHEN status = 'Pending Items' THEN 'Assigned' ELSE job_status END
     WHERE id = ?
   `).run(employee_id, scheduled_date, existing.id);
   res.json({ ok: true });
@@ -283,11 +288,14 @@ router.patch('/:id', requirePermission('service_request.manage'), (req, res) => 
   const updates = [], params = [];
   Object.entries(fields).forEach(([k, v]) => { if (v !== undefined) { updates.push(`${k} = ?`); params.push(v === '' ? null : v); } });
   if (status === 'Closed' && existing.status !== 'Closed') { updates.push('closed_at = ?'); params.push(localDateTimeStr()); }
+  if (status && existing.status === 'Pending Items' && status !== 'Pending Items') updates.push(`job_status = 'Assigned'`);
   if (!updates.length) return res.json({ ok: true });
   params.push(req.params.id);
   db.prepare(`UPDATE service_requests SET ${updates.join(', ')} WHERE id = ?`).run(...params);
   res.json({ ok: true });
 });
+
+const ON_HOLD = 'This request is on hold for pending items. The Service HOD has to resume or reassign it first.';
 
 // ===================== Technician job-state actions (part B) =====================
 // Start Work / Hold / Restart. Best-effort geolocation is captured on "start"
@@ -296,7 +304,8 @@ router.patch('/:id/job-status', (req, res) => {
   const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
   if (!sr) return res.status(404).json({ error: 'Not found' });
   if (!canFillReport(req, sr)) return res.status(403).json({ error: 'Only the technician this request is scheduled to (or Admin) can update its job status.' });
-  const { action, lat, lng } = req.body;
+  const { action, lat, lng, accuracy } = req.body;
+  if (sr.status === 'Pending Items') return res.status(400).json({ error: ON_HOLD });
   const rule = JOB_STATUS_TRANSITIONS[action];
   if (!rule) return res.status(400).json({ error: 'Unknown action.' });
   const current = sr.job_status || 'Assigned';
@@ -315,6 +324,12 @@ router.patch('/:id/job-status', (req, res) => {
       INSERT INTO service_request_status_log (sr_id, from_status, to_status, changed_by, lat, lng)
       VALUES (?,?,?,?,?,?)
     `).run(sr.id, current, rule.to, req.user.id, latNum, lngNum);
+    const report = currentReport(sr);
+    if (report && !LOCKED_REPORT.includes(report.status)) {
+      const at = geo(lat, lng, accuracy);
+      if (action === 'hold') closeSegment(report.id, at, localDateTimeStr(), 'hold');
+      if (action === 'restart' && report.visit_start_at) openSegment(report.id, at, localDateTimeStr());
+    }
   });
   tx();
   res.json({ ok: true, job_status: rule.to });
@@ -329,7 +344,7 @@ router.get('/:id/reports', (req, res) => {
     LEFT JOIN employees e ON e.id = sr.employee_id
     WHERE sr.service_request_id = ? ORDER BY sr.id DESC
   `).all(req.params.id);
-  res.json(rows);
+  res.json(rows.map(x => ({ ...x, feedback_token: undefined, otp_hash: undefined, visit: visitInfo(x) })));
 });
 
 // ===================== 15-day free-of-charge reopen (part C) =====================
@@ -461,7 +476,7 @@ router.get('/:id/report', (req, res) => {
     FROM service_report_spares s JOIN items i ON i.id = s.item_id LEFT JOIN service_centers sc ON sc.id = s.service_center_id
     WHERE s.service_report_id = ?
   `).all(report.id);
-  res.json({ ...report, spares });
+  res.json({ ...report, feedback_token: undefined, otp_hash: undefined, visit: visitInfo(report), spares });
 });
 
 function canFillReport(req, sr) {
@@ -469,19 +484,119 @@ function canFillReport(req, sr) {
   return req.user.employee_id && req.user.employee_id === sr.employee_id;
 }
 
+// SL. No (the printed pad's office-copy serial): the next number, given once when a report is first created.
+function nextSlNo() {
+  const maxRow = db.prepare(`SELECT MAX(CAST(sl_no AS INTEGER)) as m FROM service_reports WHERE sl_no GLOB '[0-9]*'`).get();
+  return String((maxRow && maxRow.m ? maxRow.m : 0) + 1);
+}
+
+// ===================== Start / End Visit and customer feedback =====================
+const NOT_ACTIVE = ['Closed', 'Rejected', 'PendingApproval', 'PendingSignOff'];
+const reportForVisit = (sr) => currentReport(sr) || db.prepare('SELECT * FROM service_reports WHERE id = ?').get(
+  db.prepare(`INSERT INTO service_reports (service_request_id, employee_id, status, sl_no) VALUES (?,?,'Draft',?)`)
+    .run(sr.id, sr.employee_id, nextSlNo()).lastInsertRowid);
+
+// One tap: server time + the phone's location on the current visit's report. A second tap never moves the start.
+router.post('/:id/visit/start', (req, res) => {
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  if (!canFillReport(req, sr)) return res.status(403).json({ error: 'Only the technician this request is scheduled to can start the visit.' });
+  if (!sr.employee_id) return res.status(400).json({ error: 'Assign a technician to this request first.' });
+  if (NOT_ACTIVE.includes(sr.status)) return res.status(400).json({ error: `A visit cannot be started on a request that is ${sr.status}.` });
+  if (sr.status === 'Pending Items') return res.status(400).json({ error: ON_HOLD });
+  const at = geo(req.body.lat, req.body.lng, req.body.accuracy);
+  const report = db.transaction(() => {
+    const r = reportForVisit(sr);
+    if (LOCKED_REPORT.includes(r.status)) return r;
+    const now = localDateTimeStr();
+    openSegment(r.id, at, now);
+    const job = sr.job_status || 'Assigned';
+    if (job === 'Assigned' || job === 'OnHold') {
+      db.prepare(`UPDATE service_requests SET job_status = 'InProgress', start_lat = ?, start_lng = ?, start_captured_at = ? WHERE id = ?`)
+        .run(at.lat, at.lng, now, sr.id);
+      db.prepare(`INSERT INTO service_request_status_log (sr_id, from_status, to_status, changed_by, lat, lng) VALUES (?,?,'InProgress',?,?,?)`)
+        .run(sr.id, job, req.user.id, at.lat, at.lng);
+    }
+    return db.prepare('SELECT * FROM service_reports WHERE id = ?').get(r.id);
+  })();
+  res.json({ report_id: report.id, visit: visitInfo(report) });
+});
+
+// Admin / Service HOD only: type the times for a visit on an earlier day (e.g. the technician forgot to tap).
+router.post('/:id/visit/times', (req, res) => {
+  if (!isServiceHOD(req.user)) return res.status(403).json({ error: 'Only Admin or the Service HOD can edit visit times.' });
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  const { activity_date: date, start_time: from, end_time: to } = req.body;
+  const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date)) || !hm.test(String(from)) || !hm.test(String(to))) return res.status(400).json({ error: 'Enter the date, start time and end time.' });
+  if (date >= localDateStr()) return res.status(400).json({ error: "Manual times are for earlier days only. Use Start Visit for today's visit." });
+  if (to <= from) return res.status(400).json({ error: 'End time must be after start time.' });
+  const current = currentReport(sr);
+  if (current && ['Approved', 'SubmittedToAccounts'].includes(current.status)) return res.status(400).json({ error: 'This report is signed off. Unlock it first.' });
+  if (!current && (!sr.employee_id || NOT_ACTIVE.includes(sr.status))) return res.status(400).json({ error: 'There is no report to edit on this request.' });
+  db.transaction(() => {
+    const r = reportForVisit(sr);
+    seedSegment(r);
+    const onDay = db.prepare('SELECT * FROM service_visit_segments WHERE service_report_id = ? AND substr(start_at, 1, 10) = ? ORDER BY start_at, id').all(r.id, date);
+    const first = onDay[0] || {}, last = onDay[onDay.length - 1] || {};
+    // A captured location belongs to its captured moment: it stays only if that time is not being changed.
+    const keepStart = String(first.start_at || '').slice(0, 16) === `${date} ${from}`, keepEnd = String(last.end_at || '').slice(0, 16) === `${date} ${to}`;
+    db.prepare('DELETE FROM service_visit_segments WHERE service_report_id = ? AND substr(start_at, 1, 10) = ?').run(r.id, date);
+    db.prepare(`INSERT INTO service_visit_segments (service_report_id, start_at, start_lat, start_lng, start_accuracy, end_at, end_lat, end_lng, end_accuracy, end_reason, pending_note, manual)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`).run(r.id, `${date} ${from}:00`,
+      keepStart ? first.start_lat : null, keepStart ? first.start_lng : null, keepStart ? first.start_accuracy : null,
+      `${date} ${to}:00`, keepEnd ? last.end_lat : null, keepEnd ? last.end_lng : null, keepEnd ? last.end_accuracy : null,
+      last.end_reason || 'manual', last.pending_note || null);
+    syncReport(r.id);
+    db.prepare(`UPDATE service_reports SET time_edited_by = ?, time_edited_at = (datetime('now','localtime')) WHERE id = ?`).run(req.user.id, r.id);
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'service_visit_time_edited', 'service_report', r.id,
+        `${onDay.map(s => `${s.start_at} to ${s.end_at || '-'} (GPS ${s.start_lat ?? '-'},${s.start_lng ?? '-'} / ${s.end_lat ?? '-'},${s.end_lng ?? '-'})`).join('; ') || 'no visit'} -> ${date} ${from}-${to}`);
+  })();
+  res.json({ ok: true });
+});
+
+// Visit times, customer feedback and the feedback QR for every report on a request.
+router.get('/:id/visit', async (req, res) => {
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  if (!(canFillReport(req, sr) || canSignOff(req.user) || canVerifyCollection(req.user) || hasPermission(req.user, 'service_request.manage'))) {
+    return res.status(403).json({ error: 'You do not have access to this service report.' });
+  }
+  const origin = String(req.query.origin || '').replace(/\/+$/, '');
+  const rows = db.prepare(`SELECT r.*, e.full_name as employee_name FROM service_reports r LEFT JOIN employees e ON e.id = r.employee_id
+    WHERE r.service_request_id = ? ORDER BY r.id DESC`).all(sr.id);
+  const reports = await Promise.all(rows.map(async (r) => {
+    // Reports submitted before this feature get their link the first time they are opened.
+    const finished = !['Draft', 'Submitted'].includes(r.status); // a paused visit has nothing to rate yet
+    if (!r.feedback_token && finished) {
+      r.feedback_token = newToken();
+      db.prepare('UPDATE service_reports SET feedback_token = ? WHERE id = ?').run(r.feedback_token, r.id);
+    }
+    const path = r.feedback_token && finished ? '/service-feedback/' + r.feedback_token : null;
+    return {
+      id: r.id, sl_no: r.sl_no, status: r.status, employee_name: r.employee_name, visit: visitInfo(r), link: path,
+      qr: path && !r.feedback_submitted_at && /^https?:\/\/[^\s/]+$/.test(origin) ? await QRCode.toDataURL(origin + path, { margin: 1, width: 260 }) : null,
+      feedback: r.feedback_submitted_at ? { at: r.feedback_submitted_at, mobile: r.customer_mobile, verified: r.customer_mobile_verified ? otpBadge(r.otp_channel) : null, name: r.feedback_name, rating: r.feedback_rating, remarks: r.feedback_text, signature: r.feedback_signature_path } : null,
+    };
+  }));
+  res.json({ sr_no: sr.sr_no, can_edit_time: isServiceHOD(req.user), reports });
+});
+
 router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
   const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
   if (!sr) return res.status(404).json({ error: 'Not found' });
   if (!canFillReport(req, sr)) return res.status(403).json({ error: 'Only the employee this request is scheduled to can fill its report.' });
+  if (sr.status === 'Pending Items') return res.status(400).json({ error: ON_HOLD });
   const {
-    pending_items, pending_items_comments, amount_travel, amount_service, amount_spares, submit,
+    pending_items, pending_items_comments, amount_travel, amount_service, amount_spares, submit, pause,
     service_center_id, spares,
     customer_name, customer_address, contact_person, contact_no, engineer_name,
-    visit_from, visit_to, days_at_site, activity_date, activity_start_time, activity_end_time,
+    visit_from, visit_to, days_at_site,
     machine_type, machine_capacity, type_of_visit, reason_for_visit, faults_found, action_taken,
-    completion_remarks, amount_updown_food, machine_working_satisfactorily, visit_rating,
-    overall_feedback, customer_remarks, customer_signatory_mobile, engineer_remarks, engineer_signatory_mobile,
-    customer_signature_data, end_lat, end_lng, payment_mode, payment_reference,
+    completion_remarks, amount_updown_food, engineer_remarks, engineer_signatory_mobile,
+    end_lat, end_lng, end_accuracy, payment_mode, payment_reference,
   } = req.body;
   const existing = currentReport(sr);
   // Editable while Draft, Submitted (pending items) or SentBack; locked while awaiting sign-off and after it.
@@ -489,8 +604,10 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     return res.status(400).json({ error: 'This report has been submitted for sign-off and can no longer be edited.' });
   }
   const sentBack = !!existing && existing.status === 'SentBack';
-  const pendingFlag = pending_items === true || pending_items === 'true' || pending_items === '1' || pending_items === 1 ? 1 : 0;
-  const isSubmit = submit === true || submit === 'true' || submit === '1';
+  // "Pause & Hold" is a submit with pending items: it ends this visit segment and hands the request back to the queue.
+  const isPause = pause === '1' || pause === true;
+  const pendingFlag = isPause || pending_items === true || pending_items === 'true' || pending_items === '1' || pending_items === 1 ? 1 : 0;
+  const isSubmit = isPause || submit === true || submit === 'true' || submit === '1';
   const status = isSubmit ? (pendingFlag ? 'Submitted' : 'Reconciliation') : (sentBack ? 'SentBack' : 'Draft');
   const total = signoff.chargesTotal({ amount_service, amount_travel, amount_spares });
   const mode = total > 0 ? (payment_mode || null) : null;
@@ -498,50 +615,37 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
   if (mode && !signoff.PAYMENT_MODES.includes(mode)) return res.status(400).json({ error: 'Unknown payment mode.' });
   const handwrittenPath = req.file ? '/uploads/service-reports/' + req.file.filename : (existing ? existing.handwritten_report_path : null);
 
-  // Mandatory fields (part D): every field is required on FINAL submission,
-  // except the attachment (handwritten_report) - a draft/hold save is exempt.
-  if (isSubmit) {
+  // Mandatory fields (part D): every field is required on FINAL submission, except the attachment. A draft or a
+  // pause is exempt. The customer's mobile, rating, remarks and signature come from the feedback QR, not this form.
+  const visit = existing ? visitInfo(existing) : null;
+  if (isSubmit && pendingFlag) {
+    if (!String(pending_items_comments || '').trim()) return res.status(400).json({ error: 'Say which items are pending.' });
+    if (!sentBack && !(visit && visit.open)) return res.status(400).json({ error: 'Tap "Start Visit" before pausing, so the time on site is recorded.' });
+  }
+  if (isSubmit && !pendingFlag) {
     const required = {
       customer_name, customer_address, contact_person, contact_no, engineer_name,
-      visit_from, visit_to, days_at_site, activity_date, activity_start_time, activity_end_time,
+      visit_from, visit_to, days_at_site,
       machine_type, machine_capacity, type_of_visit, reason_for_visit, faults_found, action_taken,
-      completion_remarks, machine_working_satisfactorily, visit_rating, overall_feedback,
-      customer_remarks, customer_signatory_mobile, engineer_remarks, engineer_signatory_mobile,
+      completion_remarks, engineer_remarks, engineer_signatory_mobile,
     };
     const missing = Object.entries(required).filter(([k, v]) => v === undefined || v === null || String(v).trim() === '').map(([k]) => k);
-    const hasSignature = (existing && existing.customer_signature_path) ||
-      (customer_signature_data && /^data:image\/png;base64,/.test(customer_signature_data));
-    if (!hasSignature) missing.push('customer_signature');
     if (total > 0 && !mode) missing.push('payment_mode');
     if (signoff.REFERENCE_MODES.includes(mode) && !reference) missing.push('payment_reference');
+    // Times come from Start Visit (or a manager's edit); a draft typed before that existed keeps its own.
+    if (!sentBack && !(visit && visit.can_submit)) {
+      return res.status(400).json({ error: 'Tap "Start Visit" before submitting. For an earlier day, ask the Service HOD or Admin to enter the visit times.' });
+    }
     if (missing.length) {
       return res.status(400).json({ error: `The following field(s) are required to submit the report: ${missing.join(', ')}.` });
     }
-  }
-
-  // Customer signature - drawn on the employee's phone/device (canvas ->
-  // PNG data URL). Only overwrite the stored signature when the employee
-  // actually drew something new; a blank/untouched canvas never gets sent
-  // by the frontend, so any data URL here is a real signature.
-  let signaturePath = existing ? existing.customer_signature_path : null;
-  if (customer_signature_data && /^data:image\/png;base64,/.test(customer_signature_data)) {
-    try {
-      const sigDir = path.join(uploadDir, 'signatures');
-      fs.mkdirSync(sigDir, { recursive: true });
-      const fileName = 'sig-' + Date.now() + '-' + sr.id + '.png';
-      fs.writeFileSync(path.join(sigDir, fileName), Buffer.from(customer_signature_data.split(',')[1], 'base64'));
-      signaturePath = '/uploads/service-reports/signatures/' + fileName;
-    } catch (e) { /* best-effort - don't fail the whole report save over a signature write */ }
   }
 
   // SL. No (the printed pad's office-copy serial) - auto-generated in
   // sequence the first time a report is created for a request, never
   // editable afterwards.
   let slNo = existing ? existing.sl_no : null;
-  if (!existing) {
-    const maxRow = db.prepare(`SELECT MAX(CAST(sl_no AS INTEGER)) as m FROM service_reports WHERE sl_no GLOB '[0-9]*'`).get();
-    slNo = String((maxRow && maxRow.m ? maxRow.m : 0) + 1);
-  }
+  if (!existing) slNo = nextSlNo();
 
   // Spares lines (multipart form field, so JSON-encoded). Draft saves never touch stock. Every Submit reconciles stock
   // with what this report already took: the old lines go back to their center, the new ones come out. Field not sent = unchanged.
@@ -577,13 +681,9 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
       sl_no: slNo, customer_name: customer_name || null, customer_address: customer_address || null,
       contact_person: contact_person || null, contact_no: contact_no || null, engineer_name: engineer_name || null,
       visit_from: visit_from || null, visit_to: visit_to || null, days_at_site: Number(days_at_site) || null,
-      activity_date: activity_date || null, activity_start_time: activity_start_time || null, activity_end_time: activity_end_time || null,
       machine_type: machine_type || null, machine_capacity: machine_capacity || null, type_of_visit: type_of_visit || null,
       reason_for_visit: reason_for_visit || null, faults_found: faults_found || null, action_taken: action_taken || null,
       completion_remarks: completion_remarks || null, amount_updown_food: Number(amount_updown_food) || 0,
-      machine_working_satisfactorily: machine_working_satisfactorily || null, visit_rating: visit_rating || null,
-      overall_feedback: overall_feedback || null, customer_remarks: customer_remarks || null,
-      customer_signatory_mobile: customer_signatory_mobile || null, customer_signature_path: signaturePath,
       engineer_remarks: engineer_remarks || null, engineer_signatory_mobile: engineer_signatory_mobile || null,
     };
     const extraCols = Object.keys(extra);
@@ -628,14 +728,17 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     }
     if (isSubmit) {
       // Best-effort end-of-job geolocation (part B) - captured once, on final submit.
-      const endLat = (end_lat !== undefined && end_lat !== null && end_lat !== '') ? Number(end_lat) : null;
-      const endLng = (end_lng !== undefined && end_lng !== null && end_lng !== '') ? Number(end_lng) : null;
+      const end = geo(end_lat, end_lng, end_accuracy);
+      const endLat = end.lat, endLng = end.lng;
+      // A final submit issues the customer's link; either kind ends the running visit segment (a correction has none).
+      if (!pendingFlag) db.prepare('UPDATE service_reports SET feedback_token = COALESCE(feedback_token, ?) WHERE id = ?').run(newToken(), reportId);
+      // an older draft with a typed start and no end gets the end it would have typed
+      db.prepare(`UPDATE service_reports SET activity_end_time = ? WHERE id = ? AND visit_start_at IS NULL AND COALESCE(activity_end_time, '') = ''`).run(localDateTimeStr().slice(11, 16), reportId);
+      if (!sentBack) closeSegment(reportId, end, localDateTimeStr(), pendingFlag ? 'pause' : 'submit', pendingFlag ? pending_items_comments : null);
       if (pendingFlag) {
-        // back into the Service Request queue for further action - job stays
-        // "Assigned" (job_status) so it can be started again by whoever it's
-        // reassigned to, but its end location for this leg is still logged.
+        // Back into the Service HOD's queue, on hold until they resume or reassign it.
         db.prepare(`
-          UPDATE service_requests SET status = 'Pending Items', reopen_reason = ?, job_status = 'Assigned',
+          UPDATE service_requests SET status = 'Pending Items', reopen_reason = ?, job_status = 'OnHold',
             end_lat = ?, end_lng = ?, end_captured_at = (datetime('now','localtime'))
           WHERE id = ?
         `).run(pending_items_comments || null, endLat, endLng, sr.id);
@@ -653,7 +756,7 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
         db.prepare(`
           INSERT INTO service_request_status_log (sr_id, from_status, to_status, changed_by, lat, lng)
           VALUES (?, ?, ?, ?, ?, ?)
-        `).run(sr.id, sr.job_status || 'InProgress', pendingFlag ? 'Assigned' : 'Completed', req.user.id, endLat, endLng);
+        `).run(sr.id, sr.job_status || 'InProgress', pendingFlag ? 'OnHold' : 'Completed', req.user.id, endLat, endLng);
       }
     }
     return reportId;
@@ -849,13 +952,14 @@ function dailySchedule(date) {
     ORDER BY customer, s.id
   `).all();
   const reportsBySr = new Map();
-  db.prepare(`
+  const reportRows = db.prepare(`
     SELECT r.id, r.service_request_id, r.employee_id, re.full_name AS employee_name, r.status, r.visit_from,
            COALESCE(MAX(NULLIF(r.visit_to, ''), r.visit_from), r.visit_from) AS visit_to, r.machine_type, r.machine_capacity,
            COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0) AS amount
     FROM service_reports r LEFT JOIN employees re ON re.id = r.employee_id
     ORDER BY r.id DESC
-  `).all().forEach(r => {
+  `).all();
+  splitByVisitDays(reportRows).forEach(r => {
     if (!reportsBySr.has(r.service_request_id)) reportsBySr.set(r.service_request_id, []);
     reportsBySr.get(r.service_request_id).push(r);
   });

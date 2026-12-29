@@ -214,10 +214,11 @@ function srRowHTML(r) {
       ${r.email_excerpt ? `<br><span class="muted" style="font-size:11px;">${esc(r.email_excerpt)}</span>` : ''}
       ${r.source === 'Email' ? `<br><a href="#" style="font-size:11px;" onclick="viewSrSourceEmail(${r.id},'${esc(r.sr_no)}');return false;">View Original Email</a>` : ''}
     </td>
-    <td>${badge(r.status)}${r.status==='Pending Items' ? ' <span class="muted" style="font-size:11px;">(back from technician)</span>' : ''}</td>
+    <td>${badge(r.status)}${r.status==='Pending Items' ? ` <span class="muted" style="font-size:11px;">(on hold: ${esc(r.reopen_reason) || 'back from technician'})</span>` : ''}</td>
     <td>${r.report_count ? `<button class="btn small outline" onclick="viewSrReportHistory(${r.id},'${esc(r.sr_no)}')">View (${r.report_count})</button> <button class="btn small outline" type="button" onclick="downloadSvcReportPdf(${r.id})">Report PDF</button>` : '-'}</td>
     <td>${actionButtonsCell(`${srActions(r)}
       <button class="btn small outline" type="button" onclick="openEditSR(${r.id})">Edit</button>
+      ${r.employee_id ? `<button class="btn small outline" type="button" onclick="openSvcVisit(${r.id})">Visit / QR</button>` : ''}
       <button class="btn small outline" type="button" onclick="viewSrUpdates(${r.id},'${esc(r.sr_no)}')">Updates</button>`)}</td></tr>`;
 }
 // Same source-email fetch as viewSrSourceEmail() below, but toggles inline
@@ -258,7 +259,7 @@ function srActions(r) {
   if (r.status === 'PendingApproval') {
     return '<span class="muted" style="font-size:11px;">Awaiting HOD/Supervisor approval (My Approvals)</span>';
   }
-  if (r.can_schedule) parts.push(`<button class="btn small outline" onclick="openScheduleSR(${r.id})">${r.scheduled_date ? 'Reschedule' : 'Open & Schedule'}</button>`);
+  if (r.can_schedule) parts.push(`<button class="btn small outline" onclick="openScheduleSR(${r.id})">${r.status === 'Pending Items' ? 'Resume / Reassign' : r.scheduled_date ? 'Reschedule' : 'Open & Schedule'}</button>`);
   if (r.status === 'PendingSignOff') {
     parts.push('<span class="muted" style="font-size:11px;">Awaiting report sign-off (Reconciliation)</span>');
   } else if (r.status !== 'Closed' && r.status !== 'Rejected') {
@@ -521,9 +522,11 @@ function svcMineActions(r) {
   const parts = [];
   const js = r.job_status || 'Assigned';
   if (r.status === 'Closed') return r.report_status ? `<button class="btn small outline" onclick="openServiceReport(${r.id})">Open Report</button>` : '<span class="muted">Closed</span>';
-  if (js === 'Assigned' || js === 'OnHold') {
-    parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'${js==='OnHold'?'restart':'start'}')">${js==='OnHold'?'Restart':'Start Work'}</button>`);
+  if (r.status === 'Pending Items') return `<span class="muted">On hold - waiting for Service HOD</span> <button class="btn small outline" onclick="openServiceReport(${r.id})">Open Report</button>`;
+  if (js === 'Assigned' && !['PendingSignOff', 'PendingApproval', 'Rejected'].includes(r.status)) {
+    parts.push(`<button class="btn small green" onclick="svcStartFromList(${r.id})">Start Visit</button>`);
   }
+  if (js === 'OnHold') parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'restart')">Restart</button>`);
   if (js === 'InProgress') {
     parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'hold')">Hold</button>`);
   }
@@ -531,22 +534,11 @@ function svcMineActions(r) {
   parts.push(`<button class="btn small outline" onclick="openServiceReport(${r.id})">${!r.report_status ? 'Fill Report' : (reportEditable ? 'Re-edit Report' : 'Open Report')}</button>`);
   return parts.join(' ');
 }
-window.svcJobAction = (srId, action) => {
-  const finish = (lat, lng) => {
-    api(`/service/${srId}/job-status`, { method: 'PATCH', body: JSON.stringify({ action, lat, lng }) })
-      .then(() => navigate('service-mine'))
-      .catch(e => alert(e.message));
-  };
-  // Best-effort geolocation - never blocks the workflow on denial/unavailability.
-  if (action === 'start' && navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => finish(pos.coords.latitude, pos.coords.longitude),
-      () => finish(null, null),
-      { timeout: 8000 }
-    );
-  } else {
-    finish(null, null);
-  }
+window.svcJobAction = async (srId, action) => {
+  try {
+    await api(`/service/${srId}/job-status`, { method: 'PATCH', body: JSON.stringify({ action, ...(await svcGeo()) }) });
+    await navigate('service-mine');
+  } catch (e) { alert(e.message); }
 };
 let SVC_SPARES = [];
 window.openServiceReport = async (srId) => {
@@ -564,14 +556,15 @@ window.openServiceReport = async (srId) => {
   SVC_SPARES = report && report.spares && report.spares.length
     ? report.spares.map(s => ({ item_id: s.item_id, quantity: s.quantity, unit_rate: s.unit_rate }))
     : [];
-  const editable = !report || ['Draft', 'Submitted', 'SentBack'].includes(report.status);
+  const onHold = sr.status === 'Pending Items';
+  const editable = !onHold && (!report || ['Draft', 'Submitted', 'SentBack'].includes(report.status));
   const machineTypes = ['Simple Bagging Machine', 'Duplex Bagging Machine', 'Stitching Machine', 'Conveyor / Loader', 'Hyd. Loader / Stacker', 'Others'];
   const visitTypes = ['Installation/Commissioning', 'Warranty', 'AMC', 'Emergency', 'Additional'];
   const g = (field, fallback) => (report && report[field] != null && report[field] !== '') ? report[field] : (fallback != null ? fallback : '');
   const v = (field, fallback) => esc(g(field, fallback));
   const dis = editable ? '' : 'disabled';
-  const sigPath = report ? report.customer_signature_path : null;
   body.innerHTML = `
+    ${onHold ? `<div class="msg err" style="display:block;">On hold for pending items: ${esc(report && report.pending_items_comments) || '-'}. The Service HOD has to resume or reassign this request before the next visit.</div>` : ''}
     ${report && report.status === 'SentBack' ? `<div class="msg err" style="display:block;">Sent back for correction: ${esc(report.signoff_remarks)}</div>` : ''}
     <h4 style="margin-top:0;">Visit / Customer Details</h4>
     <div class="form-grid">
@@ -585,12 +578,9 @@ window.openServiceReport = async (srId) => {
       <div><label>Visit To</label><input id="svc-visit-to" type="date" value="${v('visit_to', sr.scheduled_date || '')}" ${dis}></div>
       <div><label>No. of Days at Site</label><input id="svc-days" type="number" step="0.5" value="${v('days_at_site', 1)}" ${dis}></div>
     </div>
-    <h4>Activity</h4>
-    <div class="form-grid">
-      <div><label>Activity Date</label><input id="svc-act-date" type="date" value="${v('activity_date', sr.scheduled_date || '')}" ${dis}></div>
-      <div><label>Activity Start Time</label><input id="svc-act-start" type="time" value="${v('activity_start_time')}" ${dis}></div>
-      <div><label>Activity End Time</label><input id="svc-act-end" type="time" value="${v('activity_end_time')}" ${dis}></div>
-    </div>
+    <h4>Visit Time &amp; Location</h4>
+    <div id="svc-visit-card">${svcVisitCardHTML(srId, report && report.visit, editable && !(report && report.status === 'SentBack'))}</div>
+    <div id="svc-feedback-card"></div>
     <h4>Machine Details</h4>
     <div class="form-grid">
       <div><label>Machine Type</label><select id="svc-machine-type" ${dis}>
@@ -609,8 +599,8 @@ window.openServiceReport = async (srId) => {
     </div>
     <h4>Follow-up</h4>
     <div class="form-grid">
-      <div><label><input type="checkbox" id="svc-pending" ${report&&report.pending_items?'checked':''} ${dis} onchange="document.getElementById('svc-pending-wrap').style.display=this.checked?'':'none'"> Pending Items?</label></div>
-      <div id="svc-pending-wrap" style="grid-column:1/-1;display:${report&&report.pending_items?'':'none'};"><label>Pending Items Comments</label><textarea id="svc-pending-comments" rows="1" ${dis}>${report?esc(report.pending_items_comments)||'':''}</textarea></div>
+      <div><label><input type="checkbox" id="svc-pending" ${onHold?'checked':''} ${dis} onchange="svcPendingToggle(this.checked)"> Pending Items?</label></div>
+      <div id="svc-pending-wrap" style="grid-column:1/-1;display:${onHold?'':'none'};"><label>Pending Items Comments</label><textarea id="svc-pending-comments" rows="1" ${dis}>${report?esc(report.pending_items_comments)||'':''}</textarea></div>
     </div>
     <h4>Charges</h4>
     <div class="form-grid">
@@ -626,35 +616,12 @@ window.openServiceReport = async (srId) => {
       <div><label>Hand Written Report (image/PDF)</label><input id="svc-file" type="file" accept="image/*,.pdf" ${dis}></div>
     </div>
     ${report && report.handwritten_report_path ? `<p><a href="${report.handwritten_report_path}" target="_blank">View uploaded hand-written report</a></p>` : ''}
-    <h4>Customer Feedback &amp; Sign-off</h4>
+    <h4>Engineer Sign-off</h4>
     <div class="form-grid">
-      <div><label>Machine Working Satisfactorily?</label><select id="svc-machine-ok" ${dis}>
-        <option value="">- Select -</option>
-        <option value="Yes" ${g('machine_working_satisfactorily')==='Yes'?'selected':''}>Yes</option>
-        <option value="No" ${g('machine_working_satisfactorily')==='No'?'selected':''}>No</option>
-      </select></div>
-      <div><label>Rate This Visit</label><select id="svc-rating" ${dis}>
-        <option value="">- Select -</option>
-        ${['Excellent','Good','Average'].map(r => `<option value="${r}" ${g('visit_rating')===r?'selected':''}>${r}</option>`).join('')}
-      </select></div>
-      <div><label>Overall Feedback</label><select id="svc-feedback" ${dis}>
-        <option value="">- Select -</option>
-        ${['Satisfactory','Non Satisfactory'].map(f => `<option value="${f}" ${g('overall_feedback')===f?'selected':''}>${f}</option>`).join('')}
-      </select></div>
-      <div style="grid-column:1/-1;"><label>Customer Remarks</label><textarea id="svc-cust-remarks" rows="1" ${dis}>${v('customer_remarks')}</textarea></div>
-      <div><label>Customer Rep Mobile Number</label><input id="svc-cust-mobile" value="${v('customer_signatory_mobile')}" ${dis}></div>
       <div style="grid-column:1/-1;"><label>Engineer Remarks</label><textarea id="svc-eng-remarks" rows="1" ${dis}>${v('engineer_remarks')}</textarea></div>
       <div><label>Engineer Mobile Number</label><input id="svc-eng-mobile" value="${v('engineer_signatory_mobile')}" ${dis}></div>
     </div>
-    <label>Customer Signature</label>
-    <div>
-      ${editable
-        ? `<canvas id="svc-sig-canvas" width="600" height="160" style="border:1px solid var(--border,#ccc);width:100%;max-width:600px;height:160px;touch-action:none;background:#fff;border-radius:6px;"></canvas>
-           <div style="margin-top:6px;"><button class="btn small outline" type="button" onclick="clearSvcSignature()">Clear Signature</button>
-           <span class="muted" style="margin-left:8px;">Have the customer sign with a finger or stylus above.</span></div>`
-        : (sigPath ? `<img src="${sigPath}" alt="Customer signature" style="max-width:400px;border:1px solid var(--border,#ccc);border-radius:6px;background:#fff;">`
-                    : `<p class="muted">No signature captured.</p>`)}
-    </div>
+    ${svcOldSignoffHTML(report)}
     <h4 style="margin-top:14px;">Spares Used (deducted from that service center's stock)</h4>
     <div class="form-grid">
       <div><label>Service Center</label><select id="svc-spares-center" ${editable?'':'disabled'}>
@@ -667,14 +634,16 @@ window.openServiceReport = async (srId) => {
     ${editable ? `
       <div class="hig-savebar">
         <button class="btn outline" onclick="saveServiceReport(${srId}, false)">Save Draft</button>
-        <button class="btn green" onclick="saveServiceReport(${srId}, true)">Submit</button>
+        <button class="btn green" id="svc-submit-btn" onclick="saveServiceReport(${srId}, true)">Submit</button>
+        <button class="btn green" id="svc-pause-btn" style="display:none;" onclick="saveServiceReport(${srId}, false, true)">Pause &amp; Hold (Pending Items)</button>
       </div>
-    ` : `<p class="muted">This report is ${esc(report.status === 'Reconciliation' ? 'awaiting HOD sign-off' : report.status)} and can no longer be edited.</p>`}
+    ` : onHold ? '' : `<p class="muted">This report is ${esc(report.status === 'Reconciliation' ? 'awaiting HOD sign-off' : report.status)} and can no longer be edited.</p>`}
     ${report ? `<button class="btn outline" onclick="downloadSvcReportPdf(${srId})">Download PDF</button>` : ''}
     <div id="svc-err" class="msg err" style="display:none;margin-top:10px;"></div>
     ${earlier.length ? collapsiblePanel('svc-earlier-' + srId, `Earlier visit reports (${earlier.length})`, earlier.map(r => `
       <div style="border:1px solid var(--border,#ccc);border-radius:6px;padding:10px;margin-bottom:10px;">
         <p><b>${esc(r.employee_name)||'-'}</b> &middot; ${svcReportBadge(r.status)} &middot; <span class="muted">Visit ${fmtDMY(r.visit_from)} - ${fmtDMY(r.visit_to)}</span></p>
+        ${svcVisitLinesHTML(r.visit)}
         <p><b>What Went Wrong (Root Cause):</b> ${esc(r.faults_found)||'-'}</p>
         <p><b>How It Was Corrected (Action Taken):</b> ${esc(r.action_taken)||'-'}</p>
         <p><b>Completion Remarks / Pending Reasons:</b> ${esc(r.completion_remarks)||'-'}</p>
@@ -682,54 +651,25 @@ window.openServiceReport = async (srId) => {
         <p><b>Charges:</b> Service ${esc(r.amount_service||0)}, Travel ${esc(r.amount_travel||0)}, Spares ${esc(r.amount_spares||0)}, Up/Down &amp; Food ${esc(r.amount_updown_food||0)}</p>
         <button type="button" class="btn small outline" onclick="downloadSvcReportPdf(${srId}, ${r.id})">PDF</button>
       </div>`).join('')) : ''}`;
-  window.__SVC_HAS_EXISTING_SIG = !!sigPath;
+  window.__SVC_STARTED = !!(report && (report.visit.can_submit || report.status === 'SentBack'));
+  window.__SVC_RUNNING = !!(report && (report.visit.open || report.status === 'SentBack'));
+  if (report && report.status !== 'Draft') loadSvcFeedbackCard(srId, report.id);
   renderSvcSpareLines(editable);
-  initSvcSignaturePad(sigPath, editable);
 };
-window.__SVC_SIG_DIRTY = false;
-function initSvcSignaturePad(existingPath, editable) {
-  window.__SVC_SIG_DIRTY = false;
-  const canvas = document.getElementById('svc-sig-canvas');
-  if (!canvas) return; // not editable - a static <img> is shown instead
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  if (existingPath) {
-    const img = new Image();
-    img.onload = () => ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    img.src = existingPath;
-  }
-  if (!editable) return;
-  let drawing = false, last = null;
-  const pos = (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const t = e.touches && e.touches[0];
-    const cx = (t ? t.clientX : e.clientX) - rect.left;
-    const cy = (t ? t.clientY : e.clientY) - rect.top;
-    return { x: cx * canvas.width / rect.width, y: cy * canvas.height / rect.height };
-  };
-  const start = (e) => { drawing = true; last = pos(e); window.__SVC_SIG_DIRTY = true; e.preventDefault(); };
-  const move = (e) => {
-    if (!drawing) return;
-    const p = pos(e);
-    ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke();
-    last = p; e.preventDefault();
-  };
-  const end = () => { drawing = false; };
-  canvas.addEventListener('mousedown', start);
-  canvas.addEventListener('mousemove', move);
-  canvas.addEventListener('mouseup', end);
-  canvas.addEventListener('mouseleave', end);
-  canvas.addEventListener('touchstart', start, { passive: false });
-  canvas.addEventListener('touchmove', move, { passive: false });
-  canvas.addEventListener('touchend', end, { passive: false });
+// Customer details recorded on this form before the feedback QR existed: shown, never edited.
+function svcOldSignoffHTML(r) {
+  if (!r) return '';
+  const rows = [['Machine Working Satisfactorily', r.machine_working_satisfactorily], ['Visit Rating', r.visit_rating], ['Overall Feedback', r.overall_feedback],
+    ['Customer Remarks', r.customer_remarks], ['Customer Rep Mobile', r.customer_signatory_mobile]].filter(([, value]) => value);
+  if (!rows.length && !r.customer_signature_path) return '';
+  return `<h4>Customer Sign-off (recorded earlier)</h4>${rows.map(([label, value]) => `<p><b>${label}:</b> ${esc(value)}</p>`).join('')}
+    ${r.customer_signature_path ? `<img src="${esc(r.customer_signature_path)}" alt="Customer signature" style="max-width:400px;border:1px solid var(--border,#ccc);border-radius:6px;background:#fff;">` : ''}`;
 }
-window.clearSvcSignature = () => {
-  const canvas = document.getElementById('svc-sig-canvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  window.__SVC_SIG_DIRTY = false;
+// Ticking Pending Items swaps Submit for Pause & Hold.
+window.svcPendingToggle = (pending) => {
+  document.getElementById('svc-pending-wrap').style.display = pending ? '' : 'none';
+  document.getElementById('svc-submit-btn').style.display = pending ? 'none' : '';
+  document.getElementById('svc-pause-btn').style.display = pending ? '' : 'none';
 };
 function renderSvcSpareLines(editable) {
   const el = document.getElementById('svc-spares-lines');
@@ -762,21 +702,21 @@ window.downloadSvcReportPdf = async (srId, reportId) => {
 const SVC_REQUIRED_FIELDS = [
   ['svc-cust-name','Customer Name'],['svc-cust-address','Customer Address'],['svc-contact-person','Contact Person'],
   ['svc-contact-no','Contact No'],['svc-engineer-name','Engineer Name'],['svc-visit-from','Visit From'],
-  ['svc-visit-to','Visit To'],['svc-days','No. of Days at Site'],['svc-act-date','Activity Date'],
-  ['svc-act-start','Activity Start Time'],['svc-act-end','Activity End Time'],['svc-machine-type','Machine Type'],
+  ['svc-visit-to','Visit To'],['svc-days','No. of Days at Site'],['svc-machine-type','Machine Type'],
   ['svc-machine-capacity','Capacity'],['svc-type-visit','Type of Visit'],['svc-reason','Reason for the Visit'],
   ['svc-faults','What Went Wrong (Root Cause)'],['svc-action-taken','How It Was Corrected (Action Taken)'],['svc-completion-remarks','Completion Remarks'],
-  ['svc-machine-ok','Machine Working Satisfactorily'],['svc-rating','Visit Rating'],['svc-feedback','Overall Feedback'],
-  ['svc-cust-remarks','Customer Remarks'],['svc-cust-mobile','Customer Rep Mobile'],['svc-eng-remarks','Engineer Remarks'],
-  ['svc-eng-mobile','Engineer Mobile'],
+  ['svc-eng-remarks','Engineer Remarks'],['svc-eng-mobile','Engineer Mobile'],
 ];
-window.saveServiceReport = async (srId, submit) => {
+window.saveServiceReport = async (srId, submit, pause) => {
   const errEl = document.getElementById('svc-err');
   errEl.style.display = 'none';
+  if (pause) {
+    const why = !window.__SVC_RUNNING ? 'Tap Start Visit (at the top) before pausing.' : !val('svc-pending-comments').trim() ? 'Say which items are pending.' : '';
+    if (why) { errEl.textContent = why; errEl.style.display = 'block'; errEl.scrollIntoView({ behavior: 'smooth' }); return; }
+  }
   if (submit) {
     const missing = SVC_REQUIRED_FIELDS.filter(([id]) => !val(id) || !val(id).trim()).map(([, label]) => label);
-    const hasSig = window.__SVC_SIG_DIRTY || window.__SVC_HAS_EXISTING_SIG;
-    if (!hasSig) missing.push('Customer Signature');
+    if (!window.__SVC_STARTED) missing.unshift('Start Visit (tap the button at the top)');
     if (['svc-amt-service', 'svc-amt-travel', 'svc-amt-spares'].reduce((n, id) => n + (Number(val(id)) || 0), 0) > 0) {
       if (!val('svc-pay-mode')) missing.push('Payment Mode');
       else if (['UPI', 'Bank', 'Cheque'].includes(val('svc-pay-mode')) && !val('svc-pay-ref').trim()) missing.push('Payment Reference');
@@ -788,18 +728,12 @@ window.saveServiceReport = async (srId, submit) => {
       return;
     }
   }
-  const getLocation = () => new Promise((resolve) => {
-    if (!submit || !navigator.geolocation) return resolve({ lat: null, lng: null });
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => resolve({ lat: null, lng: null }),
-      { timeout: 8000 }
-    );
-  });
-  const loc = await getLocation();
+  if (window.__SVC_SAVING) return;
+  window.__SVC_SAVING = true; // waiting for GPS takes seconds: a second tap must not send twice
+  const loc = submit || pause ? await svcGeo() : {};
   try {
     const fd = new FormData();
-    if (submit) { fd.append('end_lat', loc.lat != null ? loc.lat : ''); fd.append('end_lng', loc.lng != null ? loc.lng : ''); }
+    if (submit || pause) { fd.append('end_lat', loc.lat ?? ''); fd.append('end_lng', loc.lng ?? ''); fd.append('end_accuracy', loc.accuracy ?? ''); }
     fd.append('pending_items', document.getElementById('svc-pending').checked ? '1' : '0');
     fd.append('pending_items_comments', val('svc-pending-comments'));
     fd.append('amount_travel', val('svc-amt-travel'));
@@ -815,9 +749,6 @@ window.saveServiceReport = async (srId, submit) => {
     fd.append('visit_from', val('svc-visit-from'));
     fd.append('visit_to', val('svc-visit-to'));
     fd.append('days_at_site', val('svc-days'));
-    fd.append('activity_date', val('svc-act-date'));
-    fd.append('activity_start_time', val('svc-act-start'));
-    fd.append('activity_end_time', val('svc-act-end'));
     fd.append('machine_type', val('svc-machine-type'));
     fd.append('machine_capacity', val('svc-machine-capacity'));
     fd.append('type_of_visit', val('svc-type-visit'));
@@ -826,24 +757,128 @@ window.saveServiceReport = async (srId, submit) => {
     fd.append('action_taken', val('svc-action-taken'));
     fd.append('completion_remarks', val('svc-completion-remarks'));
     fd.append('amount_updown_food', val('svc-amt-updown'));
-    fd.append('machine_working_satisfactorily', val('svc-machine-ok'));
-    fd.append('visit_rating', val('svc-rating'));
-    fd.append('overall_feedback', val('svc-feedback'));
-    fd.append('customer_remarks', val('svc-cust-remarks'));
-    fd.append('customer_signatory_mobile', val('svc-cust-mobile'));
     fd.append('engineer_remarks', val('svc-eng-remarks'));
     fd.append('engineer_signatory_mobile', val('svc-eng-mobile'));
     fd.append('submit', submit ? '1' : '0');
+    if (pause) fd.append('pause', '1');
     const spareLines = SVC_SPARES.filter(l => l.item_id && Number(l.quantity) > 0);
     // Always sent, so removing every line returns the stock.
     fd.append('spares', JSON.stringify(spareLines));
     fd.append('service_center_id', val('svc-spares-center'));
     const fileEl = document.getElementById('svc-file');
     if (fileEl.files.length) fd.append('handwritten_report', fileEl.files[0]);
-    const sigCanvas = document.getElementById('svc-sig-canvas');
-    if (sigCanvas && window.__SVC_SIG_DIRTY) fd.append('customer_signature_data', sigCanvas.toDataURL('image/png'));
     await apiUpload(`/service/${srId}/report`, fd, 'POST');
-    navigate('service-mine');
+    await navigate('service-mine');
+    if (submit) await openServiceReport(srId); // straight to the customer's feedback QR
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+  finally { window.__SVC_SAVING = false; }
+};
+
+// ---- Start / End Visit and customer feedback ----
+// Location is best-effort: denied or unavailable records the time without it.
+const svcGeo = () => new Promise((resolve) => {
+  if (!navigator.geolocation) return resolve({});
+  navigator.geolocation.getCurrentPosition(
+    (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+    () => resolve({}), { enableHighAccuracy: true, timeout: 8000 });
+});
+function svcVisitLinesHTML(visit) {
+  const v = visit || {};
+  if (!v.segments || !v.segments.length) {
+    return v.start_time ? `<p>${fmtDMY(v.date)} &middot; ${esc(v.start_time)} - ${esc(v.end_time) || '-'} <span class="muted">(typed)</span></p>` : '<p class="muted">Visit not started.</p>';
+  }
+  const place = (map, accuracy) => map
+    ? `<a href="${map}" target="_blank" rel="noopener">View on map</a>${accuracy != null ? ` <span class="muted">(within ${accuracy} m)</span>` : ''}`
+    : '<span class="muted">Location not captured</span>';
+  const many = v.segments.length > 1;
+  return `${v.segments.map((s, i) => `${many ? `<p style="margin-bottom:0;"><b>Visit ${i + 1}</b>${s.duration ? ' &middot; ' + s.duration : ''}</p>` : ''}
+    <p><b>Start:</b> ${fmtDMY(s.start_at, true)} &middot; ${place(s.start_map, s.start_accuracy)}</p>
+    <p><b>${s.end_reason === 'pause' || s.end_reason === 'hold' ? 'Paused' : 'End'}:</b> ${s.end_at ? `${fmtDMY(s.end_at, true)} &middot; ${place(s.end_map, s.end_accuracy)}` : '<span class="muted">captured when you Submit or Pause</span>'}</p>
+    ${s.pending_note ? `<p class="muted">Pending items: ${esc(s.pending_note)}</p>` : ''}`).join('')}
+    ${v.duration ? `<p><b>${many ? 'Total time on site' : 'Duration'}:</b> ${v.duration}</p>` : ''}
+    ${v.edited_by ? `<p class="muted">Times entered by ${esc(v.edited_by)} on ${fmtDMY(v.edited_at, true)}.</p>` : ''}`;
+}
+function svcVisitCardHTML(srId, visit, editable) {
+  const open = visit && visit.open;
+  const label = visit && visit.segments && visit.segments.length ? 'Start Next Visit (Capture Time &amp; GPS)' : 'Start Visit (Capture Time &amp; GPS)';
+  return `${editable && !open ? `<button class="btn green" type="button" id="svc-start-btn" style="width:100%;max-width:420px;padding:14px;font-size:16px;" onclick="svcStartVisit(${srId})">${label}</button>` : ''}
+    ${svcVisitLinesHTML(visit)}
+    ${ME.role === 'Admin' || (ME.role === 'Service' && ME.is_hod) ? `<button class="btn small outline" type="button" onclick="openSvcVisit(${srId})">Edit visit times</button>` : ''}`;
+}
+// Updates only the visit card, so anything already typed in the form stays.
+window.svcStartVisit = async (srId) => {
+  const btn = document.getElementById('svc-start-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Getting location...'; }
+  try {
+    const at = await svcGeo();
+    const r = await api(`/service/${srId}/visit/start`, { method: 'POST', body: JSON.stringify(at) });
+    const card = document.getElementById('svc-visit-card');
+    if (!card) return;
+    card.innerHTML = svcVisitCardHTML(srId, r.visit, true);
+    window.__SVC_STARTED = window.__SVC_RUNNING = true;
+    const day = r.visit.segments[r.visit.segments.length - 1].start_at.slice(0, 10);
+    const from = document.getElementById('svc-visit-from'), to = document.getElementById('svc-visit-to');
+    if (from && !from.value) from.value = r.visit.date;
+    if (to && to.value < day) to.value = day;
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Start Visit (Capture Time & GPS)'; }
+    alert(e.message);
+  }
+};
+// From the list: start, then open the report.
+window.svcStartFromList = async (srId) => {
+  try {
+    await api(`/service/${srId}/visit/start`, { method: 'POST', body: JSON.stringify(await svcGeo()) });
+    await navigate('service-mine');
+    await openServiceReport(srId);
+  } catch (e) { alert(e.message); }
+};
+const fetchSvcVisit = (srId) => api(`/service/${srId}/visit?origin=${encodeURIComponent(location.origin)}`);
+function svcFeedbackHTML(r) {
+  const f = r.feedback;
+  if (f) {
+    return `<div class="msg ok" style="display:block;"><b>Customer feedback: ${f.rating}/5</b> &middot; ${esc(f.mobile)}${f.name ? ' &middot; ' + esc(f.name) : ''}
+      ${f.verified ? `<br><span class="badge active">&#10003; ${esc(f.verified)}</span>` : ''}
+      <br>${esc(f.remarks)}<br><span class="muted">Received ${fmtDMY(f.at, true)}</span>
+      ${f.signature ? `<br><img src="${esc(f.signature)}" alt="Customer signature" style="max-width:240px;background:#fff;border:1px solid var(--border,#ccc);border-radius:6px;">` : ''}</div>`;
+  }
+  if (!r.link) return '<p class="muted">The customer feedback QR appears once the report is submitted.</p>';
+  return `<div style="border:1px solid var(--border,#ccc);border-radius:8px;padding:12px;margin:8px 0;max-width:420px;text-align:center;">
+    <b>Customer Feedback QR</b><br><span class="muted">Ask the customer to scan this with their phone camera.</span><br>
+    ${r.qr ? `<img src="${r.qr}" alt="Customer feedback QR code" width="220" height="220">` : ''}
+    <br><a href="${r.link}" target="_blank" rel="noopener">Open the feedback page (preview)</a></div>`;
+}
+async function loadSvcFeedbackCard(srId, reportId) {
+  try {
+    const data = await fetchSvcVisit(srId);
+    const el = document.getElementById('svc-feedback-card');
+    const r = data.reports.find(x => x.id === reportId);
+    if (el && r) el.innerHTML = svcFeedbackHTML(r);
+  } catch (e) { /* the report itself is still usable */ }
+}
+// Popup for the queue and sign-off screens: times, feedback, QR, and the manager's time entry.
+window.openSvcVisit = async (srId) => {
+  let data;
+  try { data = await fetchSvcVisit(srId); } catch (e) { return alert(e.message); }
+  const block = r => `<p><b>${esc(r.employee_name) || '-'}</b> &middot; ${svcReportBadge(r.status)}</p>${svcVisitLinesHTML(r.visit)}${svcFeedbackHTML(r)}`;
+  const [latest, ...earlier] = data.reports;
+  openAppModal(`Visit &amp; Feedback — ${esc(data.sr_no)}`, `
+    ${latest ? block(latest) : '<p class="muted">No visit recorded yet.</p>'}
+    ${earlier.length ? collapsiblePanel('svc-visit-earlier-' + srId, `Earlier visits (${earlier.length})`, earlier.map(block).join('<hr>')) : ''}
+    ${data.can_edit_time ? collapsiblePanel('svc-visit-edit', 'Enter visit times for an earlier day', `
+      <div class="form-grid">
+        <div><label>Date</label><input id="svt-date" type="date"></div>
+        <div><label>Start time</label><input id="svt-from" type="time"></div>
+        <div><label>End time</label><input id="svt-to" type="time"></div>
+      </div>
+      <button class="btn" type="button" onclick="saveSvcVisitTimes(${srId})">Save times</button>
+      <div id="svt-err" class="msg err" style="display:none;"></div>`) : ''}`);
+};
+window.saveSvcVisitTimes = async (srId) => {
+  const errEl = document.getElementById('svt-err');
+  try {
+    await api(`/service/${srId}/visit/times`, { method: 'POST', body: JSON.stringify({ activity_date: val('svt-date'), start_time: val('svt-from'), end_time: val('svt-to') }) });
+    openSvcVisit(srId);
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
 };
 
@@ -864,7 +899,7 @@ PAGES['service-recon'] = async (el) => {
         <tr><td>${esc(r.sr_no)}</td><td>${esc(r.technician)}</td><td>${esc(r.customer)||'-'}</td>
         <td>₹${fmt(r.amount_travel)}</td><td>₹${fmt(r.amount_service)}</td><td>₹${fmt(r.amount_spares)}</td>
         <td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
-        <td>${actionButtonsCell(pdfBtn(r) + (r.can_sign_off ? ` <button class="btn small green" onclick="approveReconciliation(${r.id})">Sign Off</button>
+        <td>${actionButtonsCell(pdfBtn(r) + `<button class="btn small outline" onclick="openSvcVisit(${r.service_request_id})">Visit / QR</button>` + (r.can_sign_off ? ` <button class="btn small green" onclick="approveReconciliation(${r.id})">Sign Off</button>
           <button class="btn small outline" onclick="sendBackReport(${r.id})">Send Back</button>` : ''))}</td></tr>`)}
     </div>
     <div class="panel"><h3>Collections to Verify (${unverified.length})</h3>
