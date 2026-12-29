@@ -36,8 +36,17 @@ function isServiceHOD(user) {
 }
 const canSignOff = (user) => isServiceHOD(user) || user.role_name === 'Management';
 const canVerifyCollection = (user) => user.role_name === 'Admin' || user.role_name === 'Accounts';
-// The report being worked on: a 15-day reopen supersedes the earlier one, so the technician starts a new report.
-const currentReport = (srId) => db.prepare('SELECT * FROM service_reports WHERE service_request_id = ? AND superseded = 0 ORDER BY id DESC LIMIT 1').get(srId);
+// The report being worked on, or null when the technician should start a new one (after a reopen or a reassignment).
+// While the SR is Closed / PendingSignOff the latest report is its outcome. Otherwise another technician's report, or a
+// locked one on an SR that is active again, is history and is never written over.
+const LOCKED_REPORT = ['Reconciliation', 'Approved', 'SubmittedToAccounts'];
+function currentReport(sr) {
+  const r = db.prepare('SELECT * FROM service_reports WHERE service_request_id = ? AND superseded = 0 ORDER BY id DESC LIMIT 1').get(sr.id);
+  if (!r || sr.status === 'Closed' || sr.status === 'PendingSignOff') return r || null;
+  if (r.employee_id && sr.employee_id && r.employee_id !== sr.employee_id) return null;
+  if (LOCKED_REPORT.includes(r.status) && sr.status !== 'Resolved') return null;
+  return r;
+}
 
 router.get('/', (req, res) => {
   const rows = db.prepare(`
@@ -428,25 +437,24 @@ router.get('/reopenings-report', requirePermission('service_request.manage', 're
 router.get('/mine', (req, res) => {
   if (!req.user.employee_id) return res.json([]);
   const rows = db.prepare(`
-    SELECT sr.*, c.name as client_master_name,
-      (SELECT id FROM service_reports WHERE service_request_id = sr.id AND superseded = 0 ORDER BY id DESC LIMIT 1) as report_id,
-      (SELECT status FROM service_reports WHERE service_request_id = sr.id AND superseded = 0 ORDER BY id DESC LIMIT 1) as report_status
+    SELECT sr.*, c.name as client_master_name
     FROM service_requests sr
     LEFT JOIN clients c ON c.id = sr.client_id
     WHERE sr.employee_id = ?
     ORDER BY sr.id DESC
   `).all(req.user.employee_id);
-  res.json(rows);
+  res.json(rows.map(r => {
+    const report = currentReport(r);
+    return { ...r, report_id: report ? report.id : null, report_status: report ? report.status : null };
+  }));
 });
 
 // ===================== Service Reports (Round 3) =====================
 // The employee fills this out for a request scheduled to them. Draft is
 // editable/re-saveable; on Submit, pending_items routes the flow.
 router.get('/:id/report', (req, res) => {
-  const report = db.prepare(`
-    SELECT sr.*, e.full_name as employee_name FROM service_reports sr LEFT JOIN employees e ON e.id = sr.employee_id
-    WHERE sr.service_request_id = ? AND sr.superseded = 0 ORDER BY sr.id DESC LIMIT 1
-  `).get(req.params.id);
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  const report = sr && currentReport(sr);
   if (!report) return res.json(null);
   const spares = db.prepare(`
     SELECT s.*, i.name as item_name, i.unit, sc.name as service_center_name
@@ -475,7 +483,7 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     overall_feedback, customer_remarks, customer_signatory_mobile, engineer_remarks, engineer_signatory_mobile,
     customer_signature_data, end_lat, end_lng, payment_mode, payment_reference,
   } = req.body;
-  const existing = currentReport(sr.id);
+  const existing = currentReport(sr);
   // Editable while Draft, Submitted (pending items) or SentBack; locked while awaiting sign-off and after it.
   if (existing && !['Draft', 'Submitted', 'SentBack'].includes(existing.status)) {
     return res.status(400).json({ error: 'This report has been submitted for sign-off and can no longer be edited.' });
@@ -658,7 +666,8 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
 // Generate PDF (part D) - reuses the same puppeteer/Chrome-based pattern as
 // PO PDFs (lib/poPdf.js).
 router.get('/:id/report/pdf', async (req, res) => {
-  const report = db.prepare(`SELECT * FROM service_reports WHERE service_request_id = ? ORDER BY id DESC LIMIT 1`).get(req.params.id);
+  const report = db.prepare(`SELECT * FROM service_reports WHERE service_request_id = ? AND id = COALESCE(?, id) ORDER BY id DESC LIMIT 1`)
+    .get(req.params.id, Number(req.query.report_id) || null);
   const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
   if (!report || !sr) return res.status(404).json({ error: 'No service report found for this SR.' });
   const spares = db.prepare(`
@@ -725,6 +734,9 @@ router.post('/reconciliation/:reportId/unlock', (req, res) => {
   if (!report) return res.status(404).json({ error: 'Not found' });
   if (report.status !== 'Approved' || !report.signoff_at || report.collection_verified_at || report.superseded) {
     return res.status(400).json({ error: 'Only a signed-off, unverified report that has not been submitted or reopened can be unlocked.' });
+  }
+  if (db.prepare('SELECT 1 FROM service_reports WHERE service_request_id = ? AND id > ?').get(report.service_request_id, report.id)) {
+    return res.status(400).json({ error: 'A later visit report exists for this request, so this earlier report cannot be unlocked.' });
   }
   const reason = String(req.body.reason || '').trim();
   if (!reason) return res.status(400).json({ error: 'A reason is required to unlock.' });
@@ -812,37 +824,57 @@ router.get('/dashboard/summary', requirePermission('service_request.manage', 're
 });
 
 // ===================== Daily attendance & technician assignments (Service Reports Dashboard) =====================
-// An SR is on date D when its report's visit_from..visit_to covers D, or it is scheduled for D (unless that schedule
-// is already covered by the report's visit dates), or it is still in progress (scheduled date up to today).
+// An SR is on date D when a report's visit_from..visit_to covers D, or it is scheduled for D (unless that schedule
+// is already covered by report visit dates), or it is still in progress (scheduled date up to today). Today's view also
+// carries every other open SR under its assigned technician.
 // The site visit and in-progress rules live in lib/visitDays.js (shared with the tour-expense compliance summary).
 // shortcut: a reschedule overwrites scheduled_date/employee_id, so a past day with no report shows the latest plan; log schedule history if that matters.
+const NOT_OPEN_SR = ['Closed', 'Rejected', 'PendingApproval'];
 function dailySchedule(date) {
   const today = localDateStr();
   const srs = db.prepare(`
     SELECT s.id, s.sr_no, s.client_id, COALESCE(c.name, s.customer_name) AS customer, c.address AS location,
            s.contact_person, s.contact_phone, s.issue_description, s.status, s.job_status, s.scheduled_date,
-           s.employee_id, e.full_name AS employee_name,
-           r.employee_id AS rep_employee_id, re.full_name AS rep_employee_name, r.status AS report_status,
-           r.visit_from, COALESCE(MAX(NULLIF(r.visit_to, ''), r.visit_from), r.visit_from) AS visit_to,
-           r.machine_type, r.machine_capacity,
-           CASE WHEN r.id IS NOT NULL THEN COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0) END AS amount
+           s.employee_id, e.full_name AS employee_name
     FROM service_requests s
     LEFT JOIN clients c ON c.id = s.client_id
     LEFT JOIN employees e ON e.id = s.employee_id
-    LEFT JOIN service_reports r ON r.id = (SELECT MAX(x.id) FROM service_reports x WHERE x.service_request_id = s.id)
-    LEFT JOIN employees re ON re.id = r.employee_id
     WHERE s.status NOT IN ('PendingApproval','Rejected')
     ORDER BY customer, s.id
   `).all();
+  const reportsBySr = new Map();
+  db.prepare(`
+    SELECT r.id, r.service_request_id, r.employee_id, re.full_name AS employee_name, r.status, r.visit_from,
+           COALESCE(MAX(NULLIF(r.visit_to, ''), r.visit_from), r.visit_from) AS visit_to, r.machine_type, r.machine_capacity,
+           COALESCE(r.amount_travel,0) + COALESCE(r.amount_service,0) + COALESCE(r.amount_spares,0) AS amount
+    FROM service_reports r LEFT JOIN employees re ON re.id = r.employee_id
+    ORDER BY r.id DESC
+  `).all().forEach(r => {
+    if (!reportsBySr.has(r.service_request_id)) reportsBySr.set(r.service_request_id, []);
+    reportsBySr.get(r.service_request_id).push(r);
+  });
   const visits = [];
   srs.forEach(s => {
-    const reported = !!s.visit_from && s.visit_from <= date && date <= s.visit_to;
-    const scheduled = s.scheduled_date === date && !(s.visit_from && s.scheduled_date <= s.visit_to);
-    const ongoing = srOngoingOn(s, date, today);
-    if (!reported && !scheduled && !ongoing) return;
-    const id = reported && s.rep_employee_id ? s.rep_employee_id : s.employee_id;
-    const name = reported && s.rep_employee_id ? s.rep_employee_name : s.employee_name;
-    visits.push({ ...s, type: 'sr', technicians: id ? [{ id, name: name || '-' }] : [] });
+    const reports = reportsBySr.get(s.id) || [];
+    const covering = reports.filter(r => !!r.visit_from && r.visit_from <= date && date <= r.visit_to);
+    const current = currentReport(s);
+    const planCovered = (current && current.visit_from && s.scheduled_date <= (current.visit_to || current.visit_from))
+      || reports.some(r => r.visit_from && r.visit_from <= s.scheduled_date && s.scheduled_date <= r.visit_to);
+    const scheduled = s.scheduled_date === date && !planCovered;
+    const visited = covering.length > 0 || scheduled || srOngoingOn(s, date, today);
+    const open = date === today && !NOT_OPEN_SR.includes(s.status);
+    if (!visited && !open) return;
+    const techs = new Map();
+    covering.forEach(r => { if (r.employee_id) techs.set(r.employee_id, r.employee_name || '-'); });
+    // The assigned technician: always for an open SR on today's view, otherwise only when no report names anyone.
+    if (s.employee_id && (open || !techs.size)) techs.set(s.employee_id, s.employee_name || '-');
+    const shown = covering[0] || (current && reports.find(r => r.id === current.id));
+    visits.push({
+      ...s, type: 'sr', carried: !visited, open,
+      report_status: shown ? shown.status : null, amount: shown ? shown.amount : null,
+      machine_type: (shown || reports[0] || {}).machine_type, machine_capacity: (shown || reports[0] || {}).machine_capacity,
+      technicians: [...techs].map(([id, name]) => ({ id, name })),
+    });
   });
 
   const engineers = db.prepare(`
@@ -866,13 +898,15 @@ function dailySchedule(date) {
     groups.get(t.id).visits.push(v);
   }));
   const technicians = [...groups.values()].sort((a, b) => (!a.employee_id) - (!b.employee_id) || a.name.localeCompare(b.name));
+  const attended = visits.filter(v => !v.carried);
   return {
     date,
     summary: {
-      visits: visits.length,
-      customers: new Set(visits.map(v => v.client_id || String(v.customer || '').trim().toLowerCase())).size,
-      technicians: technicians.filter(t => t.employee_id).length,
-      unassigned: visits.filter(v => !v.technicians.length).length,
+      visits: attended.length,
+      customers: new Set(attended.map(v => v.client_id || String(v.customer || '').trim().toLowerCase())).size,
+      technicians: new Set(attended.flatMap(v => v.technicians.map(t => t.id))).size,
+      unassigned: attended.filter(v => !v.technicians.length).length,
+      open_srs: date === today ? visits.filter(v => v.open).length : null,
     },
     technicians,
   };
