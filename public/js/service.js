@@ -838,6 +838,7 @@ function svcFeedbackHTML(r) {
   const f = r.feedback;
   if (f) {
     return `<div class="msg ok" style="display:block;"><b>Customer feedback: ${f.rating}/5</b> &middot; ${esc(f.mobile)}${f.name ? ' &middot; ' + esc(f.name) : ''}
+      ${f.verified ? `<br><span class="badge active">&#10003; ${esc(f.verified)}</span>` : ''}
       <br>${esc(f.remarks)}<br><span class="muted">Received ${fmtDMY(f.at, true)}</span>
       ${f.signature ? `<br><img src="${esc(f.signature)}" alt="Customer signature" style="max-width:240px;background:#fff;border:1px solid var(--border,#ccc);border-radius:6px;">` : ''}</div>`;
   }

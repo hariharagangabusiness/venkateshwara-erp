@@ -11,6 +11,7 @@ const { getCompanySettings, getServiceSettings, getServiceAckMailSettings, setSe
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { runInboundMailScan } = require('../lib/inboundMail');
 const { makeUpload } = require('../lib/upload');
+const { badge: otpBadge } = require('../lib/otp');
 const signoff = require('../lib/serviceSignoff');
 const QRCode = require('qrcode');
 const { geo, visitInfo, newToken, openSegment, closeSegment, seedSegment, syncReport, splitByVisitDays } = require('../lib/serviceVisit');
@@ -343,7 +344,7 @@ router.get('/:id/reports', (req, res) => {
     LEFT JOIN employees e ON e.id = sr.employee_id
     WHERE sr.service_request_id = ? ORDER BY sr.id DESC
   `).all(req.params.id);
-  res.json(rows.map(x => ({ ...x, feedback_token: undefined, visit: visitInfo(x) })));
+  res.json(rows.map(x => ({ ...x, feedback_token: undefined, otp_hash: undefined, visit: visitInfo(x) })));
 });
 
 // ===================== 15-day free-of-charge reopen (part C) =====================
@@ -475,7 +476,7 @@ router.get('/:id/report', (req, res) => {
     FROM service_report_spares s JOIN items i ON i.id = s.item_id LEFT JOIN service_centers sc ON sc.id = s.service_center_id
     WHERE s.service_report_id = ?
   `).all(report.id);
-  res.json({ ...report, feedback_token: undefined, visit: visitInfo(report), spares });
+  res.json({ ...report, feedback_token: undefined, otp_hash: undefined, visit: visitInfo(report), spares });
 });
 
 function canFillReport(req, sr) {
@@ -576,8 +577,8 @@ router.get('/:id/visit', async (req, res) => {
     const path = r.feedback_token && finished ? '/service-feedback/' + r.feedback_token : null;
     return {
       id: r.id, sl_no: r.sl_no, status: r.status, employee_name: r.employee_name, visit: visitInfo(r), link: path,
-      qr: path && !r.feedback_at && /^https?:\/\/[^\s/]+$/.test(origin) ? await QRCode.toDataURL(origin + path, { margin: 1, width: 260 }) : null,
-      feedback: r.feedback_at ? { at: r.feedback_at, mobile: r.feedback_mobile, name: r.feedback_name, rating: r.feedback_rating, remarks: r.feedback_remarks, signature: r.feedback_signature_path } : null,
+      qr: path && !r.feedback_submitted_at && /^https?:\/\/[^\s/]+$/.test(origin) ? await QRCode.toDataURL(origin + path, { margin: 1, width: 260 }) : null,
+      feedback: r.feedback_submitted_at ? { at: r.feedback_submitted_at, mobile: r.customer_mobile, verified: r.customer_mobile_verified ? otpBadge(r.otp_channel) : null, name: r.feedback_name, rating: r.feedback_rating, remarks: r.feedback_text, signature: r.feedback_signature_path } : null,
     };
   }));
   res.json({ sr_no: sr.sr_no, can_edit_time: isServiceHOD(req.user), reports });

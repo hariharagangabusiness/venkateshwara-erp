@@ -27,7 +27,10 @@
   .send{width:100%;padding:14px;background:#1a3a6b;color:#fff;border:0;margin-top:16px}
   .send:disabled{opacity:.6}
   .clear{background:none;border:1px solid #b8c2d3;padding:8px 14px;margin-top:6px}
-  .err{color:#a11;font-weight:600;margin-top:10px} .muted{color:#5b6678;font-size:14px}
+  .err{color:#a11;font-weight:600;margin-top:10px}
+  .otp{width:100%;padding:12px;background:#fff;color:#1a3a6b;border:2px solid #1a3a6b;margin-top:8px}
+  .otp:disabled{opacity:.6}
+  .note{margin:8px 0 0;font-weight:600} .test{background:#fff4ce;border:1px solid #e0b400;border-radius:8px;padding:10px;margin-top:8px;font-weight:700} .muted{color:#5b6678;font-size:14px}
 </style>
 </head>
 <body>
@@ -61,9 +64,13 @@
   const box = document.getElementById('fb');
   const thanks = () => { box.innerHTML = '<div class="card" role="status"><h2>Thank you</h2><p>Your feedback for this visit has been recorded.</p></div>'; };
   if (d.submitted) return thanks();
+  if (!d.otp.ready) { box.innerHTML = '<div class="card"><h2>Your feedback</h2><p>Online feedback is not available yet. Please contact us.</p></div>'; return; }
   box.innerHTML = `<form class="card" novalidate>
     <h2>Your feedback</h2>
-    <label for="mobile">Mobile number (required)</label><input id="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="20">
+    <label for="mobile">Customer mobile number (required)</label><input id="mobile" type="tel" inputmode="tel" autocomplete="off" maxlength="20">
+    <button type="button" class="otp">Send OTP</button>
+    <div class="note" role="status"></div><div class="test" hidden></div>
+    <label for="otp">6-digit OTP (required)</label><input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
     <label for="name">Your name / designation (optional)</label><input id="name" autocomplete="name" maxlength="100">
     <fieldset><legend>Rating (required) - 1 poor, 5 excellent</legend><div class="stars">
       ${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" name="rating" value="${n}"><span>${n}</span></label>`).join('')}</div></fieldset>
@@ -81,17 +88,45 @@
   canvas.onpointermove = (e) => { if (!drawing) return; ctx.lineTo(...point(e)); ctx.stroke(); signed = true; };
   canvas.onpointerup = canvas.onpointercancel = () => { drawing = false; };
   form.querySelector('.clear').onclick = clear;
+  const otpButton = form.querySelector('.otp'), note = form.querySelector('.note'), banner = form.querySelector('.test');
+  let timer;
+  const cooldown = (seconds) => {
+    clearInterval(timer);
+    otpButton.disabled = true;
+    const tick = () => {
+      if (seconds <= 0) { clearInterval(timer); otpButton.disabled = false; otpButton.textContent = 'Resend OTP'; return; }
+      otpButton.textContent = `Resend OTP in ${seconds--}s`;
+    };
+    tick(); timer = setInterval(tick, 1000);
+  };
+  const post = async (path, body) => {
+    const res = await fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { res, out: await res.json().catch(() => ({})) };
+  };
+  otpButton.onclick = async () => {
+    otpButton.disabled = true; err.textContent = ''; note.textContent = 'Sending...';
+    try {
+      const { res, out } = await post('/send-otp', { mobile: form.mobile.value });
+      if (res.ok) {
+        note.textContent = out.channel === 'test' ? 'OTP created.' : `OTP sent by ${out.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}. It is valid for 5 minutes.`;
+        banner.hidden = !out.test_otp; banner.textContent = out.test_otp ? `Test mode: OTP is ${out.test_otp}` : '';
+        return cooldown(out.wait);
+      }
+      note.textContent = ''; err.textContent = out.error || 'Could not send the OTP.';
+      if (out.wait) return cooldown(out.wait);
+    } catch (x) { note.textContent = ''; err.textContent = 'No connection. Please try again.'; }
+    otpButton.disabled = false;
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
     const send = form.querySelector('.send');
     send.disabled = true; err.textContent = '';
     try {
       const picked = form.querySelector('input[name=rating]:checked');
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        mobile: form.mobile.value, name: form.elements.name.value, rating: picked ? Number(picked.value) : null,
+      const { res, out } = await post('/submit', {
+        mobile: form.mobile.value, otp: form.otp.value, name: form.elements.name.value, rating: picked ? Number(picked.value) : null,
         remarks: form.remarks.value, signature: signed ? canvas.toDataURL('image/png') : null,
-      }) });
-      const out = await res.json().catch(() => ({}));
+      });
       if (res.ok || res.status === 409) return thanks();
       err.textContent = out.error || 'Could not submit. Please try again.';
     } catch (x) { err.textContent = 'No connection. Please try again.'; }

@@ -1716,7 +1716,7 @@ window.renderAuditHistoryPanel = ({ containerId, title, sections = [], defaultCo
   if (!panel.classList.contains('collapsed')) ensure();
 };
 PAGES['company-settings'] = async (el) => {
-  const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest, workdrive] = await Promise.all([
+  const [company, email, inboundMail, purchaseInboundMail, purchaseSettings, departments, sidebarOrderResp, emailTemplates, weeklyDigest, dailyPurchaseDigest, emailChannels, emailWorkflows, challanDigest, workdrive, messaging] = await Promise.all([
     api('/settings/company'), api('/settings/email').catch(() => null),
     api('/settings/inbound-mail').catch(() => null), api('/settings/purchase-inbound-mail').catch(() => null),
     api('/settings/purchase').catch(() => null),
@@ -1729,6 +1729,7 @@ PAGES['company-settings'] = async (el) => {
     api('/settings/email-workflows').catch(() => []),
     api('/settings/returnable-challan-digest').catch(() => null),
     api('/settings/workdrive').catch(() => null),
+    api('/settings/messaging').catch(() => null),
   ]);
   // Every group label the Admin might want to position: the 11 static NAV
   // groups, plus every real department name (covers both the per-login
@@ -1782,6 +1783,7 @@ PAGES['company-settings'] = async (el) => {
     `)}
     <div id="co-addresses-panel"></div>
     ${workdrive ? collapsiblePanel('workdrive-settings', 'Zoho WorkDrive', workdriveSettingsHTML(workdrive)) : ''}
+    ${messaging ? collapsiblePanel('messaging-settings', 'WhatsApp / SMS (OTP)', messagingSettingsHTML(messaging)) : ''}
     ${collapsiblePanel('email-settings', 'Email Settings', `
       ${email ? collapsibleSubsection('email-settings-smtp', 'SMTP Settings', `
         <p class="muted">DB values here override the SMTP_* environment variables. Leave blank to fall back to env vars. If neither is set, automated emails are skipped gracefully with a clear message.</p>
@@ -2282,6 +2284,30 @@ window.uploadCompanyLogo = async () => {
   const fd = new FormData(); fd.append('logo', fileEl.files[0]);
   try { await apiUpload('/settings/company/logo', fd, 'POST'); navigate('company-settings'); } catch (e) { alert(e.message); }
 };
+// Gateway for the OTP on the customer feedback page. Only the fields of the chosen provider are used.
+function messagingSettingsHTML(m) {
+  const field = (ch, key, label, type) => `<div><label for="ms-${ch}-${key}">${label}</label><input id="ms-${ch}-${key}" type="${type || 'text'}" autocomplete="off" value="${esc(m[ch][key])}"></div>`;
+  const provider = (ch, options) => `<div><label for="ms-${ch}-provider">Provider</label><select id="ms-${ch}-provider">${options.map(([v, l]) => `<option value="${v}" ${(m[ch].provider || 'none') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`;
+  const http = (ch) => `${field(ch, 'secret_url', 'HTTP gateway URL')}${field(ch, 'secret_header', 'HTTP header (Name: value)', 'password')}${field(ch, 'http_body', 'HTTP body ({{mobile}} {{otp}} {{message}})')}`;
+  return `<p class="muted">Sends the 6-digit code on the customer feedback page. Until one channel is filled in, customers cannot submit feedback. The preferred channel is tried first, the other if it fails.</p>
+    <div class="form-grid"><div><label for="ms-primary">Preferred channel</label><select id="ms-primary"><option value="whatsapp" ${m.primary !== 'sms' ? 'selected' : ''}>WhatsApp</option><option value="sms" ${m.primary === 'sms' ? 'selected' : ''}>SMS</option></select></div></div>
+    <h4>WhatsApp</h4><div class="form-grid">${provider('whatsapp', [['none', 'Not used'], ['meta', 'Meta WhatsApp Cloud API'], ['http', 'Other HTTP gateway']])}
+      ${field('whatsapp', 'meta_token', 'Meta access token', 'password')}${field('whatsapp', 'meta_phone_id', 'Meta phone number ID')}${field('whatsapp', 'meta_template', 'Meta authentication template name')}${field('whatsapp', 'meta_language', 'Template language (en)')}${http('whatsapp')}</div>
+    <h4>SMS</h4><div class="form-grid">${provider('sms', [['none', 'Not used'], ['msg91', 'MSG91'], ['fast2sms', 'Fast2SMS'], ['http', 'Other HTTP gateway']])}
+      ${field('sms', 'msg91_api_key', 'MSG91 auth key', 'password')}${field('sms', 'msg91_template_id', 'MSG91 OTP template ID')}${field('sms', 'fast2sms_api_key', 'Fast2SMS API key', 'password')}${http('sms')}</div>
+    <div class="stg-savebar"><button class="btn" onclick="saveMessagingSettings()">Save WhatsApp / SMS Settings</button></div>
+    <div id="ms-err" class="msg err" style="display:none;margin-top:8px;"></div>`;
+}
+window.saveMessagingSettings = async () => {
+  const errEl = document.getElementById('ms-err'); errEl.style.display = 'none';
+  const body = { primary: val('ms-primary'), whatsapp: {}, sms: {} };
+  document.querySelectorAll('[id^="ms-whatsapp-"], [id^="ms-sms-"]').forEach((el) => { const [, ch, key] = el.id.split('-'); body[ch][key] = el.value; });
+  try {
+    await api('/settings/messaging', { method: 'PUT', body: JSON.stringify(body) });
+    navigate('company-settings');
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+};
+
 window.saveEmailSettings = async () => {
   const errEl = document.getElementById('es-err'); errEl.style.display = 'none';
   try {
