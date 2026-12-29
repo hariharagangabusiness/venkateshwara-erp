@@ -56,7 +56,7 @@ router.post('/:token/send-otp', async (req, res) => {
     try { await deliverOtp(mobile, otp); } catch (e) {
       console.error(`[otp] SMS send failed: ${e.message}`);
       db.prepare('UPDATE service_reports SET otp_sends = otp_sends - 1 WHERE id = ?').run(r.id);
-      return res.status(502).json({ error: 'The code could not be sent. Try again in a minute.' });
+      return res.status(502).json({ error: `The code could not be sent: ${e.reason || 'the SMS gateway could not be reached'}` });
     }
   }
   const channel = test ? 'test' : 'sms';
