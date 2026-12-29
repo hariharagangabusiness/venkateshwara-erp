@@ -2170,6 +2170,11 @@ const MIGRATIONS = [
   `ALTER TABLE stock_movements ADD COLUMN lot_id INTEGER`,
   `CREATE INDEX IF NOT EXISTS idx_stock_movements_lot ON stock_movements(lot_id)`,
   `CREATE INDEX IF NOT EXISTS idx_grn_reconciliations_lot_code ON grn_reconciliations(lot_code)`,
+  // 2026-12-29: Item Master / Stock In/Out speed.
+  `CREATE INDEX IF NOT EXISTS idx_items_barcode ON items(barcode)`,
+  `CREATE INDEX IF NOT EXISTS idx_items_name ON items(name)`,
+  `CREATE INDEX IF NOT EXISTS idx_items_status ON items(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_stock_movements_item ON stock_movements(item_id)`,
 ];
 for (const stmt of MIGRATIONS) {
   try { raw.exec(stmt); } catch (e) {

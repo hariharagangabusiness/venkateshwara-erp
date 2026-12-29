@@ -54,6 +54,7 @@ bootstrapChallanEditApproval();
 
 const app = express();
 app.use(cors());
+app.use(require('compression')());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 // Explicit mount so uploaded files stay servable at /uploads/... even when

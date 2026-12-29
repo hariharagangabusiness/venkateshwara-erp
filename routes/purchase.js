@@ -24,6 +24,7 @@ const { formatDate } = require('../lib/dateFormat');
 const PptxGenJS = require('pptxgenjs');
 const path = require('path');
 const { makeUpload, uploadMemory } = require('../lib/upload');
+const { pageOf } = require('../lib/paginate');
 const router = express.Router();
 router.use(authRequired);
 
@@ -1237,6 +1238,7 @@ router.get('/orders', (req, res) => {
     JOIN vendors v ON v.id = po.vendor_id LEFT JOIN items i ON i.id = po.item_id
     LEFT JOIN company_addresses ca ON ca.id = po.company_address_id
     LEFT JOIN company_addresses sa ON sa.id = po.company_ship_address_id
+    ${req.query.open ? `WHERE po.status IN ('Open', 'PartiallyReceived')` : ''}
     ORDER BY po.id DESC
   `).all());
 });
@@ -2113,10 +2115,11 @@ const GRN_REJECTION_REASON_FIELDS = `
     WHERE ap.entity_type = 'grn_reconciliation' AND ap.entity_id = g.id AND aa.action = 'Rejected'
     ORDER BY aa.acted_at DESC LIMIT 1) as rejected_by_name
 `;
+// Without ?page: every row, newest first. With ?page: one searched page, Pending then Rejected first.
 router.get('/store/grn-reconciliations', (req, res) => {
-  let q = `
-    SELECT g.*, po.po_no, po.item_id, i.name as item_name, v.name as vendor_name, ${GRN_REJECTION_REASON_FIELDS},
-      (SELECT full_name FROM users WHERE id = g.revoked_by) as revoked_by_name
+  const select = `SELECT g.*, po.po_no, po.item_id, i.name as item_name, v.name as vendor_name, ${GRN_REJECTION_REASON_FIELDS},
+      (SELECT full_name FROM users WHERE id = g.revoked_by) as revoked_by_name`;
+  let from = `
     FROM grn_reconciliations g
     JOIN purchase_orders po ON po.id = g.po_id
     LEFT JOIN items i ON i.id = po.item_id
@@ -2124,9 +2127,21 @@ router.get('/store/grn-reconciliations', (req, res) => {
     WHERE 1=1
   `;
   const params = [];
-  if (req.query.po_id) { q += ' AND g.po_id = ?'; params.push(req.query.po_id); }
-  q += ' ORDER BY g.id DESC';
-  res.json(db.prepare(q).all(...params));
+  if (req.query.po_id) { from += ' AND g.po_id = ?'; params.push(req.query.po_id); }
+  if (!req.query.page) return res.json(db.prepare(`${select} ${from} ORDER BY g.id DESC`).all(...params));
+  const allTotal = db.prepare(`SELECT COUNT(*) as n ${from}`).get(...params).n;
+  const text = String(req.query.q || '').trim().toLowerCase();
+  if (text) {
+    const fields = ['po.po_no', 'i.name', 'v.name', 'g.vendor_invoice_no', 'g.status', 'g.lot_code'];
+    from += ` AND (${fields.map(f => `instr(lower(COALESCE(${f}, '')), ?) > 0`).join(' OR ')})`;
+    params.push(...fields.map(() => text));
+  }
+  const total = db.prepare(`SELECT COUNT(*) as n ${from}`).get(...params).n;
+  const pg = pageOf(req.query, total);
+  const rows = db.prepare(`${select} ${from}
+    ORDER BY CASE g.status WHEN 'PendingApproval' THEN 0 WHEN 'Rejected' THEN 1 ELSE 2 END, g.id DESC LIMIT ? OFFSET ?`)
+    .all(...params, pg.page_size, pg.offset);
+  res.json({ rows, total, all_total: allTotal, page: pg.page, page_size: pg.page_size });
 });
 // Sidebar "pending count" badge (2026-10-14) - Store's own global review
 // queue (not personal, same as the queue itself), so every user who can
@@ -2508,7 +2523,7 @@ router.get('/store/movements', (req, res) => {
   if (from) { where.push('date(sm.moved_at) >= ?'); params.push(from); }
   if (to) { where.push('date(sm.moved_at) <= ?'); params.push(to); }
   if (type === 'IN' || type === 'OUT') { where.push('sm.movement_type = ?'); params.push(type); }
-  const limit = where.length ? Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 1000) : 200;
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 1000);
   res.json(db.prepare(`
     SELECT sm.*, i.name as item_name, d.name as department_name, c.name as client_name,
       po.po_no, p.project_code
@@ -2516,7 +2531,8 @@ router.get('/store/movements', (req, res) => {
     JOIN items i ON i.id = sm.item_id
     LEFT JOIN departments d ON d.id = sm.department_id
     LEFT JOIN clients c ON c.id = sm.client_id
-    LEFT JOIN purchase_orders po ON ('PO#' || po.id) = sm.reference
+    -- the id comparison lets SQLite look the PO up; the string comparison keeps the match exact
+    LEFT JOIN purchase_orders po ON po.id = CAST(substr(sm.reference, 4) AS INTEGER) AND sm.reference = 'PO#' || po.id
     LEFT JOIN projects p ON p.id = sm.project_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY sm.id DESC LIMIT ${limit}
