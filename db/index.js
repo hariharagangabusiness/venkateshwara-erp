@@ -2163,12 +2163,21 @@ const MIGRATIONS = [
     uploaded_at TEXT,
     PRIMARY KEY (folder_id, rel_path)
   )`,
+  // 2026-12-29: GRN receipt lots (lib/grnLots.js). lot_tracked = 0 on every earlier receipt.
+  `ALTER TABLE grn_reconciliations ADD COLUMN lot_code TEXT`,
+  `ALTER TABLE grn_reconciliations ADD COLUMN lot_tracked INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE grn_reconciliations ADD COLUMN bin_location TEXT`,
+  `ALTER TABLE stock_movements ADD COLUMN lot_id INTEGER`,
+  `CREATE INDEX IF NOT EXISTS idx_stock_movements_lot ON stock_movements(lot_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_grn_reconciliations_lot_code ON grn_reconciliations(lot_code)`,
 ];
 for (const stmt of MIGRATIONS) {
   try { raw.exec(stmt); } catch (e) {
     if (!/duplicate column/i.test(e.message)) throw e;
   }
 }
+
+raw.exec(require('../lib/grnLots').LOT_CODE_SQL); // codes for older receipts, so their labels can be printed
 
 // Backfill step_started_at for already-live Pending/InfoRequested approvals
 // that predate this column (every row on an existing database) - falls back

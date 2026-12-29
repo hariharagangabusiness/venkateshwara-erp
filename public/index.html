@@ -588,6 +588,7 @@
         <h2 id="page-title" style="flex:1">Dashboard</h2>
         <div class="userinfo">
           <div class="as-toggle" role="group" aria-label="Action button style"><button type="button" data-as-btn="icons" onclick="setActionStyle('icons')">Icons</button><button type="button" data-as-btn="buttons" onclick="setActionStyle('buttons')">Buttons</button></div>
+          <button class="logout-btn" id="scan-btn" onclick="openScanner()" aria-label="Scan Barcode / QR" title="Scan Barcode / QR">&#128247; Scan</button>
           <button class="logout-btn" id="bell-btn" onclick="openNotifications()" aria-label="Notifications" title="Notifications">&#128276;<span class="nav-badge" id="bell-count" style="display:none;"></span></button>
           <span><b id="user-name"></b> &middot; <span id="user-role"></span></span>
           <button class="logout-btn" onclick="openChangePasswordModal()">Change Password</button>
@@ -611,6 +612,7 @@
 <script src="/js/finance.js" defer></script>
 <script src="/js/admin.js" defer></script>
 <script src="/js/modpolish.js" defer></script>
+<script src="/js/grnScan.js" defer></script>
 <script src="/js/app.js" defer></script>
 </body>
 </html>

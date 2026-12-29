@@ -504,6 +504,12 @@ async function boot() {
   if (!window.__PAGE_BADGE_POLL) window.__PAGE_BADGE_POLL = setInterval(refreshPagePendingCounts, 5 * 60 * 1000);
   const landing = (!ALLOWED_PAGES || ALLOWED_PAGES.has('dashboard')) ? 'dashboard' : (NAV.flatMap(g => g.items).find(it => ALLOWED_PAGES.has(it.id)) || { id: 'dashboard' }).id;
   navigate(landing);
+  // A receipt label's QR link (/?scan=CODE) opens its card once signed in (grnScan.js).
+  const scanCode = new URLSearchParams(window.location.search).get('scan');
+  if (scanCode) {
+    history.replaceState(null, '', window.location.pathname);
+    showScanResult(scanCode);
+  }
 }
 
 // ===================== Navigation / Sidebar =====================
