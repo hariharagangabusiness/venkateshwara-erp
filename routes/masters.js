@@ -9,6 +9,7 @@ const { generateTempPassword } = require('../lib/passwordReset');
 const { sendMail } = require('../lib/mailer');
 const { getDepartmentEmailIdentity } = require('../lib/departmentEmail');
 const { canSeeOffer } = require('../lib/offerVisibility');
+const { pageOf } = require('../lib/paginate');
 const router = express.Router();
 router.use(authRequired);
 const { uploadMemory } = require('../lib/upload');
@@ -418,10 +419,54 @@ router.delete('/vendors/:id', requirePermission('purchase_order.manage', 'purcha
   res.json({ ok: true, deactivated: false });
 });
 
+// Item Master list filter (everything but Pending): the typed text must appear in one of these fields. Screen and export share it.
+const ITEM_SEARCH_FIELDS = ['item_code', 'name', 'unit', 'category', 'location', 'barcode', 'hsn_code', 'status'];
+function itemListWhere(q) {
+  const text = String(q || '').trim().toLowerCase();
+  const where = `WHERE COALESCE(status, '') != 'Pending'`;
+  if (!text) return { where, params: [] };
+  return {
+    where: `${where} AND (${ITEM_SEARCH_FIELDS.map(f => `instr(lower(COALESCE(${f}, '')), ?) > 0`).join(' OR ')})`,
+    params: ITEM_SEARCH_FIELDS.map(() => text),
+  };
+}
 router.get('/items', (req, res) => {
   const { status } = req.query;
+  if (req.query.page) {
+    const { where, params } = itemListWhere(req.query.q);
+    const total = db.prepare(`SELECT COUNT(*) as n FROM items ${where}`).get(...params).n;
+    const pg = pageOf(req.query, total);
+    const rows = db.prepare(`SELECT * FROM items ${where} ORDER BY name LIMIT ? OFFSET ?`).all(...params, pg.page_size, pg.offset);
+    return res.json({ rows, total, page: pg.page, page_size: pg.page_size });
+  }
   if (status) return res.json(db.prepare('SELECT * FROM items WHERE status = ? ORDER BY id DESC').all(status));
   res.json(db.prepare('SELECT * FROM items ORDER BY name').all());
+});
+router.get('/items/export', (req, res) => {
+  const { where, params } = itemListWhere(req.query.q);
+  const header = ['Item Code', 'Name', 'Unit', 'Category', 'HSN Code', 'Location', 'Stock', 'Reorder Level', 'Barcode', 'Status'];
+  const rows = db.prepare(`SELECT * FROM items ${where} ORDER BY name`).all(...params)
+    .map(i => [i.item_code, i.name, i.unit, i.category, i.hsn_code, i.location, i.current_stock, i.reorder_level, i.barcode, i.status || 'Approved']);
+  const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
+  ws['!cols'] = [12, 60, 8, 18, 12, 14, 10, 13, 16, 12].map(wch => ({ wch }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Item Master');
+  res.setHeader('Content-Disposition', 'attachment; filename="item_master.xlsx"');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.send(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true }));
+});
+// Type-to-search item dropdown (Stock In/Out): a few light rows instead of the whole master. `ids` fetches given items.
+router.get('/items/picker', (req, res) => {
+  const cols = 'id, item_code, name, unit, current_stock, status';
+  const usable = `COALESCE(status, '') NOT IN ('Pending', 'Discontinued')`;
+  const total = db.prepare(`SELECT COUNT(*) as n FROM items WHERE ${usable}`).get().n;
+  const ids = String(req.query.ids || '').split(',').map(Number).filter(Boolean).slice(0, 50);
+  if (ids.length) return res.json({ rows: db.prepare(`SELECT ${cols} FROM items WHERE id IN (${ids.map(() => '?')})`).all(...ids), total });
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const rows = db.prepare(`SELECT ${cols} FROM items WHERE ${usable}
+    ${q ? `AND (instr(lower(name), ?) > 0 OR instr(lower(COALESCE(item_code, '')), ?) > 0)` : ''} ORDER BY name LIMIT 30`)
+    .all(...(q ? [q, q] : []));
+  res.json({ rows, total });
 });
 // Sidebar "pending count" badge (2026-10-14) - Store's own global review
 // queue (items awaiting Store approval before they're usable on a real

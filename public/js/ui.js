@@ -548,6 +548,7 @@ window.filterSearchPicker = (pickerId, query) => {
   const st = SEARCH_PICKER_STATE[pickerId];
   const sel = document.getElementById(pickerId);
   if (!st || !sel) return;
+  if (st.remote) return remoteSearchPicker(pickerId, st, query.trim());
   const q = query.trim().toLowerCase();
   const filtered = !q ? st.records : st.records.filter(r => st.matchFn(r, q));
   const currentValue = sel.value;
@@ -560,6 +561,38 @@ window.filterSearchPicker = (pickerId, query) => {
   const noMatchEl = document.getElementById(`${pickerId}-nomatch`);
   if (noMatchEl) noMatchEl.style.display = (q && !filtered.length) ? 'block' : 'none';
 };
+// Server-searched picker: set SEARCH_PICKER_STATE[id].remote = async (text) => records after rendering it. The selected
+// record stays in the list whatever is typed, so what the box shows is always what will be submitted.
+function remoteSearchPicker(pickerId, st, q) {
+  const seq = st.seq = (st.seq || 0) + 1;
+  clearTimeout(st.timer);
+  st.timer = setTimeout(async () => {
+    let found = [], error = '';
+    try { found = await st.remote(q); } catch (e) { error = 'Search failed: ' + e.message; }
+    const sel = document.getElementById(pickerId);
+    if (!sel || SEARCH_PICKER_STATE[pickerId] !== st || st.seq !== seq) return;
+    const noMatchEl = document.getElementById(`${pickerId}-nomatch`);
+    if (noMatchEl) { noMatchEl.textContent = error || st.noMatchMessage; noMatchEl.style.display = (error || (q && !found.length)) ? 'block' : 'none'; }
+    if (error) return;
+    const current = sel.value;
+    const kept = st.records.find(r => String(r.id) === current);
+    st.records = kept && !found.some(r => r.id === kept.id) ? [kept, ...found] : found;
+    sel.innerHTML = st.renderOptions(current, st.records);
+    if (current) sel.value = current;
+    const typing = document.activeElement && document.activeElement.id === `${pickerId}-search`;
+    if (q && found.length && typing) expandSearchPicker(sel, st.records.length);
+    else collapseSearchPicker(sel);
+  }, 300);
+}
+// Previous / Next under a server-paged list; `fn` is the name of a window function taking the page number.
+function pagerHTML(total, page, pageSize, fn) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (pages < 2) return '';
+  return `<div class="pager" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+    <button class="btn small outline" type="button" ${page <= 1 ? 'disabled' : ''} onclick="${fn}(${page - 1})">Previous</button>
+    <span class="muted">Page ${page} of ${pages} &middot; ${total} records</span>
+    <button class="btn small outline" type="button" ${page >= pages ? 'disabled' : ''} onclick="${fn}(${page + 1})">Next</button></div>`;
+}
 document.addEventListener('change', (e) => {
   if (e.target && e.target.tagName === 'SELECT' && SEARCH_PICKER_STATE[e.target.id]) collapseSearchPicker(e.target);
 }, true);

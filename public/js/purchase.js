@@ -2223,12 +2223,35 @@ PAGES['stock-in-out'] = async (el) => renderStockInOutSheet(el);
 PAGES.challans = async (el) => renderChallanSheet(el);
 
 // ---- Sheet 1: Item Master ----
+// Item Master list: one server page at a time. Page and typed text survive navigate() after an edit.
+let IM_PAGE = 1, IM_SEQ = 0, IM_TIMER;
+const fetchItemPage = () => api(`/masters/items?page=${IM_PAGE}&q=${encodeURIComponent(listQuery('item-master'))}`);
+function itemMasterPageHTML(data) {
+  IM_PAGE = data.page;
+  window.__ITEM_CACHE = data.rows;
+  return itemMasterRowsHTML(data.rows) + pagerHTML(data.total, data.page, data.page_size, 'goItemPage');
+}
+async function loadItemPage() {
+  const seq = ++IM_SEQ;
+  try {
+    const data = await fetchItemPage();
+    const wrap = document.getElementById('im-table-wrap');
+    if (seq !== IM_SEQ || !wrap) return;
+    wrap.innerHTML = itemMasterPageHTML(data);
+    document.getElementById('im-count').textContent = 'Item Master (' + data.total + ')';
+  } catch (e) { alert(e.message); }
+}
+window.goItemPage = (page) => { IM_PAGE = page; loadItemPage(); };
+function itemSearchChanged() {
+  IM_SEQ++; // an answer still on its way is for the old text
+  clearTimeout(IM_TIMER);
+  IM_TIMER = setTimeout(() => { IM_PAGE = 1; loadItemPage(); }, 300);
+}
+window.exportItemMaster = () => downloadTemplateFile('/masters/items/export?q=' + encodeURIComponent(listQuery('item-master')), 'item_master.xlsx');
 async function renderItemMasterSheet(el) {
-  const [items, pendingItems, pendingChanges] = await Promise.all([
-    api('/masters/items'), api('/masters/items?status=Pending'), api('/masters/items/pending-changes').catch(() => []),
+  const [itemPage, pendingItems, pendingChanges] = await Promise.all([
+    fetchItemPage(), api('/masters/items?status=Pending'), api('/masters/items/pending-changes').catch(() => []),
   ]);
-  const approvedItems = items.filter(i => i.status !== 'Pending');
-  window.__ITEM_CACHE = items;
   const itemPanels = {
     'add-item': `
     <div class="panel"><h3>Add Item Master</h3>
@@ -2265,12 +2288,12 @@ async function renderItemMasterSheet(el) {
       <button class="btn" onclick="uploadItemTemplate()" style="margin-top:6px;">Upload Filled Template</button>
       <div id="it-upload-result" style="margin-top:10px;"></div>
     </div>`,
-    'list': collapsiblePanel('item-master-list', `<span id="im-count">Item Master (${approvedItems.length})</span>`, `
-      ${renderListSearch('item-master', approvedItems, ['item_code', 'name', 'unit', 'category', 'location', 'barcode', 'hsn_code', 'status'], (rows) => {
-        document.getElementById('im-table-wrap').innerHTML = itemMasterRowsHTML(rows);
-        document.getElementById('im-count').textContent = 'Item Master (' + rows.length + ')';
-      }, 'Search items by code, name, category, location, barcode...')}
-      <div id="im-table-wrap">${itemMasterRowsHTML(approvedItems)}</div>
+    'list': collapsiblePanel('item-master-list', `<span id="im-count">Item Master (${itemPage.total})</span>`, `
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <div style="flex:1 1 260px;max-width:360px;">${listSearchBoxHTML('item-master', 'Search items by code, name, category, location, barcode...', itemSearchChanged)}</div>
+        <button class="btn small outline" type="button" onclick="exportItemMaster()">Export Excel</button>
+      </div>
+      <div id="im-table-wrap">${itemMasterPageHTML(itemPage)}</div>
     `),
   };
   const itemLabels = { 'add-item': 'Add Item Master', 'pending-review': 'Pending Item Master Review', 'pending-changes': 'Pending Item Changes', 'bulk-upload': 'Bulk Upload via Excel Template', 'list': 'Item Master List' };
@@ -2396,8 +2419,45 @@ window.uploadItemTemplate = () => uploadTemplateFile('/masters/items/bulk-upload
 let CURRENT_STOCK_TAB = 'receive';
 function stockItemOptions(selectedId, items) {
   return items.length
-    ? items.map(i => `<option value="${i.id}" ${selectedId && Number(selectedId) === i.id ? 'selected' : ''}>${esc(i.name)}${i.item_code ? ' (' + esc(i.item_code) + ')' : ''} - stock: ${i.current_stock}</option>`).join('')
+    ? '<option value="">- Select item -</option>' + items.map(i => `<option value="${i.id}" ${selectedId && Number(selectedId) === i.id ? 'selected' : ''}>${esc(i.name)}${i.item_code ? ' (' + esc(i.item_code) + ')' : ''} - stock: ${i.current_stock}</option>`).join('')
     : '<option value="">- No items -</option>';
+}
+// Item dropdowns here hold 30 rows and search the server. Items already seen are kept so a picked one can be redrawn.
+const STOCK_ITEM_SEEN = new Map();
+async function fetchStockItems(params) {
+  const data = await api('/masters/items/picker?' + new URLSearchParams(params));
+  data.rows.forEach(i => STOCK_ITEM_SEEN.set(i.id, i));
+  return data;
+}
+function stockItemPickerHTML(pickerId, selectedId, attrs) {
+  const base = window.__STOCK_ITEMS || [];
+  const picked = STOCK_ITEM_SEEN.get(Number(selectedId));
+  const list = picked && !base.some(i => i.id === picked.id) ? [picked, ...base] : base;
+  const html = itemPickerHTML(pickerId, list, selectedId, stockItemOptions, attrs);
+  SEARCH_PICKER_STATE[pickerId].remote = async (q) => (await fetchStockItems({ q })).rows;
+  return html;
+}
+// GRN Reconciliation list: one server page, Pending and Rejected first.
+let GRN_PAGE = 1, GRN_SEQ = 0, GRN_TIMER;
+const fetchGrnPage = () => api(`/purchase/store/grn-reconciliations?page=${GRN_PAGE}&q=${encodeURIComponent(listQuery('grn-list'))}`);
+function grnPageHTML(data) {
+  GRN_PAGE = data.page;
+  window.__STOCK_GRNS = data.rows;
+  return grnTableHTML(data.rows) + pagerHTML(data.total, data.page, data.page_size, 'goGrnPage');
+}
+async function loadGrnPage() {
+  const seq = ++GRN_SEQ;
+  try {
+    const data = await fetchGrnPage();
+    const wrap = document.getElementById('grn-table-wrap');
+    if (seq === GRN_SEQ && wrap) wrap.innerHTML = grnPageHTML(data);
+  } catch (e) { alert(e.message); }
+}
+window.goGrnPage = (page) => { GRN_PAGE = page; loadGrnPage(); };
+function grnSearchChanged() {
+  GRN_SEQ++;
+  clearTimeout(GRN_TIMER);
+  GRN_TIMER = setTimeout(() => { GRN_PAGE = 1; loadGrnPage(); }, 300);
 }
 // A multi-line PO is several purchase_orders rows sharing one po_no (see
 // routes/purchase.js) - GET /purchase/orders returns that flat per-line
@@ -2421,23 +2481,46 @@ function poGroupMatch(g, q) {
   return (g.po_no || '').toLowerCase().includes(q) || (g.vendor_name || '').toLowerCase().includes(q) ||
     g.lines.some(l => (l.item_name || '').toLowerCase().includes(q));
 }
+function grnTableHTML(rows) {
+  return tableHTML(['PO No', 'Item', 'Vendor', 'Received Qty', 'PO Rate', 'Vendor Invoice', 'Vendor Qty/Rate', 'Status', ''], rows, g => {
+        const qtyDiff = g.vendor_invoiced_qty != null && Number(g.vendor_invoiced_qty) !== Number(g.received_qty);
+        const rateDiff = g.vendor_invoiced_rate != null && Number(g.vendor_invoiced_rate) !== Number(g.po_rate);
+        const canEditRejected = g.status === 'Rejected' && (g.created_by === ME.id || isStoreApprover());
+        const canRevoke = g.status === 'Approved' && ME.role === 'Admin';
+        return `<tr><td>${esc(g.po_no)}</td><td>${esc(g.item_name)||'-'}</td><td>${esc(g.vendor_name)||'-'}</td>
+          <td>${g.received_qty}</td><td>₹${fmt(g.po_rate)}</td>
+          <td>${esc(g.vendor_invoice_no)||'-'}${g.vendor_invoice_date ? ' (' + esc(g.vendor_invoice_date) + ')' : ''}</td>
+          <td>${g.vendor_invoiced_qty != null ? `<span style="${qtyDiff?'color:#b00;font-weight:bold;':''}">${g.vendor_invoiced_qty}</span>` : '-'} / ${g.vendor_invoiced_rate != null ? `<span style="${rateDiff?'color:#b00;font-weight:bold;':''}">₹${fmt(g.vendor_invoiced_rate)}</span>` : '-'}</td>
+          <td>${badge(g.status)}</td>
+          <td>${actionButtonsCell(`
+            <button class="btn small outline" type="button" onclick="toggleGrnAttachments(${g.id})">Attach Invoice</button>
+            ${has('store.manage') ? `<button class="btn small outline" type="button" onclick="openReceiptLabels(${g.id})">Print Receipt Labels</button>` : ''}
+            ${canEditRejected ? `<button class="btn small" type="button" onclick="openEditGrn(${g.id})">Edit &amp; Resubmit</button>` : ''}
+            ${canRevoke ? `<button class="btn small red" type="button" onclick="revokeGrn(${g.id})">Revoke</button>` : ''}
+          `)}</td></tr>
+          ${g.status === 'Rejected' && g.rejection_reason ? `<tr><td colspan="9"><div class="msg err" style="margin:0;">Rejected by ${esc(g.rejected_by_name)||'-'}: ${esc(g.rejection_reason)}</div></td></tr>` : ''}
+          ${g.status === 'Revoked' && g.revoke_reason ? `<tr><td colspan="9"><div class="msg" style="margin:0;background:#ede9fe;color:#6d28d9;">Revoked by ${esc(g.revoked_by_name)||'-'}: ${esc(g.revoke_reason)} &mdash; back in My Approvals for a fresh decision.</div></td></tr>` : ''}
+          <tr id="grn-attach-row-${g.id}" style="display:none;"><td colspan="9"><div id="grn-attach-${g.id}"></div></td></tr>`;
+      });
+}
 async function renderStockInOutSheet(el) {
   // Previously 4 sequential awaits (6 total round trips once fetchPanelOrder's
   // own read is counted) - total wait time was their SUM, not their MAX. Same
   // fix already applied to Purchase Requests/Orders on 2026-10-04.
-  const [itemsRaw, movements, posRaw, projects, departments, clients, grns, materialRequests] = await Promise.all([
-    api('/masters/items'), api('/purchase/store/movements'), api('/purchase/orders'),
+  STOCK_ITEM_SEEN.clear();
+  const prefillId = window.ISSUE_PREFILL && window.ISSUE_PREFILL.item_id;
+  const [itemData, movements, openPOs, projects, departments, clients, grnPage, materialRequests] = await Promise.all([
+    fetchStockItems({}), api('/purchase/store/movements?limit=30'), api('/purchase/orders?open=1'),
     api('/projects'), api('/masters/departments'), api('/masters/clients'),
-    api('/purchase/store/grn-reconciliations'), api('/purchase/store/material-requests'),
+    fetchGrnPage(), api('/purchase/store/material-requests'),
+    prefillId ? fetchStockItems({ ids: prefillId }) : null,
   ]);
-  const items = itemsRaw.filter(i => !['Pending', 'Discontinued'].includes(i.status));
-  const openPOs = posRaw.filter(o => ['Open', 'PartiallyReceived'].includes(o.status));
+  const items = itemData.rows;
   window.__STOCK_ITEMS = items;
   window.__GROUPED_POS = groupPOsByNo(openPOs);
   window.__STOCK_PROJECTS = projects;
   window.__STOCK_DEPARTMENTS = departments;
   window.__STOCK_CLIENTS = clients;
-  window.__STOCK_GRNS = grns;
   const stockTabs = [['receive', 'Receive (IN)'], ['issue', 'Issue to Production (OUT)']];
   const stockPanels = {
     'scan-barcode': `
@@ -2463,32 +2546,14 @@ async function renderStockInOutSheet(el) {
       <div id="st-upload-result" style="margin-top:10px;"></div>
     </div>`,
     'recent-movements': collapsiblePanel('recent-movements', 'Recent Movements', `
-      ${tableHTML(['Item', 'Type', 'Qty', 'Department', 'Customer', 'Reference', 'Date'], movements.slice(0, 30), m => `
+      ${tableHTML(['Item', 'Type', 'Qty', 'Department', 'Customer', 'Reference', 'Date'], movements, m => `
         <tr><td>${esc(m.item_name)}</td><td>${badge(m.movement_type === 'IN' ? 'Approved' : 'Pending')}${m.movement_type}</td><td>${m.quantity}</td>
           <td>${esc(m.department_name)||'-'}</td><td>${esc(m.client_name)||'-'}</td><td>${esc(m.po_no || m.project_code || m.reference)||''}</td><td>${new Date(m.moved_at).toLocaleString()}</td></tr>`)}
     `),
-    'grn-reconciliation': collapsiblePanel('grn-reconciliation', `GRN Reconciliation (${grns.length})`, `
+    'grn-reconciliation': collapsiblePanel('grn-reconciliation', `GRN Reconciliation (${grnPage.all_total})`, `
       <p class="muted">Every PO-line receipt goes to the Store HOD/Supervisor to reconcile the PO against the vendor's own invoice (My Approvals) before that quantity can be billed in Purchase Invoices (AP). Attach the vendor's invoice copy here if it wasn't uploaded at receiving time.</p>
-      ${tableHTML(['PO No', 'Item', 'Vendor', 'Received Qty', 'PO Rate', 'Vendor Invoice', 'Vendor Qty/Rate', 'Status', ''], grns, g => {
-        const qtyDiff = g.vendor_invoiced_qty != null && Number(g.vendor_invoiced_qty) !== Number(g.received_qty);
-        const rateDiff = g.vendor_invoiced_rate != null && Number(g.vendor_invoiced_rate) !== Number(g.po_rate);
-        const canEditRejected = g.status === 'Rejected' && (g.created_by === ME.id || isStoreApprover());
-        const canRevoke = g.status === 'Approved' && ME.role === 'Admin';
-        return `<tr><td>${esc(g.po_no)}</td><td>${esc(g.item_name)||'-'}</td><td>${esc(g.vendor_name)||'-'}</td>
-          <td>${g.received_qty}</td><td>₹${fmt(g.po_rate)}</td>
-          <td>${esc(g.vendor_invoice_no)||'-'}${g.vendor_invoice_date ? ' (' + esc(g.vendor_invoice_date) + ')' : ''}</td>
-          <td>${g.vendor_invoiced_qty != null ? `<span style="${qtyDiff?'color:#b00;font-weight:bold;':''}">${g.vendor_invoiced_qty}</span>` : '-'} / ${g.vendor_invoiced_rate != null ? `<span style="${rateDiff?'color:#b00;font-weight:bold;':''}">₹${fmt(g.vendor_invoiced_rate)}</span>` : '-'}</td>
-          <td>${badge(g.status)}</td>
-          <td>${actionButtonsCell(`
-            <button class="btn small outline" type="button" onclick="toggleGrnAttachments(${g.id})">Attach Invoice</button>
-            ${has('store.manage') ? `<button class="btn small outline" type="button" onclick="openReceiptLabels(${g.id})">Print Receipt Labels</button>` : ''}
-            ${canEditRejected ? `<button class="btn small" type="button" onclick="openEditGrn(${g.id})">Edit &amp; Resubmit</button>` : ''}
-            ${canRevoke ? `<button class="btn small red" type="button" onclick="revokeGrn(${g.id})">Revoke</button>` : ''}
-          `)}</td></tr>
-          ${g.status === 'Rejected' && g.rejection_reason ? `<tr><td colspan="9"><div class="msg err" style="margin:0;">Rejected by ${esc(g.rejected_by_name)||'-'}: ${esc(g.rejection_reason)}</div></td></tr>` : ''}
-          ${g.status === 'Revoked' && g.revoke_reason ? `<tr><td colspan="9"><div class="msg" style="margin:0;background:#ede9fe;color:#6d28d9;">Revoked by ${esc(g.revoked_by_name)||'-'}: ${esc(g.revoke_reason)} &mdash; back in My Approvals for a fresh decision.</div></td></tr>` : ''}
-          <tr id="grn-attach-row-${g.id}" style="display:none;"><td colspan="9"><div id="grn-attach-${g.id}"></div></td></tr>`;
-      })}
+      ${listSearchBoxHTML('grn-list', 'Search by PO no, item, vendor, invoice no, status or lot...', grnSearchChanged)}
+      <div id="grn-table-wrap">${grnPageHTML(grnPage)}</div>
     `),
     'material-requests': collapsiblePanel('material-requests', `Store Q — Material Requests (${materialRequests.filter(m => m.status === 'Pending').length} pending)`, `
       <p class="muted">Material requisitions raised against a Job Card ("Request Material" in the Job Card detail) or straight against a Project ("Request Material" on the Projects page). Issuing one decrements stock and logs a stock movement tagged to the project, same as a normal Issue.</p>
@@ -2517,8 +2582,17 @@ async function renderStockInOutSheet(el) {
     try {
       const item = await api('/masters/items/by-barcode/' + encodeURIComponent(code));
       if (CURRENT_STOCK_TAB !== 'receive' || val('st-po')) { switchStockTab('receive'); document.getElementById('st-po') && (document.getElementById('st-po').value = ''); renderStockPoLines(); }
+      if (['Pending', 'Discontinued'].includes(item.status)) throw new Error(`${item.name} is ${item.status} and cannot be moved.`);
       const sel = document.getElementById('st-item');
-      if (sel) sel.value = item.id;
+      if (sel) {
+        STOCK_ITEM_SEEN.set(item.id, item);
+        const st = SEARCH_PICKER_STATE['st-item'];
+        st.seq = (st.seq || 0) + 1; // drop a search still in flight
+        st.records = [item, ...st.records.filter(r => r.id !== item.id)];
+        document.getElementById('st-item-search').value = '';
+        sel.innerHTML = stockItemOptions(item.id, st.records);
+        collapseSearchPicker(sel);
+      }
       resEl.innerHTML = `<div class="msg ok">Matched: <b>${esc(item.name)}</b> (stock: ${item.current_stock})</div>`;
     } catch (e) { resEl.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
   });
@@ -2633,7 +2707,7 @@ function renderStockPoLines() {
     const items = window.__STOCK_ITEMS || [];
     linesEl.innerHTML = `
       <div class="form-grid">
-        <div class="stock-input-group"><label>Item</label>${itemPickerHTML('st-item', items, '', stockItemOptions)}</div>
+        <div class="stock-input-group"><label>Item</label>${stockItemPickerHTML('st-item', '')}</div>
         <div class="stock-input-group"><label>Quantity</label><input id="st-qty" type="number"></div>
       </div>
       <button class="btn green" onclick="storeMove('receive')" ${!items.length ? 'disabled' : ''}>Receive (IN)</button>
@@ -2647,8 +2721,7 @@ function renderStockPoLines() {
 // line of a multi-line receive (2026-10-16). If that was the PO's last line
 // still open, the picker is cleared too and a message explains why.
 async function refreshStockReceiveLines(doneMessage) {
-  const posRaw = await api('/purchase/orders');
-  const openPOs = posRaw.filter(o => ['Open', 'PartiallyReceived'].includes(o.status));
+  const openPOs = await api('/purchase/orders?open=1');
   window.__GROUPED_POS = groupPOsByNo(openPOs);
   const poNo = val('st-po');
   const stillOpen = poNo && window.__GROUPED_POS.some(g => g.po_no === poNo);
@@ -2729,9 +2802,8 @@ const ISSUE_LINES_GRID_COLS = 'minmax(260px,2fr) 120px 44px';
 function renderIssueLines() {
   const el = document.getElementById('issue-lines');
   if (!el) return;
-  const items = window.__STOCK_ITEMS || [];
   el.innerHTML = gridLineTableHTML(ISSUE_LINES_GRID_COLS, ['Item', 'Quantity', ''], ISSUE_LINES, (l, i) => `
-      <div class="stock-input-group">${itemPickerHTML(`issue-item-${i}`, items, l.item_id, stockItemOptions, `onchange="ISSUE_LINES[${i}].item_id=this.value?Number(this.value):'';delete ISSUE_LINES[${i}].lot_id;renderIssueLines()"`)}${l.lot_id ? `<div class="muted">From lot ${esc(l.lot_code)}</div>` : ''}</div>
+      <div class="stock-input-group">${stockItemPickerHTML(`issue-item-${i}`, l.item_id, `onchange="ISSUE_LINES[${i}].item_id=this.value?Number(this.value):'';delete ISSUE_LINES[${i}].lot_id;renderIssueLines()"`)}${l.lot_id ? `<div class="muted">From lot ${esc(l.lot_code)}</div>` : ''}</div>
       <div class="stock-input-group"><input type="number" value="${l.quantity}" onchange="ISSUE_LINES[${i}].quantity=Number(this.value)"></div>
       <div>${ISSUE_LINES.length > 1 ? `<button class="btn small outline" type="button" onclick="ISSUE_LINES.splice(${i},1);renderIssueLines()">✕</button>` : ''}</div>`);
 }
