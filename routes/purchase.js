@@ -17,6 +17,8 @@ const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates')
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { runInboundRfqScan } = require('../lib/inboundRfqMail');
 const { poReceivedQty } = require('../lib/purchaseOrders');
+const grnLots = require('../lib/grnLots');
+const QRCode = require('qrcode');
 const { LIVE_PO_COND, ORDERED_PO_COND, existsPo } = require('../lib/prLines');
 const { formatDate } = require('../lib/dateFormat');
 const PptxGenJS = require('pptxgenjs');
@@ -2022,6 +2024,7 @@ router.post('/store/receive', requirePermission('store.manage'), (req, res) => {
         vendor_invoiced_rate !== undefined && vendor_invoiced_rate !== '' ? Number(vendor_invoiced_rate) : null,
         req.user.id, batchId);
       grnId = grnInfo.lastInsertRowid;
+      grnLots.markNewLot(db, grnId);
     }
     return grnId;
   });
@@ -2079,6 +2082,7 @@ router.post('/store/receive-batch', requirePermission('store.manage'), uploadGrn
         INSERT INTO grn_reconciliations (po_id, stock_movement_id, received_qty, po_rate, vendor_invoice_no, vendor_invoice_date, vendor_invoiced_qty, vendor_invoiced_rate, created_by, grn_batch_id)
         VALUES (?,?,?,?,?,?,?,?,?,?)
       `).run(po.id, mv.lastInsertRowid, qty, po.rate, invNo, invDate, vqty, vrate, req.user.id, batchId).lastInsertRowid;
+      grnLots.markNewLot(db, grnId);
       return grnId;
     });
   })();
@@ -2182,6 +2186,8 @@ router.patch('/store/grn-reconciliations/:id', (req, res) => {
   if (!(newReceivedQty >= 0)) return res.status(400).json({ error: 'Received quantity cannot be negative.' });
   if (!(newPoRate >= 0)) return res.status(400).json({ error: 'Rate cannot be negative.' });
   const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(existing.po_id);
+  const lot = grnLots.lots(db, 'g.id = ?', existing.id)[0];
+  if (lot && newReceivedQty < lot.issued_qty) return res.status(400).json({ error: `${lot.issued_qty} has already been issued from lot ${lot.lot_code} - the received quantity cannot go below that.` });
   const tx = db.transaction(() => {
     db.prepare(`
       UPDATE grn_reconciliations SET vendor_invoice_no = ?, vendor_invoice_date = ?, vendor_invoiced_qty = ?, vendor_invoiced_rate = ?,
@@ -2324,6 +2330,52 @@ router.patch('/store/grn-reconciliations/:id/charges', requirePermission('store.
 // over-issue it - before anything is written; one bad line 400s the whole
 // request and nothing is applied, rather than issuing some lines and
 // silently skipping others.
+// Issuing another project's reserved lot stock: Admin or the Store HOD (or their active delegate), with a logged reason.
+const canOverrideReserved = (user) => user.role_name === 'Admin' || (user.role_name === 'Store' && !!user.is_hod);
+function refuseReserved(req, res, conflicts) {
+  if (!conflicts.length) return false;
+  const can_override = canOverrideReserved(req.user);
+  if (can_override && String(req.body.override_reason || '').trim()) return false;
+  res.status(can_override ? 409 : 403).json({
+    error: conflicts.map(c => c.message).join(' ') + (can_override ? ' A reason is required to override.' : ' Only Admin or the Store HOD can override this.'),
+    needs_override: true, can_override,
+  });
+  return true;
+}
+function logReservedOverride(req, conflicts) {
+  conflicts.forEach(c => db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,'reserved_stock_override','grn_lot',?,?)`)
+    .run(req.user.id, c.lot_id, `${c.message} Override reason: ${String(req.body.override_reason).trim()}`));
+}
+
+// ---- GRN lots: scan lookup (any signed-in user, no money fields), bin location and receipt labels ----
+router.get('/store/scan/:code', (req, res) => {
+  const code = String(req.params.code).trim();
+  const lot = grnLots.lots(db, 'g.lot_code = ?', code.toUpperCase())[0];
+  if (lot) {
+    const job_cards = lot.project_id ? db.prepare('SELECT id, stage, status FROM job_cards WHERE project_id = ? ORDER BY id').all(lot.project_id) : [];
+    return res.json({ type: 'lot', lot, job_cards });
+  }
+  const item = db.prepare('SELECT id, item_code, name, unit, current_stock, location, barcode FROM items WHERE barcode = ? OR UPPER(item_code) = ?').get(code, code.toUpperCase());
+  if (!item) return res.status(404).json({ error: `No receipt lot or item matches "${code}".` });
+  res.json({ type: 'item', item, lots: grnLots.lots(db, 'po.item_id = ?', item.id).filter(l => l.remaining_qty > 0) });
+});
+router.patch('/store/lots/:id', requirePermission('store.manage'), (req, res) => {
+  const bin = String(req.body.bin_location || '').trim();
+  if (!bin) return res.status(400).json({ error: 'Enter a rack / bin location.' });
+  const info = db.prepare('UPDATE grn_reconciliations SET bin_location = ? WHERE id = ?').run(bin, req.params.id);
+  if (!info.changes) return res.status(404).json({ error: 'Not found' });
+  res.json({ ok: true });
+});
+// Every line of the GRN that line `grn_id` belongs to, each with a QR of the ERP link to its lot.
+router.get('/store/grn-labels', requirePermission('store.manage'), async (req, res) => {
+  const g = db.prepare('SELECT id, grn_batch_id FROM grn_reconciliations WHERE id = ?').get(Number(req.query.grn_id) || 0);
+  if (!g) return res.status(404).json({ error: 'Not found' });
+  const origin = /^https?:\/\/[A-Za-z0-9.\-:\[\]]+$/.test(req.query.origin || '') ? req.query.origin : '';
+  const rows = g.grn_batch_id ? grnLots.lots(db, 'g.grn_batch_id = ?', g.grn_batch_id) : grnLots.lots(db, 'g.id = ?', g.id);
+  res.json(await Promise.all(rows.map(async l => ({ ...l,
+    qr: await QRCode.toDataURL(origin ? `${origin}/?scan=${encodeURIComponent(l.lot_code)}` : l.lot_code, { margin: 1, width: 300 }) }))));
+});
+
 router.post('/store/issue', requirePermission('store.manage'), (req, res) => {
   const { project_id, department_id, client_id } = req.body;
   const lines = Array.isArray(req.body.lines) ? req.body.lines : [{ item_id: req.body.item_id, quantity: req.body.quantity }];
@@ -2364,16 +2416,20 @@ router.post('/store/issue', requirePermission('store.manage'), (req, res) => {
       return res.status(400).json({ error: `Insufficient stock for ${item.name} - only ${item.current_stock} ${item.unit || ''} available, ${requestedByItem[itemId]} requested.` });
     }
   }
+  const plan = grnLots.planIssue(db, lines, project_id);
+  if (plan.error) return res.status(400).json({ error: plan.error });
+  if (refuseReserved(req, res, plan.conflicts)) return;
   const tx = db.transaction(() => {
     const insertMove = db.prepare(`
-      INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, client_id, moved_by)
-      VALUES (?, 'OUT', ?, ?, ?, ?, ?, ?)
+      INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, client_id, moved_by, lot_id)
+      VALUES (?, 'OUT', ?, ?, ?, ?, ?, ?, ?)
     `);
     const adjustStock = db.prepare(`UPDATE items SET current_stock = current_stock - ? WHERE id = ?`);
-    lines.forEach(l => {
-      insertMove.run(l.item_id, l.quantity, project_id ? 'Project#' + project_id : null, project_id || null, department_id, client_id || null, req.user.id);
-      adjustStock.run(l.quantity, l.item_id);
+    plan.moves.forEach(m => {
+      insertMove.run(m.item_id, m.quantity, project_id ? 'Project#' + project_id : null, project_id || null, department_id, client_id || null, req.user.id, m.lot_id);
+      adjustStock.run(m.quantity, m.item_id);
     });
+    logReservedOverride(req, plan.conflicts);
   });
   tx();
   res.json({ ok: true });
@@ -2419,15 +2475,20 @@ router.post('/store/material-requests/:id/action', requirePermission('store.mana
   if (item.current_stock < reqRow.quantity_requested) {
     return res.status(400).json({ error: `Insufficient stock for ${item.name} - only ${item.current_stock} ${item.unit || ''} available, ${reqRow.quantity_requested} requested.` });
   }
+  const plan = grnLots.planIssue(db, [{ item_id: reqRow.item_id, quantity: reqRow.quantity_requested }], reqRow.project_id);
+  if (refuseReserved(req, res, plan.conflicts)) return;
   const tx = db.transaction(() => {
-    const moveInfo = db.prepare(`
-      INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, moved_by)
-      VALUES (?, 'OUT', ?, ?, ?, ?, ?)
-    `).run(reqRow.item_id, reqRow.quantity_requested, reqRow.job_card_id ? 'JobCard#' + reqRow.job_card_id : 'Project#' + reqRow.project_id, reqRow.project_id || null, reqRow.department_id || null, req.user.id);
+    const insert = db.prepare(`
+      INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, moved_by, lot_id)
+      VALUES (?, 'OUT', ?, ?, ?, ?, ?, ?)
+    `);
+    const moveIds = plan.moves.map(m => insert.run(m.item_id, m.quantity, reqRow.job_card_id ? 'JobCard#' + reqRow.job_card_id : 'Project#' + reqRow.project_id,
+      reqRow.project_id || null, reqRow.department_id || null, req.user.id, m.lot_id).lastInsertRowid);
     db.prepare('UPDATE items SET current_stock = current_stock - ? WHERE id = ?').run(reqRow.quantity_requested, reqRow.item_id);
     db.prepare(`
       UPDATE store_material_requests SET status = 'Issued', issued_by = ?, decision_notes = ?, stock_movement_id = ?, updated_at = (datetime('now','localtime')) WHERE id = ?
-    `).run(req.user.id, notes, moveInfo.lastInsertRowid, reqRow.id);
+    `).run(req.user.id, notes, moveIds[0], reqRow.id);
+    logReservedOverride(req, plan.conflicts);
   });
   tx();
   res.json({ ok: true });

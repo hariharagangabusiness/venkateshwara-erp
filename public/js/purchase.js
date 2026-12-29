@@ -2442,6 +2442,7 @@ async function renderStockInOutSheet(el) {
   const stockPanels = {
     'scan-barcode': `
     <div class="panel"><h3>Scan Barcode</h3>
+      <button class="btn" type="button" onclick="openScanner()" style="margin-bottom:8px;">Scan Barcode / QR with camera</button>
       <p class="muted">Click into the box and scan with a USB/Bluetooth barcode scanner (or type the code and press Enter) - it will select the matching item below.</p>
       <input id="st-scan" placeholder="Scan or type barcode, then press Enter" style="font-size:16px;padding:10px;width:320px;" autocomplete="off">
       <div id="st-scan-result" style="margin-top:8px;"></div>
@@ -2480,6 +2481,7 @@ async function renderStockInOutSheet(el) {
           <td>${badge(g.status)}</td>
           <td>${actionButtonsCell(`
             <button class="btn small outline" type="button" onclick="toggleGrnAttachments(${g.id})">Attach Invoice</button>
+            ${has('store.manage') ? `<button class="btn small outline" type="button" onclick="openReceiptLabels(${g.id})">Print Receipt Labels</button>` : ''}
             ${canEditRejected ? `<button class="btn small" type="button" onclick="openEditGrn(${g.id})">Edit &amp; Resubmit</button>` : ''}
             ${canRevoke ? `<button class="btn small red" type="button" onclick="revokeGrn(${g.id})">Revoke</button>` : ''}
           `)}</td></tr>
@@ -2510,6 +2512,7 @@ async function renderStockInOutSheet(el) {
     const code = scanEl.value.trim();
     scanEl.value = '';
     if (!code) return;
+    if (/^GRN-|[?&]scan=/i.test(code)) { showScanResult(code); return; }
     const resEl = document.getElementById('st-scan-result');
     try {
       const item = await api('/masters/items/by-barcode/' + encodeURIComponent(code));
@@ -2681,8 +2684,9 @@ window.receiveBatch = async () => {
     fd.append('vendor_invoice_no', val('st-batch-vinv'));
     fd.append('vendor_invoice_date', val('st-batch-vdate'));
     fd.append('lines', JSON.stringify(lines));
-    await apiUpload('/purchase/store/receive-batch', fd, 'POST');
+    const receipt = await apiUpload('/purchase/store/receive-batch', fd, 'POST');
     await refreshStockReceiveLines('All lines on this Purchase Order are now fully received.');
+    openReceiptLabels(receipt.grn_ids[0]);
   } catch (e) { alert(e.message); }
 };
 // Grey out a line's Short Ship button the moment its own Qty to Receive
@@ -2727,7 +2731,7 @@ function renderIssueLines() {
   if (!el) return;
   const items = window.__STOCK_ITEMS || [];
   el.innerHTML = gridLineTableHTML(ISSUE_LINES_GRID_COLS, ['Item', 'Quantity', ''], ISSUE_LINES, (l, i) => `
-      <div class="stock-input-group">${itemPickerHTML(`issue-item-${i}`, items, l.item_id, stockItemOptions, `onchange="ISSUE_LINES[${i}].item_id=this.value?Number(this.value):''"`)}</div>
+      <div class="stock-input-group">${itemPickerHTML(`issue-item-${i}`, items, l.item_id, stockItemOptions, `onchange="ISSUE_LINES[${i}].item_id=this.value?Number(this.value):'';delete ISSUE_LINES[${i}].lot_id;renderIssueLines()"`)}${l.lot_id ? `<div class="muted">From lot ${esc(l.lot_code)}</div>` : ''}</div>
       <div class="stock-input-group"><input type="number" value="${l.quantity}" onchange="ISSUE_LINES[${i}].quantity=Number(this.value)"></div>
       <div>${ISSUE_LINES.length > 1 ? `<button class="btn small outline" type="button" onclick="ISSUE_LINES.splice(${i},1);renderIssueLines()">✕</button>` : ''}</div>`);
 }
@@ -2746,13 +2750,15 @@ function renderIssueTab(el) {
   const activeProjects = allProjects.filter(p => p.status !== 'Completed');
   const closedProjects = allProjects.filter(p => p.status === 'Completed');
   const clients = window.__STOCK_CLIENTS || [];
-  ISSUE_LINES = [{ item_id: '', quantity: 1 }];
+  const prefill = window.ISSUE_PREFILL || {};
+  window.ISSUE_PREFILL = null;
+  ISSUE_LINES = [{ item_id: prefill.item_id || '', quantity: 1, ...(prefill.lot_id ? { lot_id: prefill.lot_id, lot_code: prefill.lot_code } : {}) }];
   el.innerHTML = `
     <div class="form-grid">
       <div class="stock-input-group"><label>Department <span class="muted">(who is this being issued to?)</span></label>
         <select id="st-department"><option value="">- Select department -</option>${departments.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select>
       </div>
-      <div><label>Project (optional)</label>${projectPickerHTML('st-project', activeProjects, '')}</div>
+      <div><label>Project (optional)</label>${projectPickerHTML('st-project', activeProjects, prefill.project_id || '')}</div>
       <div class="stock-input-group"><label>Customer (optional)</label>${clientPickerHTML('st-client', clients, '')}</div>
     </div>
     ${closedProjects.length ? collapsiblePanel('issue-closed-projects', `Closed Projects (${closedProjects.length}) <span class="muted" style="font-weight:normal;">- not offered above, every job card is Completed</span>`, `
@@ -2776,7 +2782,7 @@ window.storeIssue = async () => {
     if (projectId) body.project_id = projectId;
     const clientId = val('st-client');
     if (clientId) body.client_id = clientId;
-    await api('/purchase/store/issue', { method: 'POST', body: JSON.stringify(body) });
+    await postWithOverride('/purchase/store/issue', body);
     navigate('stock-in-out');
   } catch (e) { alert(e.message); }
 };
@@ -2791,7 +2797,7 @@ window.actionMaterialRequest = async (reqId, action) => {
   if (action === 'Reject' && !confirm('Reject this material request?')) return;
   const notes = prompt(action === 'Issue' ? 'Issue notes (optional):' : 'Reason for rejecting (optional):') || '';
   try {
-    await api(`/purchase/store/material-requests/${reqId}/action`, { method: 'POST', body: JSON.stringify({ action, notes }) });
+    await postWithOverride(`/purchase/store/material-requests/${reqId}/action`, { action, notes });
     navigate('stock-in-out');
   } catch (e) { alert(e.message); }
 };
