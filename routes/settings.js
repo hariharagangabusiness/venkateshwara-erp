@@ -1,5 +1,7 @@
 const express = require('express');
 const fs = require('fs');
+const crypto = require('crypto');
+const { normaliseMobile, smsReady, deliverOtp } = require('../lib/otp');
 const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
@@ -412,7 +414,7 @@ router.put('/project-plan-spares-mode', requireRole('Admin'), (req, res) => {
 });
 
 // SMS gateway for customer OTPs. Secrets go out masked; a masked value coming back keeps the stored one.
-const MSG_FIELDS = ['provider', 'msg91_api_key', 'msg91_template_id', 'fast2sms_api_key', 'secret_url', 'secret_header', 'http_body'];
+const MSG_FIELDS = ['provider', 'msg91_api_key', 'msg91_template_id', 'fast2sms_api_key', 'fast2sms_sender_id', 'fast2sms_dlt_id', 'secret_url', 'secret_header', 'http_body'];
 const MSG_SECRETS = ['msg91_api_key', 'fast2sms_api_key', 'secret_header'];
 const maskMessaging = (cfg) => Object.fromEntries(MSG_FIELDS.map((k) => [k, MSG_SECRETS.includes(k) && cfg[k] ? '••••••••' : cfg[k] || '']));
 router.get('/messaging', requireRole('Admin'), (req, res) => res.json(maskMessaging(getMessagingSettings())));
@@ -423,6 +425,20 @@ router.put('/messaging', requireRole('Admin'), (req, res) => {
   if (next.secret_url && !/^https?:\/\//i.test(next.secret_url)) return res.status(400).json({ error: 'The gateway URL must start with http:// or https://' });
   setMessagingSettings(next);
   res.json(maskMessaging(getMessagingSettings()));
+});
+
+// Sends a real OTP with the saved gateway and returns what the gateway answered.
+router.post('/sms-otp/test', requireRole('Admin'), async (req, res) => {
+  const mobile = normaliseMobile((req.body || {}).mobile);
+  if (!mobile) return res.status(400).json({ error: 'Enter a valid mobile number: 10 digits, or + and the country code.' });
+  if (!smsReady()) return res.status(400).json({ error: 'Choose a provider, fill in its details and save first.' });
+  const otp = String(crypto.randomInt(1000000)).padStart(6, '0');
+  try {
+    res.json({ ok: true, otp, response: await deliverOtp(mobile, otp) });
+  } catch (e) {
+    // 502, never the gateway's own status: a 401 here would sign the Admin out.
+    res.status(502).json({ error: `Send failed: ${e.response || e.reason || e.message}` });
+  }
 });
 
 module.exports = router;

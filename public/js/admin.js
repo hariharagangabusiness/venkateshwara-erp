@@ -2291,11 +2291,15 @@ function messagingSettingsHTML(m) {
   return `<p class="muted">Sends the 6-digit code on the customer feedback page. Until a provider is filled in, customers cannot submit feedback.</p>
     <div class="form-grid">
       <div><label for="ms-provider">Provider</label><select id="ms-provider">${options.map(([v, l]) => `<option value="${v}" ${(m.provider || 'none') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      ${field('msg91_api_key', 'MSG91 auth key', 'password')}${field('msg91_template_id', 'MSG91 OTP template ID')}${field('fast2sms_api_key', 'Fast2SMS API key', 'password')}
+      ${field('msg91_api_key', 'MSG91 auth key', 'password')}${field('msg91_template_id', 'MSG91 OTP template ID')}${field('fast2sms_api_key', 'Fast2SMS API key', 'password')}${field('fast2sms_sender_id', 'Fast2SMS DLT sender ID (optional)')}${field('fast2sms_dlt_id', 'Fast2SMS DLT message ID (optional)')}
       ${field('secret_url', 'HTTP gateway URL')}${field('secret_header', 'HTTP header (Name: value)', 'password')}${field('http_body', 'HTTP body ({{mobile}} {{otp}} {{message}})')}
     </div>
     <div class="stg-savebar"><button class="btn" onclick="saveMessagingSettings()">Save SMS Settings</button></div>
-    <div id="ms-err" class="msg err" style="display:none;margin-top:8px;"></div>`;
+    <div id="ms-err" class="msg err" style="display:none;margin-top:8px;"></div>
+    <div class="form-grid" style="margin-top:12px;"><div><label for="smstest-mobile">Test mobile number</label><input id="smstest-mobile" type="tel" autocomplete="off"></div></div>
+    <button class="btn outline" type="button" id="smstest-btn" onclick="sendTestSms()">Send Test OTP</button>
+    <p class="muted">Uses the saved settings and sends a real SMS, charged by your provider.</p>
+    <div id="smstest-out" class="msg" style="display:none;overflow-wrap:anywhere;" role="status"></div>`;
 }
 window.saveMessagingSettings = async () => {
   const errEl = document.getElementById('ms-err'); errEl.style.display = 'none';
@@ -2304,6 +2308,17 @@ window.saveMessagingSettings = async () => {
     await api('/settings/messaging', { method: 'PUT', body: JSON.stringify(body) });
     navigate('company-settings');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+};
+
+window.sendTestSms = async () => {
+  const out = document.getElementById('smstest-out'), btn = document.getElementById('smstest-btn');
+  const show = (cls, text) => { out.className = 'msg ' + cls; out.textContent = text; out.style.display = 'block'; };
+  btn.disabled = true;
+  try {
+    const r = await api('/settings/sms-otp/test', { method: 'POST', body: JSON.stringify({ mobile: val('smstest-mobile') }) });
+    show('ok', `Gateway accepted OTP ${r.otp}. Reply: ${r.response}`);
+  } catch (e) { show('err', e.message); }
+  btn.disabled = false;
 };
 
 window.saveEmailSettings = async () => {
