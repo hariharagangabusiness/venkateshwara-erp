@@ -2194,6 +2194,15 @@ const MIGRATIONS = [
   `ALTER TABLE service_reports ADD COLUMN feedback_signature_path TEXT`,
   `ALTER TABLE service_reports ADD COLUMN feedback_at TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ux_service_reports_feedback_token ON service_reports(feedback_token)`,
+  // One row per on-site stretch of a report: Start Visit -> Pause / Hold / Submit. Time on hold between rows is not work.
+  `CREATE TABLE IF NOT EXISTS service_visit_segments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    service_report_id INTEGER NOT NULL REFERENCES service_reports(id),
+    start_at TEXT NOT NULL, start_lat REAL, start_lng REAL, start_accuracy REAL,
+    end_at TEXT, end_lat REAL, end_lng REAL, end_accuracy REAL,
+    end_reason TEXT, pending_note TEXT, manual INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_service_visit_segments_report ON service_visit_segments(service_report_id)`,
 ];
 for (const stmt of MIGRATIONS) {
   try { raw.exec(stmt); } catch (e) {

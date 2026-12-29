@@ -27,6 +27,7 @@ router.get('/:token', (req, res) => {
   res.json({
     company: company.company_name || company.name || '', sr_no: r.sr_no, customer: r.customer, technician: r.technician,
     date: v.date || r.visit_from, start_time: v.start_time, end_time: v.end_time, duration: v.duration,
+    visits: v.segments.map((s) => ({ start_at: s.start_at, end_at: s.end_at })),
     faults_found: r.faults_found, action_taken: r.action_taken, submitted: !!r.feedback_at,
   });
 });

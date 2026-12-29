@@ -45,7 +45,10 @@
     if (!res.ok) return message('Link not available', d.error);
   } catch (e) { return message('No connection', 'Check your internet connection and open the link again.'); }
   const dmy = (s) => String(s || '').replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$3/$2/$1');
-  const time = d.start_time ? `${d.start_time} - ${d.end_time || '-'}${d.duration ? ' (' + d.duration + ')' : ''}` : '';
+  const parts = d.visits || [];
+  const time = parts.length > 1
+    ? `${parts.map((s) => `${dmy(s.start_at)} ${s.start_at.slice(11, 16)}-${s.end_at ? s.end_at.slice(11, 16) : ''}`).join(', ')}${d.duration ? ' (' + d.duration + ' on site)' : ''}`
+    : d.start_time ? `${d.start_time} - ${d.end_time || '-'}${d.duration ? ' (' + d.duration + ')' : ''}` : '';
   app.innerHTML = `
     <h1>${esc(d.company || 'Service visit')}</h1>
     <div class="card"><h2>Your service visit</h2><dl>
