@@ -283,8 +283,8 @@ window.viewSrReportHistory = async (srId, srNo) => {
   body.innerHTML = reports.map(r => `
     <div class="box" style="border:1px solid var(--border,#ccc);border-radius:6px;padding:10px;margin-bottom:10px;">
       <p><b>${esc(r.employee_name)||'-'}</b> &middot; ${badge(r.status)} &middot; <span class="muted">${r.updated_at||r.created_at}</span></p>
-      <p><b>Faults Found:</b> ${esc(r.faults_found)||'-'}</p>
-      <p><b>Action Taken:</b> ${esc(r.action_taken)||'-'}</p>
+      <p><b>What Went Wrong (Root Cause):</b> ${esc(r.faults_found)||'-'}</p>
+      <p><b>How It Was Corrected (Action Taken):</b> ${esc(r.action_taken)||'-'}</p>
       <p><b>Completion Remarks / Pending Reasons:</b> ${esc(r.completion_remarks)||'-'}</p>
       ${r.pending_items ? `<p><b>Pending Items Comments:</b> ${esc(r.pending_items_comments)||'-'}</p>` : ''}
     </div>`).join('');
@@ -505,7 +505,8 @@ window.saveEditSR = async (id) => {
 // ---- My Service Requests (employee's own queue) + Service Report form ----
 PAGES['service-mine'] = async (el) => {
   const reqs = await api('/service/mine');
-  el.innerHTML = `<div class="panel"><h3>My Service Requests (${reqs.length})</h3>
+  const unlinked = ME.employee_id ? '' : '<div class="msg err" role="alert" style="display:block;">Your user account is not linked to an employee record, so no Service Requests can be shown here. Ask an Admin to link it on the Users screen.</div>';
+  el.innerHTML = `${unlinked}<div class="panel"><h3>My Service Requests (${reqs.length})</h3>
     ${tableHTML(['SR No', 'Customer', 'Scheduled', 'Issue', 'Status', 'Job Status', 'Report', 'Actions'], reqs, r => `
       <tr><td>${esc(r.sr_no)}</td><td>${esc(r.client_master_name || r.customer_name)}</td><td>${r.scheduled_date||'-'}</td>
       <td>${esc(r.issue_description)}</td><td>${badge(r.status)}</td><td>${badge(r.job_status||'Assigned')}</td>
@@ -553,9 +554,10 @@ window.openServiceReport = async (srId) => {
   const body = document.getElementById('svc-report-body');
   panel.style.display = 'block';
   panel.scrollIntoView({ behavior: 'smooth' });
-  const [report, centers, items, srList] = await Promise.all([
-    api(`/service/${srId}/report`), api('/service-centers'), api('/masters/items'), api('/service/mine'),
+  const [report, centers, items, srList, allReports] = await Promise.all([
+    api(`/service/${srId}/report`), api('/service-centers'), api('/masters/items'), api('/service/mine'), api(`/service/${srId}/reports`),
   ]);
+  const earlier = allReports.filter(r => !report || r.id !== report.id);
   const sr = srList.find(r => r.id === srId) || {};
   window.__SVC_CENTERS = centers.filter(c => c.status === 'Active');
   window.__SVC_ITEMS = items.filter(i => !['Pending', 'Discontinued'].includes(i.status));
@@ -601,8 +603,8 @@ window.openServiceReport = async (srId) => {
     </div>
     <div class="form-grid">
       <div style="grid-column:1/-1;"><label>Reason for the Visit</label><textarea id="svc-reason" rows="2" ${dis}>${v('reason_for_visit')}</textarea></div>
-      <div style="grid-column:1/-1;"><label>Faults Found During Visit</label><textarea id="svc-faults" rows="2" ${dis}>${v('faults_found')}</textarea></div>
-      <div style="grid-column:1/-1;"><label>Action Taken</label><textarea id="svc-action-taken" rows="2" ${dis}>${v('action_taken')}</textarea></div>
+      <div style="grid-column:1/-1;"><label>What Went Wrong (Root Cause)</label><textarea id="svc-faults" rows="2" ${dis}>${v('faults_found')}</textarea></div>
+      <div style="grid-column:1/-1;"><label>How It Was Corrected (Action Taken)</label><textarea id="svc-action-taken" rows="2" ${dis}>${v('action_taken')}</textarea></div>
       <div style="grid-column:1/-1;"><label>Completion Remarks / Pending Reasons</label><textarea id="svc-completion-remarks" rows="2" ${dis}>${v('completion_remarks')}</textarea></div>
     </div>
     <h4>Follow-up</h4>
@@ -669,7 +671,17 @@ window.openServiceReport = async (srId) => {
       </div>
     ` : `<p class="muted">This report is ${esc(report.status === 'Reconciliation' ? 'awaiting HOD sign-off' : report.status)} and can no longer be edited.</p>`}
     ${report ? `<button class="btn outline" onclick="downloadSvcReportPdf(${srId})">Download PDF</button>` : ''}
-    <div id="svc-err" class="msg err" style="display:none;margin-top:10px;"></div>`;
+    <div id="svc-err" class="msg err" style="display:none;margin-top:10px;"></div>
+    ${earlier.length ? collapsiblePanel('svc-earlier-' + srId, `Earlier visit reports (${earlier.length})`, earlier.map(r => `
+      <div style="border:1px solid var(--border,#ccc);border-radius:6px;padding:10px;margin-bottom:10px;">
+        <p><b>${esc(r.employee_name)||'-'}</b> &middot; ${svcReportBadge(r.status)} &middot; <span class="muted">Visit ${fmtDMY(r.visit_from)} - ${fmtDMY(r.visit_to)}</span></p>
+        <p><b>What Went Wrong (Root Cause):</b> ${esc(r.faults_found)||'-'}</p>
+        <p><b>How It Was Corrected (Action Taken):</b> ${esc(r.action_taken)||'-'}</p>
+        <p><b>Completion Remarks / Pending Reasons:</b> ${esc(r.completion_remarks)||'-'}</p>
+        ${r.pending_items ? `<p><b>Pending Items:</b> ${esc(r.pending_items_comments)||'-'}</p>` : ''}
+        <p><b>Charges:</b> Service ${esc(r.amount_service||0)}, Travel ${esc(r.amount_travel||0)}, Spares ${esc(r.amount_spares||0)}, Up/Down &amp; Food ${esc(r.amount_updown_food||0)}</p>
+        <button type="button" class="btn small outline" onclick="downloadSvcReportPdf(${srId}, ${r.id})">PDF</button>
+      </div>`).join('')) : ''}`;
   window.__SVC_HAS_EXISTING_SIG = !!sigPath;
   renderSvcSpareLines(editable);
   initSvcSignaturePad(sigPath, editable);
@@ -737,9 +749,9 @@ function renderSvcSpareLines(editable) {
     </tr>`);
 }
 window.addSvcSpareLine = () => { SVC_SPARES.push({ item_id: '', quantity: 1, unit_rate: 0 }); renderSvcSpareLines(true); };
-window.downloadSvcReportPdf = async (srId) => {
+window.downloadSvcReportPdf = async (srId, reportId) => {
   try {
-    const res = await fetch('/api/service/' + srId + '/report/pdf', { headers: { Authorization: 'Bearer ' + TOKEN } });
+    const res = await fetch('/api/service/' + srId + '/report/pdf' + (reportId ? '?report_id=' + reportId : ''), { headers: { Authorization: 'Bearer ' + TOKEN } });
     if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'PDF generation failed'); }
     const cd = res.headers.get('Content-Disposition') || '';
     const match = cd.match(/filename="?([^"]+)"?/);
@@ -753,7 +765,7 @@ const SVC_REQUIRED_FIELDS = [
   ['svc-visit-to','Visit To'],['svc-days','No. of Days at Site'],['svc-act-date','Activity Date'],
   ['svc-act-start','Activity Start Time'],['svc-act-end','Activity End Time'],['svc-machine-type','Machine Type'],
   ['svc-machine-capacity','Capacity'],['svc-type-visit','Type of Visit'],['svc-reason','Reason for the Visit'],
-  ['svc-faults','Faults Found'],['svc-action-taken','Action Taken'],['svc-completion-remarks','Completion Remarks'],
+  ['svc-faults','What Went Wrong (Root Cause)'],['svc-action-taken','How It Was Corrected (Action Taken)'],['svc-completion-remarks','Completion Remarks'],
   ['svc-machine-ok','Machine Working Satisfactorily'],['svc-rating','Visit Rating'],['svc-feedback','Overall Feedback'],
   ['svc-cust-remarks','Customer Remarks'],['svc-cust-mobile','Customer Rep Mobile'],['svc-eng-remarks','Engineer Remarks'],
   ['svc-eng-mobile','Engineer Mobile'],
@@ -1002,7 +1014,7 @@ function schedRow(v) {
     <td data-label="Site / Address">${esc(v.location) || '-'}</td>
     <td data-label="Technician">${v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned'}</td>
     <td data-label="Equipment / Issue">${machine ? `<b>${esc(machine)}</b><br>` : ''}${esc(v.issue_description) || '-'}</td>
-    <td data-label="Status">${badge(v.status)}</td>
+    <td data-label="Status">${badge(v.status)}${v.carried ? `<br><span class="muted" style="font-size:11px;">Open &middot; ${v.scheduled_date ? 'scheduled ' + fmtDMY(v.scheduled_date) : 'not scheduled'}</span>` : ''}</td>
     <td data-label="Report">${v.report_status ? badge(v.report_status) : '-'}</td>
     <td data-label="Amount">${v.amount === null ? '-' : techRupees(v.amount)}</td></tr>`;
 }
@@ -1036,7 +1048,7 @@ function renderDailySchedule() {
       <span style="margin-left:auto;display:flex;gap:8px;">${toggle('technician', 'Technician-wise')}${toggle('customer', 'Customer-wise')}</span>
     </div>
     <div class="cards">
-      ${tile(s.visits, 'Total Visits')}${tile(s.customers, 'Customers Attended')}${tile(s.technicians, 'Technicians Assigned')}${tile(s.unassigned, 'Unassigned Visits')}
+      ${tile(s.visits, 'Total Visits')}${tile(s.customers, 'Customers Attended')}${tile(s.technicians, 'Technicians Assigned')}${tile(s.unassigned, 'Unassigned Visits')}${s.open_srs === null ? '' : tile(s.open_srs, 'Open SRs')}
     </div>
     ${groups.map(g => collapsibleSubsection('daily-sched-' + g.key, `${esc(g.name)} (${g.visits.length})`, tableHTML(cols, g.visits, schedRow))).join('')
       || `<div class="empty">Nothing scheduled or attended on ${fmtDMY(d.date)}.</div>`}`;
@@ -1065,7 +1077,7 @@ window.openScheduleDetail = async (key) => {
       ${reports.map(r => `<div style="border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:8px;">
         ${line('Engineer', esc(r.employee_name))}${line('Report', badge(r.status))}
         ${line('Visit', r.visit_from ? `${fmtDMY(r.visit_from)} - ${fmtDMY(r.visit_to)}` : '')}
-        ${line('Faults Found', esc(r.faults_found))}${line('Action Taken', esc(r.action_taken))}${line('Completion Remarks', esc(r.completion_remarks))}</div>`).join('')
+        ${line('What Went Wrong (Root Cause)', esc(r.faults_found))}${line('How It Was Corrected (Action Taken)', esc(r.action_taken))}${line('Completion Remarks', esc(r.completion_remarks))}</div>`).join('')
         || '<p class="muted">No report yet.</p>'}
       ${reports.length ? `<button type="button" class="btn small outline" onclick="downloadSvcReportPdf(${v.id})">Report PDF</button>` : ''}
       <h4>Activity Log</h4>
