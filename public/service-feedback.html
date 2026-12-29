@@ -108,7 +108,7 @@
     try {
       const { res, out } = await post('/send-otp', { mobile: form.mobile.value });
       if (res.ok) {
-        note.textContent = out.channel === 'test' ? 'OTP created.' : `OTP sent by ${out.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}. It is valid for 5 minutes.`;
+        note.textContent = out.channel === 'test' ? 'OTP created.' : 'OTP sent by SMS. It is valid for 5 minutes.';
         banner.hidden = !out.test_otp; banner.textContent = out.test_otp ? `Test mode: OTP is ${out.test_otp}` : '';
         return cooldown(out.wait);
       }

@@ -411,26 +411,16 @@ router.put('/project-plan-spares-mode', requireRole('Admin'), (req, res) => {
   res.json({ mode: getProjectPlanSparesMode() });
 });
 
-// WhatsApp / SMS gateway for customer OTPs. Secrets go out masked; a masked value coming back keeps the stored one.
-const MSG_FIELDS = { whatsapp: ['provider', 'meta_token', 'meta_phone_id', 'meta_template', 'meta_language', 'secret_url', 'secret_header', 'http_body'],
-  sms: ['provider', 'msg91_api_key', 'msg91_template_id', 'fast2sms_api_key', 'secret_url', 'secret_header', 'http_body'] };
-const MSG_PROVIDERS = { whatsapp: ['none', 'meta', 'http'], sms: ['none', 'msg91', 'fast2sms', 'http'] };
-const MSG_SECRETS = ['meta_token', 'msg91_api_key', 'fast2sms_api_key', 'secret_header'];
-const maskMessaging = (cfg) => ({ primary: cfg.primary, ...Object.fromEntries(Object.keys(MSG_FIELDS).map((ch) => [ch,
-  Object.fromEntries(MSG_FIELDS[ch].map((k) => [k, MSG_SECRETS.includes(k) && cfg[ch][k] ? '••••••••' : cfg[ch][k] || '']))])) });
+// SMS gateway for customer OTPs. Secrets go out masked; a masked value coming back keeps the stored one.
+const MSG_FIELDS = ['provider', 'msg91_api_key', 'msg91_template_id', 'fast2sms_api_key', 'secret_url', 'secret_header', 'http_body'];
+const MSG_SECRETS = ['msg91_api_key', 'fast2sms_api_key', 'secret_header'];
+const maskMessaging = (cfg) => Object.fromEntries(MSG_FIELDS.map((k) => [k, MSG_SECRETS.includes(k) && cfg[k] ? '••••••••' : cfg[k] || '']));
 router.get('/messaging', requireRole('Admin'), (req, res) => res.json(maskMessaging(getMessagingSettings())));
 router.put('/messaging', requireRole('Admin'), (req, res) => {
-  const current = getMessagingSettings();
-  const next = { primary: req.body.primary === 'sms' ? 'sms' : 'whatsapp' };
-  for (const ch of Object.keys(MSG_FIELDS)) {
-    const body = req.body[ch] || {};
-    next[ch] = Object.fromEntries(MSG_FIELDS[ch].map((k) => {
-      const v = body[k] === undefined || body[k] === '••••••••' ? current[ch][k] : body[k];
-      return [k, String(v || '').trim()];
-    }));
-    if (!MSG_PROVIDERS[ch].includes(next[ch].provider)) next[ch].provider = 'none';
-    if (next[ch].secret_url && !/^https?:\/\//i.test(next[ch].secret_url)) return res.status(400).json({ error: 'The gateway URL must start with http:// or https://' });
-  }
+  const current = getMessagingSettings(), body = req.body || {};
+  const next = Object.fromEntries(MSG_FIELDS.map((k) => [k, String((body[k] === undefined || body[k] === '••••••••' ? current[k] : body[k]) || '').trim()]));
+  if (!['msg91', 'fast2sms', 'http'].includes(next.provider)) next.provider = 'none';
+  if (next.secret_url && !/^https?:\/\//i.test(next.secret_url)) return res.status(400).json({ error: 'The gateway URL must start with http:// or https://' });
   setMessagingSettings(next);
   res.json(maskMessaging(getMessagingSettings()));
 });

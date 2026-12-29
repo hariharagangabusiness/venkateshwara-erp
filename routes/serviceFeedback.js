@@ -8,7 +8,7 @@ const { db } = require('../db');
 const { getUploadsSubdir } = require('../lib/paths');
 const { getCompanySettings } = require('../lib/settings');
 const { visitInfo } = require('../lib/serviceVisit');
-const { normaliseMobile, channels, testMode, deliverOtp } = require('../lib/otp');
+const { normaliseMobile, smsReady, testMode, deliverOtp } = require('../lib/otp');
 
 const router = express.Router();
 const NOT_FOUND = { error: 'This link is invalid or has expired.' };
@@ -33,7 +33,7 @@ router.get('/:token', (req, res) => {
     company: company.company_name || company.name || '', sr_no: r.sr_no, customer: r.customer, technician: r.technician,
     date: v.date || r.visit_from, start_time: v.start_time, end_time: v.end_time, duration: v.duration,
     visits: v.segments.map((s) => ({ start_at: s.start_at, end_at: s.end_at })),
-    faults_found: r.faults_found, action_taken: r.action_taken, submitted: !!r.feedback_submitted_at, otp: { ready: channels().length > 0 || testMode(), test_mode: testMode() },
+    faults_found: r.faults_found, action_taken: r.action_taken, submitted: !!r.feedback_submitted_at, otp: { ready: smsReady() || testMode(), test_mode: testMode() },
   });
 });
 
@@ -44,21 +44,22 @@ router.post('/:token/send-otp', async (req, res) => {
   const mobile = normaliseMobile((req.body || {}).mobile);
   if (!mobile) return res.status(400).json({ error: 'Enter a valid mobile number: 10 digits, or + and the country code.' });
   const test = testMode();
-  if (!test && !channels().length) return res.status(503).json({ error: 'Mobile verification is not set up yet. Please contact us.' });
+  if (!test && !smsReady()) return res.status(503).json({ error: 'Mobile verification is not set up yet. Please contact us.' });
   const now = Date.now(), wait = Math.ceil(((r.otp_sent_at || 0) + COOLDOWN_SECONDS * 1000 - now) / 1000);
   if (wait > 0) return res.status(429).json({ error: `Wait ${wait} seconds before asking for another code.`, wait });
   if (r.otp_sends >= MAX_SENDS) return res.status(429).json({ error: 'The limit of 3 codes for this visit has been reached. Please contact us.' });
   // The send is counted before the await, so parallel taps cannot slip past the limit.
   db.prepare('UPDATE service_reports SET otp_sends = otp_sends + 1, otp_sent_at = ? WHERE id = ?').run(now, r.id);
   const otp = String(crypto.randomInt(1000000)).padStart(6, '0');
-  let channel = 'test';
   if (test) console.log(`[otp] TEST MODE ${r.sr_no} ${mobile}: ${otp}`);
   else {
-    try { channel = await deliverOtp(mobile, otp); } catch (e) {
+    try { await deliverOtp(mobile, otp); } catch (e) {
+      console.error(`[otp] SMS send failed: ${e.message}`);
       db.prepare('UPDATE service_reports SET otp_sends = otp_sends - 1 WHERE id = ?').run(r.id);
       return res.status(502).json({ error: 'The code could not be sent. Try again in a minute.' });
     }
   }
+  const channel = test ? 'test' : 'sms';
   db.prepare('UPDATE service_reports SET otp_hash = ?, otp_expires_at = ?, otp_attempts = 0, otp_channel = ? WHERE id = ?')
     .run(otpHash(r.feedback_token, mobile, otp), Date.now() + OTP_MINUTES * 60000, channel, r.id);
   res.json({ ok: true, channel, wait: COOLDOWN_SECONDS, sends_left: MAX_SENDS - r.otp_sends - 1, ...(test ? { test_otp: otp } : {}) });
