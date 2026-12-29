@@ -5,13 +5,15 @@ const multer = require('multer');
 const { db } = require('../db');
 const { localDateStr, localMonthStr, localDateTimeStr } = require('../lib/dateUtil');
 const { siteVisitOn } = require('../lib/visitDays');
-const { authRequired, requirePermission } = require('../middleware/auth');
+const { authRequired, requirePermission, hasPermission } = require('../middleware/auth');
 const { generateServiceReportPdf } = require('../lib/serviceReportPdf');
 const { getCompanySettings, getServiceSettings, getServiceAckMailSettings, setServiceAckMailSettings, getInboundMailSettings } = require('../lib/settings');
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { runInboundMailScan } = require('../lib/inboundMail');
 const { makeUpload } = require('../lib/upload');
 const signoff = require('../lib/serviceSignoff');
+const QRCode = require('qrcode');
+const { geo, visitInfo, newToken } = require('../lib/serviceVisit');
 const router = express.Router();
 router.use(authRequired);
 
@@ -329,7 +331,7 @@ router.get('/:id/reports', (req, res) => {
     LEFT JOIN employees e ON e.id = sr.employee_id
     WHERE sr.service_request_id = ? ORDER BY sr.id DESC
   `).all(req.params.id);
-  res.json(rows);
+  res.json(rows.map(x => ({ ...x, feedback_token: undefined, visit: visitInfo(x) })));
 });
 
 // ===================== 15-day free-of-charge reopen (part C) =====================
@@ -461,13 +463,112 @@ router.get('/:id/report', (req, res) => {
     FROM service_report_spares s JOIN items i ON i.id = s.item_id LEFT JOIN service_centers sc ON sc.id = s.service_center_id
     WHERE s.service_report_id = ?
   `).all(report.id);
-  res.json({ ...report, spares });
+  res.json({ ...report, feedback_token: undefined, visit: visitInfo(report), spares });
 });
 
 function canFillReport(req, sr) {
   if (req.user.role_name === 'Admin') return true;
   return req.user.employee_id && req.user.employee_id === sr.employee_id;
 }
+
+// SL. No (the printed pad's office-copy serial): the next number, given once when a report is first created.
+function nextSlNo() {
+  const maxRow = db.prepare(`SELECT MAX(CAST(sl_no AS INTEGER)) as m FROM service_reports WHERE sl_no GLOB '[0-9]*'`).get();
+  return String((maxRow && maxRow.m ? maxRow.m : 0) + 1);
+}
+
+// ===================== Start / End Visit and customer feedback =====================
+const NOT_ACTIVE = ['Closed', 'Rejected', 'PendingApproval', 'PendingSignOff'];
+const reportForVisit = (sr) => currentReport(sr) || db.prepare('SELECT * FROM service_reports WHERE id = ?').get(
+  db.prepare(`INSERT INTO service_reports (service_request_id, employee_id, status, sl_no) VALUES (?,?,'Draft',?)`)
+    .run(sr.id, sr.employee_id, nextSlNo()).lastInsertRowid);
+
+// One tap: server time + the phone's location on the current visit's report. A second tap never moves the start.
+router.post('/:id/visit/start', (req, res) => {
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  if (!canFillReport(req, sr)) return res.status(403).json({ error: 'Only the technician this request is scheduled to can start the visit.' });
+  if (!sr.employee_id) return res.status(400).json({ error: 'Assign a technician to this request first.' });
+  if (NOT_ACTIVE.includes(sr.status)) return res.status(400).json({ error: `A visit cannot be started on a request that is ${sr.status}.` });
+  const at = geo(req.body.lat, req.body.lng, req.body.accuracy);
+  const report = db.transaction(() => {
+    const r = reportForVisit(sr);
+    if (LOCKED_REPORT.includes(r.status)) return r;
+    const now = localDateTimeStr();
+    if (!r.visit_start_at) {
+      db.prepare(`UPDATE service_reports SET visit_start_at = ?, start_lat = ?, start_lng = ?, start_accuracy = ?,
+        activity_date = ?, activity_start_time = ?, activity_end_time = NULL,
+        visit_from = COALESCE(NULLIF(visit_from, ''), ?), visit_to = COALESCE(NULLIF(visit_to, ''), ?) WHERE id = ?`)
+        .run(now, at.lat, at.lng, at.accuracy, now.slice(0, 10), now.slice(11, 16), now.slice(0, 10), now.slice(0, 10), r.id);
+    }
+    if ((sr.job_status || 'Assigned') === 'Assigned') {
+      db.prepare(`UPDATE service_requests SET job_status = 'InProgress', start_lat = ?, start_lng = ?, start_captured_at = ? WHERE id = ?`)
+        .run(at.lat, at.lng, now, sr.id);
+      db.prepare(`INSERT INTO service_request_status_log (sr_id, from_status, to_status, changed_by, lat, lng) VALUES (?,'Assigned','InProgress',?,?,?)`)
+        .run(sr.id, req.user.id, at.lat, at.lng);
+    }
+    return db.prepare('SELECT * FROM service_reports WHERE id = ?').get(r.id);
+  })();
+  res.json({ report_id: report.id, visit: visitInfo(report) });
+});
+
+// Admin / Service HOD only: type the times for a visit on an earlier day (e.g. the technician forgot to tap).
+router.post('/:id/visit/times', (req, res) => {
+  if (!isServiceHOD(req.user)) return res.status(403).json({ error: 'Only Admin or the Service HOD can edit visit times.' });
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  const { activity_date: date, start_time: from, end_time: to } = req.body;
+  const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date)) || !hm.test(String(from)) || !hm.test(String(to))) return res.status(400).json({ error: 'Enter the date, start time and end time.' });
+  if (date >= localDateStr()) return res.status(400).json({ error: "Manual times are for earlier days only. Use Start Visit for today's visit." });
+  if (to <= from) return res.status(400).json({ error: 'End time must be after start time.' });
+  const current = currentReport(sr);
+  if (current && ['Approved', 'SubmittedToAccounts'].includes(current.status)) return res.status(400).json({ error: 'This report is signed off. Unlock it first.' });
+  if (!current && (!sr.employee_id || NOT_ACTIVE.includes(sr.status))) return res.status(400).json({ error: 'There is no report to edit on this request.' });
+  db.transaction(() => {
+    const r = reportForVisit(sr);
+    // A captured location belongs to its captured moment: it stays only if that time is not being changed.
+    for (const [side, typed] of [['start', `${date} ${from}`], ['end', `${date} ${to}`]]) {
+      if (String(r[`visit_${side}_at`] || '').slice(0, 16) !== typed) {
+        db.prepare(`UPDATE service_reports SET ${side}_lat = NULL, ${side}_lng = NULL, ${side}_accuracy = NULL WHERE id = ?`).run(r.id);
+      }
+    }
+    db.prepare(`UPDATE service_reports SET activity_date = ?, activity_start_time = ?, activity_end_time = ?, visit_start_at = ?, visit_end_at = ?,
+      visit_from = COALESCE(NULLIF(visit_from, ''), ?), visit_to = COALESCE(NULLIF(visit_to, ''), ?),
+      time_edited_by = ?, time_edited_at = (datetime('now','localtime')) WHERE id = ?`)
+      .run(date, from, to, `${date} ${from}:00`, `${date} ${to}:00`, date, date, req.user.id, r.id);
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'service_visit_time_edited', 'service_report', r.id,
+        `${r.activity_date || '-'} ${r.activity_start_time || '-'}-${r.activity_end_time || '-'} (GPS ${r.start_lat ?? '-'},${r.start_lng ?? '-'} / ${r.end_lat ?? '-'},${r.end_lng ?? '-'}) -> ${date} ${from}-${to}`);
+  })();
+  res.json({ ok: true });
+});
+
+// Visit times, customer feedback and the feedback QR for every report on a request.
+router.get('/:id/visit', async (req, res) => {
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  if (!(canFillReport(req, sr) || canSignOff(req.user) || canVerifyCollection(req.user) || hasPermission(req.user, 'service_request.manage'))) {
+    return res.status(403).json({ error: 'You do not have access to this service report.' });
+  }
+  const origin = String(req.query.origin || '').replace(/\/+$/, '');
+  const rows = db.prepare(`SELECT r.*, e.full_name as employee_name FROM service_reports r LEFT JOIN employees e ON e.id = r.employee_id
+    WHERE r.service_request_id = ? ORDER BY r.id DESC`).all(sr.id);
+  const reports = await Promise.all(rows.map(async (r) => {
+    // Reports submitted before this feature get their link the first time they are opened.
+    if (!r.feedback_token && r.status !== 'Draft') {
+      r.feedback_token = newToken();
+      db.prepare('UPDATE service_reports SET feedback_token = ? WHERE id = ?').run(r.feedback_token, r.id);
+    }
+    const path = r.feedback_token && r.status !== 'Draft' ? '/service-feedback/' + r.feedback_token : null;
+    return {
+      id: r.id, sl_no: r.sl_no, status: r.status, employee_name: r.employee_name, visit: visitInfo(r), link: path,
+      qr: path && !r.feedback_at && /^https?:\/\/[^\s/]+$/.test(origin) ? await QRCode.toDataURL(origin + path, { margin: 1, width: 260 }) : null,
+      feedback: r.feedback_at ? { at: r.feedback_at, mobile: r.feedback_mobile, name: r.feedback_name, rating: r.feedback_rating, remarks: r.feedback_remarks, signature: r.feedback_signature_path } : null,
+    };
+  }));
+  res.json({ sr_no: sr.sr_no, can_edit_time: isServiceHOD(req.user), reports });
+});
 
 router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
   const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
@@ -477,11 +578,11 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     pending_items, pending_items_comments, amount_travel, amount_service, amount_spares, submit,
     service_center_id, spares,
     customer_name, customer_address, contact_person, contact_no, engineer_name,
-    visit_from, visit_to, days_at_site, activity_date, activity_start_time, activity_end_time,
+    visit_from, visit_to, days_at_site,
     machine_type, machine_capacity, type_of_visit, reason_for_visit, faults_found, action_taken,
     completion_remarks, amount_updown_food, machine_working_satisfactorily, visit_rating,
     overall_feedback, customer_remarks, customer_signatory_mobile, engineer_remarks, engineer_signatory_mobile,
-    customer_signature_data, end_lat, end_lng, payment_mode, payment_reference,
+    customer_signature_data, end_lat, end_lng, end_accuracy, payment_mode, payment_reference,
   } = req.body;
   const existing = currentReport(sr);
   // Editable while Draft, Submitted (pending items) or SentBack; locked while awaiting sign-off and after it.
@@ -503,7 +604,7 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
   if (isSubmit) {
     const required = {
       customer_name, customer_address, contact_person, contact_no, engineer_name,
-      visit_from, visit_to, days_at_site, activity_date, activity_start_time, activity_end_time,
+      visit_from, visit_to, days_at_site,
       machine_type, machine_capacity, type_of_visit, reason_for_visit, faults_found, action_taken,
       completion_remarks, machine_working_satisfactorily, visit_rating, overall_feedback,
       customer_remarks, customer_signatory_mobile, engineer_remarks, engineer_signatory_mobile,
@@ -514,6 +615,10 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     if (!hasSignature) missing.push('customer_signature');
     if (total > 0 && !mode) missing.push('payment_mode');
     if (signoff.REFERENCE_MODES.includes(mode) && !reference) missing.push('payment_reference');
+    // Times come from Start Visit (or a manager's edit); a draft typed before that existed keeps its own.
+    if (!(existing && existing.activity_date && existing.activity_start_time)) {
+      return res.status(400).json({ error: 'Tap "Start Visit" before submitting. For an earlier day, ask the Service HOD or Admin to enter the visit times.' });
+    }
     if (missing.length) {
       return res.status(400).json({ error: `The following field(s) are required to submit the report: ${missing.join(', ')}.` });
     }
@@ -538,10 +643,7 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
   // sequence the first time a report is created for a request, never
   // editable afterwards.
   let slNo = existing ? existing.sl_no : null;
-  if (!existing) {
-    const maxRow = db.prepare(`SELECT MAX(CAST(sl_no AS INTEGER)) as m FROM service_reports WHERE sl_no GLOB '[0-9]*'`).get();
-    slNo = String((maxRow && maxRow.m ? maxRow.m : 0) + 1);
-  }
+  if (!existing) slNo = nextSlNo();
 
   // Spares lines (multipart form field, so JSON-encoded). Draft saves never touch stock. Every Submit reconciles stock
   // with what this report already took: the old lines go back to their center, the new ones come out. Field not sent = unchanged.
@@ -577,7 +679,6 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
       sl_no: slNo, customer_name: customer_name || null, customer_address: customer_address || null,
       contact_person: contact_person || null, contact_no: contact_no || null, engineer_name: engineer_name || null,
       visit_from: visit_from || null, visit_to: visit_to || null, days_at_site: Number(days_at_site) || null,
-      activity_date: activity_date || null, activity_start_time: activity_start_time || null, activity_end_time: activity_end_time || null,
       machine_type: machine_type || null, machine_capacity: machine_capacity || null, type_of_visit: type_of_visit || null,
       reason_for_visit: reason_for_visit || null, faults_found: faults_found || null, action_taken: action_taken || null,
       completion_remarks: completion_remarks || null, amount_updown_food: Number(amount_updown_food) || 0,
@@ -628,8 +729,16 @@ router.post('/:id/report', upload.single('handwritten_report'), (req, res) => {
     }
     if (isSubmit) {
       // Best-effort end-of-job geolocation (part B) - captured once, on final submit.
-      const endLat = (end_lat !== undefined && end_lat !== null && end_lat !== '') ? Number(end_lat) : null;
-      const endLng = (end_lng !== undefined && end_lng !== null && end_lng !== '') ? Number(end_lng) : null;
+      const end = geo(end_lat, end_lng, end_accuracy);
+      const endLat = end.lat, endLng = end.lng;
+      db.prepare('UPDATE service_reports SET feedback_token = COALESCE(feedback_token, ?) WHERE id = ?').run(newToken(), reportId);
+      // End of visit = the moment of submit. A sent-back correction and a manager's typed times keep what they had.
+      if (!sentBack && !(existing && existing.time_edited_by)) {
+        const now = localDateTimeStr();
+        db.prepare(`UPDATE service_reports SET visit_end_at = CASE WHEN visit_start_at IS NULL THEN NULL ELSE ? END,
+          end_lat = ?, end_lng = ?, end_accuracy = ?, activity_end_time = CASE WHEN visit_start_at IS NULL THEN COALESCE(NULLIF(activity_end_time, ''), ?) ELSE ? END
+          WHERE id = ?`).run(now, end.lat, end.lng, end.accuracy, now.slice(11, 16), now.slice(11, 16), reportId);
+      }
       if (pendingFlag) {
         // back into the Service Request queue for further action - job stays
         // "Assigned" (job_status) so it can be started again by whoever it's

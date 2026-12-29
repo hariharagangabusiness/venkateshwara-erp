@@ -2175,6 +2175,25 @@ const MIGRATIONS = [
   `CREATE INDEX IF NOT EXISTS idx_items_name ON items(name)`,
   `CREATE INDEX IF NOT EXISTS idx_items_status ON items(status)`,
   `CREATE INDEX IF NOT EXISTS idx_stock_movements_item ON stock_movements(item_id)`,
+  // 2026-12-29: one-tap Start / End Visit with GPS, and the customer feedback link (lib/serviceVisit.js).
+  `ALTER TABLE service_reports ADD COLUMN visit_start_at TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN start_lat REAL`,
+  `ALTER TABLE service_reports ADD COLUMN start_lng REAL`,
+  `ALTER TABLE service_reports ADD COLUMN start_accuracy REAL`,
+  `ALTER TABLE service_reports ADD COLUMN visit_end_at TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN end_lat REAL`,
+  `ALTER TABLE service_reports ADD COLUMN end_lng REAL`,
+  `ALTER TABLE service_reports ADD COLUMN end_accuracy REAL`,
+  `ALTER TABLE service_reports ADD COLUMN time_edited_by INTEGER`,
+  `ALTER TABLE service_reports ADD COLUMN time_edited_at TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_token TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_mobile TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_name TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_rating INTEGER`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_remarks TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_signature_path TEXT`,
+  `ALTER TABLE service_reports ADD COLUMN feedback_at TEXT`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS ux_service_reports_feedback_token ON service_reports(feedback_token)`,
 ];
 for (const stmt of MIGRATIONS) {
   try { raw.exec(stmt); } catch (e) {

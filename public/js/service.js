@@ -218,6 +218,7 @@ function srRowHTML(r) {
     <td>${r.report_count ? `<button class="btn small outline" onclick="viewSrReportHistory(${r.id},'${esc(r.sr_no)}')">View (${r.report_count})</button> <button class="btn small outline" type="button" onclick="downloadSvcReportPdf(${r.id})">Report PDF</button>` : '-'}</td>
     <td>${actionButtonsCell(`${srActions(r)}
       <button class="btn small outline" type="button" onclick="openEditSR(${r.id})">Edit</button>
+      ${r.employee_id ? `<button class="btn small outline" type="button" onclick="openSvcVisit(${r.id})">Visit / QR</button>` : ''}
       <button class="btn small outline" type="button" onclick="viewSrUpdates(${r.id},'${esc(r.sr_no)}')">Updates</button>`)}</td></tr>`;
 }
 // Same source-email fetch as viewSrSourceEmail() below, but toggles inline
@@ -521,9 +522,10 @@ function svcMineActions(r) {
   const parts = [];
   const js = r.job_status || 'Assigned';
   if (r.status === 'Closed') return r.report_status ? `<button class="btn small outline" onclick="openServiceReport(${r.id})">Open Report</button>` : '<span class="muted">Closed</span>';
-  if (js === 'Assigned' || js === 'OnHold') {
-    parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'${js==='OnHold'?'restart':'start'}')">${js==='OnHold'?'Restart':'Start Work'}</button>`);
+  if (js === 'Assigned' && !['PendingSignOff', 'PendingApproval', 'Rejected'].includes(r.status)) {
+    parts.push(`<button class="btn small green" onclick="svcStartFromList(${r.id})">Start Visit</button>`);
   }
+  if (js === 'OnHold') parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'restart')">Restart</button>`);
   if (js === 'InProgress') {
     parts.push(`<button class="btn small outline" onclick="svcJobAction(${r.id},'hold')">Hold</button>`);
   }
@@ -585,12 +587,9 @@ window.openServiceReport = async (srId) => {
       <div><label>Visit To</label><input id="svc-visit-to" type="date" value="${v('visit_to', sr.scheduled_date || '')}" ${dis}></div>
       <div><label>No. of Days at Site</label><input id="svc-days" type="number" step="0.5" value="${v('days_at_site', 1)}" ${dis}></div>
     </div>
-    <h4>Activity</h4>
-    <div class="form-grid">
-      <div><label>Activity Date</label><input id="svc-act-date" type="date" value="${v('activity_date', sr.scheduled_date || '')}" ${dis}></div>
-      <div><label>Activity Start Time</label><input id="svc-act-start" type="time" value="${v('activity_start_time')}" ${dis}></div>
-      <div><label>Activity End Time</label><input id="svc-act-end" type="time" value="${v('activity_end_time')}" ${dis}></div>
-    </div>
+    <h4>Visit Time &amp; Location</h4>
+    <div id="svc-visit-card">${svcVisitCardHTML(srId, report && report.visit, editable)}</div>
+    <div id="svc-feedback-card"></div>
     <h4>Machine Details</h4>
     <div class="form-grid">
       <div><label>Machine Type</label><select id="svc-machine-type" ${dis}>
@@ -675,6 +674,7 @@ window.openServiceReport = async (srId) => {
     ${earlier.length ? collapsiblePanel('svc-earlier-' + srId, `Earlier visit reports (${earlier.length})`, earlier.map(r => `
       <div style="border:1px solid var(--border,#ccc);border-radius:6px;padding:10px;margin-bottom:10px;">
         <p><b>${esc(r.employee_name)||'-'}</b> &middot; ${svcReportBadge(r.status)} &middot; <span class="muted">Visit ${fmtDMY(r.visit_from)} - ${fmtDMY(r.visit_to)}</span></p>
+        ${svcVisitLinesHTML(r.visit)}
         <p><b>What Went Wrong (Root Cause):</b> ${esc(r.faults_found)||'-'}</p>
         <p><b>How It Was Corrected (Action Taken):</b> ${esc(r.action_taken)||'-'}</p>
         <p><b>Completion Remarks / Pending Reasons:</b> ${esc(r.completion_remarks)||'-'}</p>
@@ -683,6 +683,8 @@ window.openServiceReport = async (srId) => {
         <button type="button" class="btn small outline" onclick="downloadSvcReportPdf(${srId}, ${r.id})">PDF</button>
       </div>`).join('')) : ''}`;
   window.__SVC_HAS_EXISTING_SIG = !!sigPath;
+  window.__SVC_STARTED = !!(report && report.activity_date && report.activity_start_time);
+  if (report && report.status !== 'Draft') loadSvcFeedbackCard(srId, report.id);
   renderSvcSpareLines(editable);
   initSvcSignaturePad(sigPath, editable);
 };
@@ -762,8 +764,7 @@ window.downloadSvcReportPdf = async (srId, reportId) => {
 const SVC_REQUIRED_FIELDS = [
   ['svc-cust-name','Customer Name'],['svc-cust-address','Customer Address'],['svc-contact-person','Contact Person'],
   ['svc-contact-no','Contact No'],['svc-engineer-name','Engineer Name'],['svc-visit-from','Visit From'],
-  ['svc-visit-to','Visit To'],['svc-days','No. of Days at Site'],['svc-act-date','Activity Date'],
-  ['svc-act-start','Activity Start Time'],['svc-act-end','Activity End Time'],['svc-machine-type','Machine Type'],
+  ['svc-visit-to','Visit To'],['svc-days','No. of Days at Site'],['svc-machine-type','Machine Type'],
   ['svc-machine-capacity','Capacity'],['svc-type-visit','Type of Visit'],['svc-reason','Reason for the Visit'],
   ['svc-faults','What Went Wrong (Root Cause)'],['svc-action-taken','How It Was Corrected (Action Taken)'],['svc-completion-remarks','Completion Remarks'],
   ['svc-machine-ok','Machine Working Satisfactorily'],['svc-rating','Visit Rating'],['svc-feedback','Overall Feedback'],
@@ -775,6 +776,7 @@ window.saveServiceReport = async (srId, submit) => {
   errEl.style.display = 'none';
   if (submit) {
     const missing = SVC_REQUIRED_FIELDS.filter(([id]) => !val(id) || !val(id).trim()).map(([, label]) => label);
+    if (!window.__SVC_STARTED) missing.unshift('Start Visit (tap the button at the top)');
     const hasSig = window.__SVC_SIG_DIRTY || window.__SVC_HAS_EXISTING_SIG;
     if (!hasSig) missing.push('Customer Signature');
     if (['svc-amt-service', 'svc-amt-travel', 'svc-amt-spares'].reduce((n, id) => n + (Number(val(id)) || 0), 0) > 0) {
@@ -788,18 +790,12 @@ window.saveServiceReport = async (srId, submit) => {
       return;
     }
   }
-  const getLocation = () => new Promise((resolve) => {
-    if (!submit || !navigator.geolocation) return resolve({ lat: null, lng: null });
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      () => resolve({ lat: null, lng: null }),
-      { timeout: 8000 }
-    );
-  });
-  const loc = await getLocation();
+  if (window.__SVC_SAVING) return;
+  window.__SVC_SAVING = true; // waiting for GPS takes seconds: a second tap must not send twice
+  const loc = submit ? await svcGeo() : {};
   try {
     const fd = new FormData();
-    if (submit) { fd.append('end_lat', loc.lat != null ? loc.lat : ''); fd.append('end_lng', loc.lng != null ? loc.lng : ''); }
+    if (submit) { fd.append('end_lat', loc.lat ?? ''); fd.append('end_lng', loc.lng ?? ''); fd.append('end_accuracy', loc.accuracy ?? ''); }
     fd.append('pending_items', document.getElementById('svc-pending').checked ? '1' : '0');
     fd.append('pending_items_comments', val('svc-pending-comments'));
     fd.append('amount_travel', val('svc-amt-travel'));
@@ -815,9 +811,6 @@ window.saveServiceReport = async (srId, submit) => {
     fd.append('visit_from', val('svc-visit-from'));
     fd.append('visit_to', val('svc-visit-to'));
     fd.append('days_at_site', val('svc-days'));
-    fd.append('activity_date', val('svc-act-date'));
-    fd.append('activity_start_time', val('svc-act-start'));
-    fd.append('activity_end_time', val('svc-act-end'));
     fd.append('machine_type', val('svc-machine-type'));
     fd.append('machine_capacity', val('svc-machine-capacity'));
     fd.append('type_of_visit', val('svc-type-visit'));
@@ -843,7 +836,109 @@ window.saveServiceReport = async (srId, submit) => {
     const sigCanvas = document.getElementById('svc-sig-canvas');
     if (sigCanvas && window.__SVC_SIG_DIRTY) fd.append('customer_signature_data', sigCanvas.toDataURL('image/png'));
     await apiUpload(`/service/${srId}/report`, fd, 'POST');
-    navigate('service-mine');
+    await navigate('service-mine');
+    if (submit) await openServiceReport(srId); // straight to the customer's feedback QR
+  } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+  finally { window.__SVC_SAVING = false; }
+};
+
+// ---- Start / End Visit and customer feedback ----
+// Location is best-effort: denied or unavailable records the time without it.
+const svcGeo = () => new Promise((resolve) => {
+  if (!navigator.geolocation) return resolve({});
+  navigator.geolocation.getCurrentPosition(
+    (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+    () => resolve({}), { enableHighAccuracy: true, timeout: 8000 });
+});
+function svcVisitLinesHTML(visit) {
+  const v = visit || {};
+  if (!v.start_at) {
+    return v.start_time ? `<p>${fmtDMY(v.date)} &middot; ${esc(v.start_time)} - ${esc(v.end_time) || '-'} <span class="muted">(typed)</span></p>` : '<p class="muted">Visit not started.</p>';
+  }
+  const place = (map, accuracy) => map
+    ? `<a href="${map}" target="_blank" rel="noopener">View on map</a>${accuracy != null ? ` <span class="muted">(within ${accuracy} m)</span>` : ''}`
+    : '<span class="muted">Location not captured</span>';
+  return `<p><b>Start:</b> ${fmtDMY(v.start_at, true)} &middot; ${place(v.start_map, v.start_accuracy)}</p>
+    <p><b>End:</b> ${v.end_at ? `${fmtDMY(v.end_at, true)} &middot; ${place(v.end_map, v.end_accuracy)}` : '<span class="muted">captured when you Submit</span>'}</p>
+    ${v.duration ? `<p><b>Duration:</b> ${v.duration}</p>` : ''}
+    ${v.edited_by ? `<p class="muted">Times entered by ${esc(v.edited_by)} on ${fmtDMY(v.edited_at, true)}.</p>` : ''}`;
+}
+function svcVisitCardHTML(srId, visit, editable) {
+  const started = visit && visit.start_time;
+  return `${editable && !started ? `<button class="btn green" type="button" id="svc-start-btn" style="width:100%;max-width:420px;padding:14px;font-size:16px;" onclick="svcStartVisit(${srId})">Start Visit (Capture Time &amp; GPS)</button>` : ''}
+    ${svcVisitLinesHTML(visit)}
+    ${ME.role === 'Admin' || (ME.role === 'Service' && ME.is_hod) ? `<button class="btn small outline" type="button" onclick="openSvcVisit(${srId})">Edit visit times</button>` : ''}`;
+}
+// Updates only the visit card, so anything already typed in the form stays.
+window.svcStartVisit = async (srId) => {
+  const btn = document.getElementById('svc-start-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Getting location...'; }
+  try {
+    const at = await svcGeo();
+    const r = await api(`/service/${srId}/visit/start`, { method: 'POST', body: JSON.stringify(at) });
+    const card = document.getElementById('svc-visit-card');
+    if (!card) return;
+    card.innerHTML = svcVisitCardHTML(srId, r.visit, true);
+    window.__SVC_STARTED = true;
+    for (const id of ['svc-visit-from', 'svc-visit-to']) { const el = document.getElementById(id); if (el && !el.value) el.value = r.visit.date; }
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Start Visit (Capture Time & GPS)'; }
+    alert(e.message);
+  }
+};
+// From the list: start, then open the report.
+window.svcStartFromList = async (srId) => {
+  try {
+    await api(`/service/${srId}/visit/start`, { method: 'POST', body: JSON.stringify(await svcGeo()) });
+    await navigate('service-mine');
+    await openServiceReport(srId);
+  } catch (e) { alert(e.message); }
+};
+const fetchSvcVisit = (srId) => api(`/service/${srId}/visit?origin=${encodeURIComponent(location.origin)}`);
+function svcFeedbackHTML(r) {
+  const f = r.feedback;
+  if (f) {
+    return `<div class="msg ok" style="display:block;"><b>Customer feedback: ${f.rating}/5</b> &middot; ${esc(f.mobile)}${f.name ? ' &middot; ' + esc(f.name) : ''}
+      <br>${esc(f.remarks)}<br><span class="muted">Received ${fmtDMY(f.at, true)}</span>
+      ${f.signature ? `<br><img src="${esc(f.signature)}" alt="Customer signature" style="max-width:240px;background:#fff;border:1px solid var(--border,#ccc);border-radius:6px;">` : ''}</div>`;
+  }
+  if (!r.link) return '<p class="muted">The customer feedback QR appears once the report is submitted.</p>';
+  return `<div style="border:1px solid var(--border,#ccc);border-radius:8px;padding:12px;margin:8px 0;max-width:420px;text-align:center;">
+    <b>Customer Feedback QR</b><br><span class="muted">Ask the customer to scan this with their phone camera.</span><br>
+    ${r.qr ? `<img src="${r.qr}" alt="Customer feedback QR code" width="220" height="220">` : ''}
+    <br><a href="${r.link}" target="_blank" rel="noopener">Open the feedback page (preview)</a></div>`;
+}
+async function loadSvcFeedbackCard(srId, reportId) {
+  try {
+    const data = await fetchSvcVisit(srId);
+    const el = document.getElementById('svc-feedback-card');
+    const r = data.reports.find(x => x.id === reportId);
+    if (el && r) el.innerHTML = svcFeedbackHTML(r);
+  } catch (e) { /* the report itself is still usable */ }
+}
+// Popup for the queue and sign-off screens: times, feedback, QR, and the manager's time entry.
+window.openSvcVisit = async (srId) => {
+  let data;
+  try { data = await fetchSvcVisit(srId); } catch (e) { return alert(e.message); }
+  const block = r => `<p><b>${esc(r.employee_name) || '-'}</b> &middot; ${svcReportBadge(r.status)}</p>${svcVisitLinesHTML(r.visit)}${svcFeedbackHTML(r)}`;
+  const [latest, ...earlier] = data.reports;
+  openAppModal(`Visit &amp; Feedback — ${esc(data.sr_no)}`, `
+    ${latest ? block(latest) : '<p class="muted">No visit recorded yet.</p>'}
+    ${earlier.length ? collapsiblePanel('svc-visit-earlier-' + srId, `Earlier visits (${earlier.length})`, earlier.map(block).join('<hr>')) : ''}
+    ${data.can_edit_time ? collapsiblePanel('svc-visit-edit', 'Enter visit times for an earlier day', `
+      <div class="form-grid">
+        <div><label>Date</label><input id="svt-date" type="date"></div>
+        <div><label>Start time</label><input id="svt-from" type="time"></div>
+        <div><label>End time</label><input id="svt-to" type="time"></div>
+      </div>
+      <button class="btn" type="button" onclick="saveSvcVisitTimes(${srId})">Save times</button>
+      <div id="svt-err" class="msg err" style="display:none;"></div>`) : ''}`);
+};
+window.saveSvcVisitTimes = async (srId) => {
+  const errEl = document.getElementById('svt-err');
+  try {
+    await api(`/service/${srId}/visit/times`, { method: 'POST', body: JSON.stringify({ activity_date: val('svt-date'), start_time: val('svt-from'), end_time: val('svt-to') }) });
+    openSvcVisit(srId);
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
 };
 
@@ -864,7 +959,7 @@ PAGES['service-recon'] = async (el) => {
         <tr><td>${esc(r.sr_no)}</td><td>${esc(r.technician)}</td><td>${esc(r.customer)||'-'}</td>
         <td>₹${fmt(r.amount_travel)}</td><td>₹${fmt(r.amount_service)}</td><td>₹${fmt(r.amount_spares)}</td>
         <td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
-        <td>${actionButtonsCell(pdfBtn(r) + (r.can_sign_off ? ` <button class="btn small green" onclick="approveReconciliation(${r.id})">Sign Off</button>
+        <td>${actionButtonsCell(pdfBtn(r) + `<button class="btn small outline" onclick="openSvcVisit(${r.service_request_id})">Visit / QR</button>` + (r.can_sign_off ? ` <button class="btn small green" onclick="approveReconciliation(${r.id})">Sign Off</button>
           <button class="btn small outline" onclick="sendBackReport(${r.id})">Send Back</button>` : ''))}</td></tr>`)}
     </div>
     <div class="panel"><h3>Collections to Verify (${unverified.length})</h3>

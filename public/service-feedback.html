@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Service visit feedback</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#f4f6f9;color:#1a2233;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{max-width:520px;margin:0 auto;padding:16px}
+  .card{background:#fff;border:1px solid #dde3ec;border-radius:12px;padding:16px;margin-bottom:14px}
+  h1{font-size:20px;margin:4px 0 14px} h2{font-size:15px;margin:0 0 8px;color:#1a3a6b}
+  dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px} dt{color:#5b6678} dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+  .text{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px}
+  label{display:block;font-weight:600;margin:12px 0 4px}
+  input,textarea{width:100%;font:inherit;padding:11px;border:1px solid #b8c2d3;border-radius:8px}
+  fieldset{border:0;padding:0;margin:12px 0 0} legend{font-weight:600;padding:0;margin-bottom:6px}
+  .stars{display:flex;gap:8px}
+  .stars label{flex:1;margin:0;position:relative}
+  .stars input{position:absolute;opacity:0;width:100%;height:100%;margin:0}
+  .stars span{display:block;text-align:center;padding:12px 0;border:1px solid #b8c2d3;border-radius:8px;font-weight:700}
+  .stars input:checked+span{background:#1a3a6b;border-color:#1a3a6b;color:#fff}
+  .stars input:focus-visible+span{outline:3px solid #7aa2e3}
+  canvas{width:100%;height:150px;border:1px dashed #b8c2d3;border-radius:8px;background:#fff;touch-action:none}
+  button{font:inherit;font-weight:700;border-radius:8px;cursor:pointer}
+  .send{width:100%;padding:14px;background:#1a3a6b;color:#fff;border:0;margin-top:16px}
+  .send:disabled{opacity:.6}
+  .clear{background:none;border:1px solid #b8c2d3;padding:8px 14px;margin-top:6px}
+  .err{color:#a11;font-weight:600;margin-top:10px} .muted{color:#5b6678;font-size:14px}
+</style>
+</head>
+<body>
+<main id="app"><p class="muted">Loading...</p></main>
+<script>
+(async () => {
+  const app = document.getElementById('app');
+  const url = '/api/public/service-feedback/' + encodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
+  const esc = (s) => String(s == null || s === '' ? '-' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const message = (title, text) => { app.innerHTML = `<div class="card"><h1>${esc(title)}</h1><p>${esc(text)}</p></div>`; };
+  let d;
+  try {
+    const res = await fetch(url);
+    d = await res.json();
+    if (!res.ok) return message('Link not available', d.error);
+  } catch (e) { return message('No connection', 'Check your internet connection and open the link again.'); }
+  const dmy = (s) => String(s || '').replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$3/$2/$1');
+  const time = d.start_time ? `${d.start_time} - ${d.end_time || '-'}${d.duration ? ' (' + d.duration + ')' : ''}` : '';
+  app.innerHTML = `
+    <h1>${esc(d.company || 'Service visit')}</h1>
+    <div class="card"><h2>Your service visit</h2><dl>
+      <dt>SR No.</dt><dd>${esc(d.sr_no)}</dd><dt>Customer</dt><dd>${esc(d.customer)}</dd>
+      <dt>Date</dt><dd>${esc(dmy(d.date))}</dd><dt>Time</dt><dd>${esc(time)}</dd>
+      <dt>Technician</dt><dd>${esc(d.technician)}</dd></dl></div>
+    <div class="card"><h2>What Went Wrong (Root Cause)</h2><p class="text">${esc(d.faults_found)}</p>
+      <h2>How It Was Corrected (Action Taken)</h2><p class="text">${esc(d.action_taken)}</p></div>
+    <div id="fb"></div>`;
+  const box = document.getElementById('fb');
+  const thanks = () => { box.innerHTML = '<div class="card" role="status"><h2>Thank you</h2><p>Your feedback for this visit has been recorded.</p></div>'; };
+  if (d.submitted) return thanks();
+  box.innerHTML = `<form class="card" novalidate>
+    <h2>Your feedback</h2>
+    <label for="mobile">Mobile number (required)</label><input id="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="20">
+    <label for="name">Your name / designation (optional)</label><input id="name" autocomplete="name" maxlength="100">
+    <fieldset><legend>Rating (required) - 1 poor, 5 excellent</legend><div class="stars">
+      ${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" name="rating" value="${n}"><span>${n}</span></label>`).join('')}</div></fieldset>
+    <label for="remarks">Remarks (required)</label><textarea id="remarks" rows="3" maxlength="2000"></textarea>
+    <label>Signature (optional)</label><canvas width="600" height="200" aria-label="Sign with your finger"></canvas>
+    <button type="button" class="clear">Clear signature</button>
+    <div class="err" role="alert"></div>
+    <button type="submit" class="send">Submit feedback</button></form>`;
+  const form = box.querySelector('form'), canvas = form.querySelector('canvas'), ctx = canvas.getContext('2d'), err = form.querySelector('.err');
+  let drawing = false, signed = false;
+  const point = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * canvas.width / r.width, (e.clientY - r.top) * canvas.height / r.height]; };
+  const clear = () => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.lineWidth = 3; ctx.lineCap = 'round'; signed = false; };
+  clear();
+  canvas.onpointerdown = (e) => { drawing = true; canvas.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...point(e)); };
+  canvas.onpointermove = (e) => { if (!drawing) return; ctx.lineTo(...point(e)); ctx.stroke(); signed = true; };
+  canvas.onpointerup = canvas.onpointercancel = () => { drawing = false; };
+  form.querySelector('.clear').onclick = clear;
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const send = form.querySelector('.send');
+    send.disabled = true; err.textContent = '';
+    try {
+      const picked = form.querySelector('input[name=rating]:checked');
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        mobile: form.mobile.value, name: form.elements.name.value, rating: picked ? Number(picked.value) : null,
+        remarks: form.remarks.value, signature: signed ? canvas.toDataURL('image/png') : null,
+      }) });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok || res.status === 409) return thanks();
+      err.textContent = out.error || 'Could not submit. Please try again.';
+    } catch (x) { err.textContent = 'No connection. Please try again.'; }
+    send.disabled = false;
+  };
+})();
+</script>
+</body>
+</html>
