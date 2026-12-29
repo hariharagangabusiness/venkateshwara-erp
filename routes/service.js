@@ -4,7 +4,7 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { localDateStr, localMonthStr, localDateTimeStr } = require('../lib/dateUtil');
-const { siteVisitOn, srOngoingOn } = require('../lib/visitDays');
+const { siteVisitOn } = require('../lib/visitDays');
 const { authRequired, requirePermission } = require('../middleware/auth');
 const { generateServiceReportPdf } = require('../lib/serviceReportPdf');
 const { getCompanySettings, getServiceSettings, getServiceAckMailSettings, setServiceAckMailSettings, getInboundMailSettings } = require('../lib/settings');
@@ -824,22 +824,28 @@ router.get('/dashboard/summary', requirePermission('service_request.manage', 're
 });
 
 // ===================== Daily attendance & technician assignments (Service Reports Dashboard) =====================
-// An SR is on date D when a report's visit_from..visit_to covers D, or it is scheduled for D (unless that schedule
-// is already covered by report visit dates), or it is still in progress (scheduled date up to today). Today's view also
-// carries every other open SR under its assigned technician.
-// The site visit and in-progress rules live in lib/visitDays.js (shared with the tour-expense compliance summary).
+// Only open SRs. One is active on date D when a report's visit_from..visit_to covers D or it is scheduled for D (unless
+// that schedule is already covered by report visit dates), or it is continuing: scheduled / visited before D (D not in
+// the future) and not paused or waiting. Every open SR that is not active TODAY is listed as pending closure.
+// The site visit rule lives in lib/visitDays.js (shared with the tour-expense compliance summary).
 // shortcut: a reschedule overwrites scheduled_date/employee_id, so a past day with no report shows the latest plan; log schedule history if that matters.
-const NOT_OPEN_SR = ['Closed', 'Rejected', 'PendingApproval'];
+const CONTINUING_SR = ['Open', 'Scheduled', 'InProgress'];
+const WAITING_SR = { PartsOrdered: 'Parts Ordered', 'Pending Items': 'Pending Items', PendingSignOff: 'Pending Sign-Off', Resolved: 'Resolved' };
+const pendingReason = (s) => WAITING_SR[s.status] || (s.job_status === 'OnHold' ? 'On Hold' : s.scheduled_date ? 'Scheduled Later' : 'Unscheduled');
 function dailySchedule(date) {
   const today = localDateStr();
   const srs = db.prepare(`
     SELECT s.id, s.sr_no, s.client_id, COALESCE(c.name, s.customer_name) AS customer, c.address AS location,
            s.contact_person, s.contact_phone, s.issue_description, s.status, s.job_status, s.scheduled_date,
-           s.employee_id, e.full_name AS employee_name
+           s.employee_id, e.full_name AS employee_name, s.created_at,
+           MAX(s.created_at,
+               COALESCE((SELECT MAX(created_at) FROM sr_updates WHERE sr_id = s.id), ''),
+               COALESCE((SELECT MAX(changed_at) FROM service_request_status_log WHERE sr_id = s.id), ''),
+               COALESCE((SELECT MAX(updated_at) FROM service_reports WHERE service_request_id = s.id), '')) AS last_updated
     FROM service_requests s
     LEFT JOIN clients c ON c.id = s.client_id
     LEFT JOIN employees e ON e.id = s.employee_id
-    WHERE s.status NOT IN ('PendingApproval','Rejected')
+    WHERE s.status NOT IN ('Closed','Rejected','PendingApproval')
     ORDER BY customer, s.id
   `).all();
   const reportsBySr = new Map();
@@ -853,29 +859,43 @@ function dailySchedule(date) {
     if (!reportsBySr.has(r.service_request_id)) reportsBySr.set(r.service_request_id, []);
     reportsBySr.get(r.service_request_id).push(r);
   });
-  const visits = [];
+  const visits = [], pending = [];
   srs.forEach(s => {
     const reports = reportsBySr.get(s.id) || [];
-    const covering = reports.filter(r => !!r.visit_from && r.visit_from <= date && date <= r.visit_to);
     const current = currentReport(s);
     const planCovered = (current && current.visit_from && s.scheduled_date <= (current.visit_to || current.visit_from))
       || reports.some(r => r.visit_from && r.visit_from <= s.scheduled_date && s.scheduled_date <= r.visit_to);
-    const scheduled = s.scheduled_date === date && !planCovered;
-    const visited = covering.length > 0 || scheduled || srOngoingOn(s, date, today);
-    const open = date === today && !NOT_OPEN_SR.includes(s.status);
-    if (!visited && !open) return;
-    const techs = new Map();
-    covering.forEach(r => { if (r.employee_id) techs.set(r.employee_id, r.employee_name || '-'); });
-    // The assigned technician: always for an open SR on today's view, otherwise only when no report names anyone.
-    if (s.employee_id && (open || !techs.size)) techs.set(s.employee_id, s.employee_name || '-');
-    const shown = covering[0] || (current && reports.find(r => r.id === current.id));
-    visits.push({
-      ...s, type: 'sr', carried: !visited, open,
-      report_status: shown ? shown.status : null, amount: shown ? shown.amount : null,
-      machine_type: (shown || reports[0] || {}).machine_type, machine_capacity: (shown || reports[0] || {}).machine_capacity,
-      technicians: [...techs].map(([id, name]) => ({ id, name })),
-    });
+    const activeOn = (d) => {
+      const covering = reports.filter(r => !!r.visit_from && r.visit_from <= d && d <= r.visit_to);
+      const explicit = covering.length > 0 || (s.scheduled_date === d && !planCovered);
+      const continuing = d <= today && CONTINUING_SR.includes(s.status) && s.job_status !== 'OnHold' && !(s.scheduled_date > d)
+        && ((!!s.scheduled_date && s.scheduled_date < d) || reports.some(r => !!r.visit_from && r.visit_from < d));
+      return explicit || continuing ? { covering } : null;
+    };
+    // The assigned technician: always on today's view and in the pending list, otherwise only when no report names anyone.
+    const entry = (covering, forToday) => {
+      const techs = new Map();
+      covering.forEach(r => { if (r.employee_id) techs.set(r.employee_id, r.employee_name || '-'); });
+      if (s.employee_id && (forToday || !techs.size)) techs.set(s.employee_id, s.employee_name || '-');
+      const shown = covering[0] || (current && reports.find(r => r.id === current.id));
+      return {
+        ...s, type: 'sr',
+        report_status: shown ? shown.status : null, amount: shown ? shown.amount : null,
+        machine_type: (shown || reports[0] || {}).machine_type, machine_capacity: (shown || reports[0] || {}).machine_capacity,
+        technicians: [...techs].map(([id, name]) => ({ id, name })),
+      };
+    };
+    const onDate = activeOn(date);
+    if (onDate) {
+      const startsToday = s.scheduled_date === date || onDate.covering.some(r => r.visit_from === date);
+      visits.push({ ...entry(onDate.covering, date === today), timing: startsToday ? 'Scheduled Today' : 'Continuing' });
+    }
+    if (!activeOn(today)) {
+      const age_days = Math.round((new Date(today) - new Date(String(s.created_at).slice(0, 10))) / 86400000);
+      pending.push({ ...entry([], true), reason: pendingReason(s), age_days });
+    }
   });
+  pending.sort((a, b) => b.age_days - a.age_days);
 
   const engineers = db.prepare(`
     SELECT e.id, e.full_name AS name FROM site_visit_engineers sve JOIN employees e ON e.id = sve.employee_id
@@ -888,7 +908,7 @@ function dailySchedule(date) {
   `).all(date).forEach(v => {
     if (!siteVisitOn(v, date, today)) return;
     visits.push({ type: 'site', id: v.id, client_id: v.client_id, customer: v.client_name || v.site_name, location: v.site_name,
-      issue_description: v.purpose, status: v.status, arrival_date: v.arrival_date, close_date: v.close_date,
+      timing: v.arrival_date === date ? 'Scheduled Today' : 'Continuing', issue_description: v.purpose, status: v.status, arrival_date: v.arrival_date, close_date: v.close_date,
       expenses_note: v.expenses_note, report_status: null, amount: null, technicians: engineers.all(v.id) });
   });
 
@@ -898,17 +918,16 @@ function dailySchedule(date) {
     groups.get(t.id).visits.push(v);
   }));
   const technicians = [...groups.values()].sort((a, b) => (!a.employee_id) - (!b.employee_id) || a.name.localeCompare(b.name));
-  const attended = visits.filter(v => !v.carried);
   return {
     date,
     summary: {
-      visits: attended.length,
-      customers: new Set(attended.map(v => v.client_id || String(v.customer || '').trim().toLowerCase())).size,
-      technicians: new Set(attended.flatMap(v => v.technicians.map(t => t.id))).size,
-      unassigned: attended.filter(v => !v.technicians.length).length,
-      open_srs: date === today ? visits.filter(v => v.open).length : null,
+      visits: visits.length,
+      customers: new Set(visits.map(v => v.client_id || String(v.customer || '').trim().toLowerCase())).size,
+      technicians: technicians.filter(t => t.employee_id).length,
+      unassigned: visits.filter(v => !v.technicians.length).length,
     },
     technicians,
+    pending,
   };
 }
 router.get('/daily-schedule', requirePermission('service_request.manage', 'report.view_all'), (req, res) => {

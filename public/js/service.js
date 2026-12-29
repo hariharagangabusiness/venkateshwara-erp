@@ -972,6 +972,7 @@ PAGES['service-reports-dashboard'] = async (el) => {
     </div>
     <div id="stat-detail"></div>
     <div class="panel"><h3>Daily Attendance &amp; Technician Assignments</h3><div id="daily-sched-body"><div class="muted">Loading...</div></div></div>
+    <div id="sched-pending"></div>
     ${collapsiblePanel('service-tech-metrics', 'Technician Monthly &amp; Quarterly Summary', '<div id="tech-metrics-body"><div class="muted">Loading...</div></div>')}
     <div class="panel"><h3>Trend by Month</h3>
       ${tableHTML(['Month', 'Count'], Object.entries(d.byMonth).sort(), ([m,c]) => `<tr><td>${esc(m)}</td><td>${c}</td></tr>`)}
@@ -1014,7 +1015,7 @@ function schedRow(v) {
     <td data-label="Site / Address">${esc(v.location) || '-'}</td>
     <td data-label="Technician">${v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned'}</td>
     <td data-label="Equipment / Issue">${machine ? `<b>${esc(machine)}</b><br>` : ''}${esc(v.issue_description) || '-'}</td>
-    <td data-label="Status">${badge(v.status)}${v.carried ? `<br><span class="muted" style="font-size:11px;">Open &middot; ${v.scheduled_date ? 'scheduled ' + fmtDMY(v.scheduled_date) : 'not scheduled'}</span>` : ''}</td>
+    <td data-label="Status">${badge(v.status)}<br><span class="muted" style="font-size:11px;">${v.timing}</span></td>
     <td data-label="Report">${v.report_status ? badge(v.report_status) : '-'}</td>
     <td data-label="Amount">${v.amount === null ? '-' : techRupees(v.amount)}</td></tr>`;
 }
@@ -1048,14 +1049,30 @@ function renderDailySchedule() {
       <span style="margin-left:auto;display:flex;gap:8px;">${toggle('technician', 'Technician-wise')}${toggle('customer', 'Customer-wise')}</span>
     </div>
     <div class="cards">
-      ${tile(s.visits, 'Total Visits')}${tile(s.customers, 'Customers Attended')}${tile(s.technicians, 'Technicians Assigned')}${tile(s.unassigned, 'Unassigned Visits')}${s.open_srs === null ? '' : tile(s.open_srs, 'Open SRs')}
+      ${tile(s.technicians, 'Active Technicians')}${tile(s.customers, 'Customers / Sites Worked')}${tile(s.visits, 'Total Visits')}${tile(s.unassigned, 'Unassigned Visits')}
     </div>
     ${groups.map(g => collapsibleSubsection('daily-sched-' + g.key, `${esc(g.name)} (${g.visits.length})`, tableHTML(cols, g.visits, schedRow))).join('')
       || `<div class="empty">Nothing scheduled or attended on ${fmtDMY(d.date)}.</div>`}`;
+  renderSchedPending(d.pending);
+}
+// Open SRs nobody is working today (always as of today, whatever date the panel above shows).
+function renderSchedPending(rows) {
+  const box = document.getElementById('sched-pending'); if (!box) return;
+  const byReason = {};
+  rows.forEach(v => { byReason[v.reason] = (byReason[v.reason] || 0) + 1; });
+  const breakdown = Object.entries(byReason).map(([k, n]) => `${esc(k)}: ${n}`).join(' &middot; ');
+  box.innerHTML = collapsiblePanel('service-pending-closure', `Pending to Be Closed (Non-Ongoing) (${rows.length})`, `
+    <p class="muted" style="margin:0 0 10px;">As of today. ${breakdown}</p>
+    ${tableHTML(['SR No', 'Customer', 'Assigned Technician', 'Status', 'Age / Last Updated'], rows, v => `<tr>
+      <td data-label="SR No"><a href="#" onclick="event.preventDefault();openScheduleDetail('${schedKey(v)}')">${esc(v.sr_no)}</a></td>
+      <td data-label="Customer">${esc(v.customer) || '-'}</td>
+      <td data-label="Assigned Technician">${v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned'}</td>
+      <td data-label="Status">${badge(v.status)}<br><span class="muted" style="font-size:11px;">${esc(v.reason)}</span></td>
+      <td data-label="Age / Last Updated">${v.age_days} day${v.age_days === 1 ? '' : 's'}<br><span class="muted" style="font-size:11px;">updated ${fmtDMY(v.last_updated)}</span></td></tr>`)}`);
 }
 // Read-only detail popup for either row type.
 window.openScheduleDetail = async (key) => {
-  const v = (SCHED_DATA ? SCHED_DATA.technicians.flatMap(t => t.visits) : []).find(x => schedKey(x) === key);
+  const v = (SCHED_DATA ? SCHED_DATA.technicians.flatMap(t => t.visits).concat(SCHED_DATA.pending) : []).find(x => schedKey(x) === key);
   if (!v) return;
   const line = (label, value) => `<p style="margin:0 0 6px;"><b>${label}:</b> ${value || '-'}</p>`;
   const techs = v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned';
