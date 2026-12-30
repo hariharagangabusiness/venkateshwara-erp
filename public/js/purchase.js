@@ -1342,7 +1342,8 @@ function renderSinglePORow(o) {
     <button class="btn small outline" type="button" onclick="togglePOTerms(${o.id})">Terms</button>
     ${o.status === 'Draft' ? `<button class="btn small" type="button" onclick="submitPOForApproval(${o.id})">Submit for Approval</button>` : ''}
     ${canAddPOLine(o) ? `<button class="btn small outline" type="button" onclick="togglePOAddLine(${o.id})">+ Add Line Item</button>` : ''}
-    ${canEditPO(o) ? `<button class="btn small outline" type="button" onclick="togglePOEdit(${o.id})">Edit</button>` : ''}
+    ${canEditPO(o) ? `<button class="btn small outline" type="button" onclick="togglePOEdit(${o.id})">Edit</button>`
+      : canReschedulePO([o]) ? `<button class="btn small outline" type="button" onclick="togglePOEdit(${o.id})">Delivery Date</button>` : ''}
     ${!['Received','Cancelled','Closed'].includes(o.status) ? `<button class="btn small red" type="button" onclick="cancelPO(${o.id})">Cancel</button>` : ''}
     ${ME.role === 'Admin' && ['Open','PartiallyReceived'].includes(o.status) ? `<button class="btn small red" type="button" onclick="revokePOApproval(${o.id}, '${esc(o.po_no)}')">Reject / Revoke</button>` : ''}
     ${['Open','PartiallyReceived'].includes(o.status) ? `<button class="btn small outline" type="button" onclick="closeShortShip(${o.id})">Short Ship</button>` : ''}
@@ -1399,7 +1400,7 @@ function renderMultiLinePOGroup(lines) {
       <td><a href="#" onclick="togglePOGroupLines(${groupId});return false;">${lines.length} items</a></td><td>${fmt(totalQty)}</td>
       <td>${totalReceived > 0 ? `${fmt(totalReceived)} / ${fmt(totalQty)}` : '-'}</td>
       <td>-</td><td>₹${fmt(totalValue)}</td><td>${summarizePOGroupStatus(lines)}</td>
-      <td>${deliveryBadge(first.delivery_date)}</td>
+      <td>${deliveryBadge(poHeaderDelivery(lines))}</td>
       <td>${poActionsCell(`
         <button class="btn small outline" type="button" onclick="downloadPoPdf(${first.id}, '${esc(first.po_no)}')">PDF</button>
         <button class="btn small outline" type="button" onclick="downloadPoDocx(${first.id}, '${esc(first.po_no)}')">Word</button>
@@ -1409,7 +1410,8 @@ function renderMultiLinePOGroup(lines) {
       <button class="btn small outline" type="button" onclick="togglePOAttachments(${first.id})">Attachments</button>
       <button class="btn small outline" type="button" onclick="togglePOTerms(${first.id})">Terms</button>
       ${anyDraft ? `<button class="btn small" type="button" onclick="submitPOForApproval(${first.id})">Submit Whole PO for Approval</button>` : ''}
-      ${canEditPO(first) ? `<button class="btn small outline" type="button" onclick="togglePOEdit(${first.id})">Edit</button>` : ''}
+      ${canEditPO(first) ? `<button class="btn small outline" type="button" onclick="togglePOEdit(${first.id})">Edit</button>`
+        : canReschedulePO(lines) ? `<button class="btn small outline" type="button" onclick="togglePOEdit(${first.id})">Delivery Date</button>` : ''}
       ${canAddPOLine(first) ? `<button class="btn small outline" type="button" onclick="togglePOAddLine(${first.id})">+ Add Line Item</button>` : ''}
       ${anyCancellable ? `<button class="btn small red" type="button" onclick="cancelWholePO('${esc(first.po_no)}')">Cancel Whole PO</button>` : ''}
       ${ME.role === 'Admin' && lines.some(l => ['Open','PartiallyReceived'].includes(l.status)) ? `<button class="btn small red" type="button" onclick="revokePOApproval(${first.id}, '${esc(first.po_no)}')">Reject / Revoke</button>` : ''}
@@ -1463,7 +1465,24 @@ window.deleteWholePO = async (poNo) => {
     navigate('purchase-orders');
   } catch (e) { alert(e.message); }
 };
+const poGroupLines = (o) => (window.__PO_ORDERS_CACHE || []).filter(x => x.id === o.id || (o.po_no && x.po_no === o.po_no));
+function poDeliveryFields(o) {
+  const lines = poGroupLines(o);
+  if (!canReschedulePO(lines)) return '';
+  const date = poHeaderDelivery(lines) || '';
+  return `<div class="form-grid" style="margin-top:8px;">
+    <div><label>Delivery Date (whole PO)</label><input id="po-edit-delivery-${o.id}" type="date" value="${date}" data-was="${date}"></div>
+    <div><label>Reason for date change</label><input id="po-edit-delivery-reason-${o.id}" placeholder="e.g. vendor rescheduled"></div>
+  </div>
+  <p class="muted">Changing only the date does not send the PO back for approval. Leave the date blank to clear it.</p>`;
+}
+function poSaveBar(o) {
+  return `<div class="hig-savebar"><button class="btn small" id="po-edit-save-${o.id}" type="button" onclick="savePOEdit(${o.id})">Save Changes</button></div>
+  <div id="po-edit-err-${o.id}" class="msg err" style="display:none;margin-top:8px;"></div>`;
+}
 function poEditForm(o) {
+  // A buyer whose PO is already live may only reschedule it.
+  if (!canEditPO(o)) return poDeliveryFields(o) + poSaveBar(o);
   const vendors = window.__PO_VENDORS || [];
   const items = window.__PO_ITEMS || [];
   const companyAddresses = window.__PO_COMPANY_ADDRESSES || [];
@@ -1481,8 +1500,8 @@ function poEditForm(o) {
     <div><label>Ship-To Address</label><select id="po-edit-ship-address-${o.id}"><option value="">- None -</option>${companyAddresses.filter(a => a.address_type === 'Shipping').map(a => `<option value="${a.id}" ${a.id===o.company_ship_address_id?'selected':''}>${esc(a.label) || 'Shipping'}</option>`).join('')}</select></div>
   </div>
   <div><label>Terms</label><textarea id="po-edit-terms-${o.id}" rows="2" style="width:100%;">${esc(o.terms||'')}</textarea></div>
-  <div class="hig-savebar"><button class="btn small" id="po-edit-save-${o.id}" type="button" onclick="savePOEdit(${o.id})">Save Changes</button></div>
-  <div id="po-edit-err-${o.id}" class="msg err" style="display:none;margin-top:8px;"></div>`;
+  ${poDeliveryFields(o)}
+  ${poSaveBar(o)}`;
 }
 // Edit PO (2026-10-13: converted from an inline table row to the generic
 // popup - see openEditVendor's own comment for why). id is always a
@@ -1494,13 +1513,21 @@ function poEditForm(o) {
 window.togglePOEdit = (id) => {
   const o = (window.__PO_ORDERS_CACHE || []).find(x => x.id === id);
   if (!o) return;
-  openAppModal('Edit PO — ' + esc(o.po_no), poEditForm(o));
+  openAppModal((canEditPO(o) ? 'Edit PO — ' : 'Delivery Date — ') + esc(o.po_no), poEditForm(o));
 };
 window.savePOEdit = async (id) => {
   const errEl = document.getElementById(`po-edit-err-${id}`);
   errEl.style.display = 'none';
+  const o = (window.__PO_ORDERS_CACHE || []).find(x => x.id === id);
+  const dateEl = document.getElementById(`po-edit-delivery-${id}`);
+  const dateChanged = !!dateEl && dateEl.value !== dateEl.dataset.was;
+  const reason = dateChanged ? val(`po-edit-delivery-reason-${id}`).trim() : '';
+  // Checked before anything is saved, so a missing reason never leaves a half-saved PO.
+  if (dateChanged && !reason && poLiveLines(poGroupLines(o)).some(l => l.status !== 'Draft')) {
+    errEl.textContent = 'Enter a reason for changing the Delivery Date.'; errEl.style.display = 'block'; return;
+  }
   try {
-    await api(`/purchase/orders/${id}`, { method: 'PUT', body: JSON.stringify({
+    if (canEditPO(o)) await api(`/purchase/orders/${id}`, { method: 'PUT', body: JSON.stringify({
       vendor_id: val(`po-edit-vendor-${id}`), item_id: val(`po-edit-item-${id}`), details: val(`po-edit-details-${id}`),
       quantity: val(`po-edit-qty-${id}`), rate: val(`po-edit-rate-${id}`),
       unit: unitPickerValue(`po-edit-unit-${id}`), discount_percent: val(`po-edit-discount-${id}`),
@@ -1508,6 +1535,7 @@ window.savePOEdit = async (id) => {
       company_address_id: val(`po-edit-bill-address-${id}`) || null,
       company_ship_address_id: val(`po-edit-ship-address-${id}`) || null,
     })});
+    if (dateChanged) await api(`/purchase/orders/${id}/delivery-date`, { method: 'PATCH', body: JSON.stringify({ delivery_date: dateEl.value, reason }) });
     confirmSavedThenClose(`po-edit-save-${id}`, 'purchase-orders');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
 };
@@ -1879,7 +1907,7 @@ window.addPO = async () => {
 };
 function poTermsForm(o) {
   return `<div class="form-grid" style="margin-top:8px;">
-    <div><label>Promised Delivery Date</label><input id="po-terms-delivery-${o.id}" type="date" value="${o.delivery_date || ''}"></div>
+    <div><label>Promised Delivery Date</label><input id="po-terms-delivery-${o.id}" type="date" value="${o.delivery_date || ''}" ${o.status === 'Draft' ? '' : 'disabled title="Use Edit / Delivery Date to reschedule"'}></div>
     <div><label>Payment Terms</label><select id="po-terms-payment-${o.id}"><option value="">-</option>${(window.__PO_PAYMENT_TERMS||[]).map(t => `<option value="${esc(t)}" ${t===o.payment_terms?'selected':''}>${esc(t)}</option>`).join('')}</select></div>
   </div>
   <div class="form-grid" style="margin-top:8px;">
@@ -1909,7 +1937,7 @@ window.togglePOTerms = (id) => {
 window.savePOTerms = async (id) => {
   try {
     await api(`/purchase/orders/${id}/commercial-terms`, { method: 'PATCH', body: JSON.stringify({
-      delivery_date: val(`po-terms-delivery-${id}`) || null,
+      delivery_date: document.getElementById(`po-terms-delivery-${id}`).disabled ? null : val(`po-terms-delivery-${id}`) || null,
       payment_terms: val(`po-terms-payment-${id}`) || null,
       ld_percentage: val(`po-terms-ldpct-${id}`) || null,
       ld_cap_percentage: val(`po-terms-ldcap-${id}`) || null,
