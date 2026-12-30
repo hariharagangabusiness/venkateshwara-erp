@@ -1381,8 +1381,12 @@ router.post('/orders/:id/submit-for-approval', requirePermission('purchase_order
 // PO's po_no, not just the one line the Terms panel happened to be opened
 // from, so they can't drift out of sync across a multi-line PO's rows.
 router.patch('/orders/:id/commercial-terms', requirePermission('purchase_order.manage'), (req, res) => {
-  const order = db.prepare('SELECT id, po_no FROM purchase_orders WHERE id = ?').get(req.params.id);
+  const order = db.prepare('SELECT id, po_no, status, delivery_date FROM purchase_orders WHERE id = ?').get(req.params.id);
   if (!order) return res.status(404).json({ error: 'Not found' });
+  // Once submitted, the date changes only through PATCH .../delivery-date (reason + audit).
+  if (req.body.delivery_date && req.body.delivery_date !== order.delivery_date && order.status !== 'Draft') {
+    return res.status(400).json({ error: 'Change the Delivery Date with the Delivery Date button, which records a reason.' });
+  }
   const { delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes, payment_terms, freight, freight_gst_rate, freight_notes, general_notes } = req.body;
   db.prepare(`
     UPDATE purchase_orders SET delivery_date = COALESCE(?, delivery_date), ld_percentage = ?, ld_cap_percentage = ?, ld_trigger_notes = ?,
@@ -1395,8 +1399,39 @@ router.patch('/orders/:id/commercial-terms', requirePermission('purchase_order.m
   res.json({ ok: true });
 });
 
-const PO_EDIT_FIELDS = ['vendor_id', 'item_id', 'quantity', 'rate', 'hsn_code', 'gst_rate', 'unit', 'discount_percent', 'details', 'terms', 'delivery_date', 'company_address_id', 'company_ship_address_id'];
-const PO_EDIT_LABELS = { vendor_id: 'Vendor', item_id: 'Item', quantity: 'Qty', rate: 'Rate', hsn_code: 'HSN', gst_rate: 'GST %', unit: 'Unit', discount_percent: 'Discount %', details: 'Additional Details', terms: 'Terms', delivery_date: 'Delivery date', company_address_id: 'Bill-To address', company_ship_address_id: 'Ship-To address' };
+// Delivery Date (reschedule): no re-approval, logged with a reason. Lines already finished keep their own date.
+const PO_DATE_LOCKED = ['Received', 'Closed', 'Cancelled'];
+router.patch('/orders/:id/delivery-date', requirePermission('purchase_order.manage'), (req, res) => {
+  const order = db.prepare('SELECT id, po_no FROM purchase_orders WHERE id = ?').get(req.params.id);
+  if (!order) return res.status(404).json({ error: 'Not found' });
+  const lines = db.prepare('SELECT id, status, delivery_date, created_by FROM purchase_orders WHERE po_no = ? OR id = ? ORDER BY id').all(order.po_no, order.id);
+  if (lines[0].created_by !== req.user.id && !isPurchaseApprover(req.user)) {
+    return res.status(403).json({ error: 'Only the creator or an approver (Purchase HOD/Management/Admin) can change the Delivery Date.' });
+  }
+  const live = lines.filter(l => !PO_DATE_LOCKED.includes(l.status));
+  if (!live.length) return res.status(400).json({ error: 'This order is Received, Closed or Cancelled - its Delivery Date can no longer change.' });
+  if (typeof req.body.delivery_date !== 'string') return res.status(400).json({ error: 'delivery_date is required (blank clears it).' });
+  const date = req.body.delivery_date || null;
+  if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)))) return res.status(400).json({ error: 'Enter a valid Delivery Date.' });
+  const changed = live.filter(l => (l.delivery_date || null) !== date);
+  if (!changed.length) return res.json({ ok: true, changed: 0 });
+  const reason = String(req.body.reason || '').trim();
+  if (!reason && live.some(l => l.status !== 'Draft')) return res.status(400).json({ error: 'Enter a reason for changing the Delivery Date.' });
+  const show = d => (d ? formatDate(d) : 'not set');
+  const from = [...new Set(changed.map(l => show(l.delivery_date)))].join(', ');
+  db.transaction(() => {
+    const set = db.prepare('UPDATE purchase_orders SET delivery_date = ? WHERE id = ?');
+    live.forEach(l => set.run(date, l.id));
+    // An unread overdue reminder quotes the old date; marking it read lets the next scan raise a fresh one.
+    const read = db.prepare(`UPDATE notifications SET is_read = 1 WHERE source_type = 'PO_DELIVERY_OVERDUE' AND source_id = ?`);
+    lines.forEach(l => read.run(l.id));
+    poAuditLog(req.user.id, 'po_delivery_date_changed', order.id, `${order.po_no} Delivery date: ${from} -> ${show(date)}${reason ? '; Reason: ' + reason : ''}`);
+  })();
+  res.json({ ok: true, changed: changed.length });
+});
+
+const PO_EDIT_FIELDS = ['vendor_id', 'item_id', 'quantity', 'rate', 'hsn_code', 'gst_rate', 'unit', 'discount_percent', 'details', 'terms', 'company_address_id', 'company_ship_address_id'];
+const PO_EDIT_LABELS = { vendor_id: 'Vendor', item_id: 'Item', quantity: 'Qty', rate: 'Rate', hsn_code: 'HSN', gst_rate: 'GST %', unit: 'Unit', discount_percent: 'Discount %', details: 'Additional Details', terms: 'Terms', company_address_id: 'Bill-To address', company_ship_address_id: 'Ship-To address' };
 function poAuditLog(userId, action, poId, details) {
   db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`)
     .run(userId, action, 'purchase_order', poId, details || null);
@@ -1496,13 +1531,14 @@ router.put('/orders/:id', requirePermission('purchase_order.manage'), (req, res)
   const changes = [];
   PO_EDIT_FIELDS.forEach(f => {
     if (req.body[f] === undefined) return;
-    const newVal = req.body[f] || null;
-    const oldVal = existing[f];
-    if (String(oldVal || '') !== String(newVal || '')) changes.push(`${PO_EDIT_LABELS[f]}: ${oldVal || '-'} -> ${newVal || '-'}`);
+    const newVal = req.body[f] ?? '';
+    const oldVal = existing[f] ?? '';
+    // '??' not '||': a stored 0 (discount, GST) sent back as "0" is not a change.
+    if (String(oldVal) !== String(newVal)) changes.push(`${PO_EDIT_LABELS[f]}: ${oldVal === '' ? '-' : oldVal} -> ${newVal === '' ? '-' : newVal}`);
   });
 
   db.prepare(`
-    UPDATE purchase_orders SET vendor_id=?, item_id=?, quantity=?, rate=?, total_value=?, hsn_code=?, gst_rate=?, gst_amount=?, unit=?, discount_percent=?, details=?, terms=?, delivery_date=?, company_address_id=?, company_ship_address_id=?
+    UPDATE purchase_orders SET vendor_id=?, item_id=?, quantity=?, rate=?, total_value=?, hsn_code=?, gst_rate=?, gst_amount=?, unit=?, discount_percent=?, details=?, terms=?, company_address_id=?, company_ship_address_id=?
     WHERE id=?
   `).run(
     req.body.vendor_id !== undefined ? req.body.vendor_id : existing.vendor_id,
@@ -1512,7 +1548,6 @@ router.put('/orders/:id', requirePermission('purchase_order.manage'), (req, res)
     gstRate, gstAmount, unit, discountPercent,
     req.body.details !== undefined ? (req.body.details || null) : existing.details,
     req.body.terms !== undefined ? (req.body.terms || null) : existing.terms,
-    req.body.delivery_date !== undefined ? (req.body.delivery_date || null) : existing.delivery_date,
     req.body.company_address_id !== undefined ? (req.body.company_address_id || null) : existing.company_address_id,
     req.body.company_ship_address_id !== undefined ? (req.body.company_ship_address_id || null) : existing.company_ship_address_id,
     existing.id
@@ -1520,8 +1555,8 @@ router.put('/orders/:id', requirePermission('purchase_order.manage'), (req, res)
   // Vendor and Bill-To/Ship-To address are header-level fields shared by
   // every line of a multi-item PO (see POST /orders' `lines` support) -
   // propagate a change to them onto every sibling row sharing this PO's
-  // po_no so they can't drift out of sync (item/qty/rate/hsn/gst/terms/
-  // delivery_date stay genuinely per-line, so they're deliberately NOT
+  // po_no so they can't drift out of sync (item/qty/rate/hsn/gst/terms
+  // stay genuinely per-line, so they're deliberately NOT
   // propagated here).
   if (req.body.vendor_id !== undefined || req.body.company_address_id !== undefined || req.body.company_ship_address_id !== undefined) {
     db.prepare(`UPDATE purchase_orders SET vendor_id=?, company_address_id=?, company_ship_address_id=? WHERE po_no = ? AND id != ?`).run(
@@ -1841,9 +1876,10 @@ router.post('/orders/:id/reopen-closed', requirePermission('purchase_order.manag
 router.get('/orders/:id/audit-log', (req, res) => {
   res.json(db.prepare(`
     SELECT al.*, u.full_name as actor_name FROM audit_log al LEFT JOIN users u ON u.id = al.user_id
-    WHERE al.entity_type = 'purchase_order' AND al.entity_id = ?
+    WHERE al.entity_type = 'purchase_order' AND al.entity_id IN (
+      SELECT id FROM purchase_orders WHERE id = ? OR po_no = (SELECT po_no FROM purchase_orders WHERE id = ?))
     ORDER BY al.created_at
-  `).all(req.params.id));
+  `).all(req.params.id, req.params.id));
 });
 
 // ---- Bulk import existing/legacy Open POs (Excel) ----
@@ -3169,6 +3205,9 @@ function loadPoBundle(id) {
   const lines = db.prepare(`
     SELECT po.*, i.name as item_name FROM purchase_orders po LEFT JOIN items i ON i.id = po.item_id WHERE po.po_no = ? ORDER BY po.id
   `).all(po.po_no);
+  // Header date on the document = the date of a still-pending line; a received line keeps its old one.
+  const live = lines.find(l => !PO_DATE_LOCKED.includes(l.status));
+  if (live) po.delivery_date = live.delivery_date;
   return { po, vendor, companyAddress, companyShipAddress, lines };
 }
 

@@ -56,6 +56,13 @@ function isServiceHOD() { return !!ME && (ME.role === 'Admin' || (ME.role === 'S
 // (live/Open): only an approver can still edit - the creator's own access is
 // withdrawn even though they still see the page. Terminal statuses are
 // never editable by anyone.
+// Delivery Date is one field for the whole PO; lines already finished keep their own (mirrors PO_DATE_LOCKED).
+const poLiveLines = (lines) => lines.filter(l => !['Received', 'Closed', 'Cancelled'].includes(l.status));
+const poHeaderDelivery = (lines) => (poLiveLines(lines)[0] || lines[0]).delivery_date;
+function canReschedulePO(lines) {
+  const creator = lines.reduce((a, b) => (b.id < a.id ? b : a)).created_by;
+  return poLiveLines(lines).length > 0 && (creator === ME.id || isPurchaseApprover());
+}
 function canEditPO(o) {
   const isOwner = o.created_by === ME.id;
   const approver = isPurchaseApprover();

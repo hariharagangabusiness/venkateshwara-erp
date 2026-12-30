@@ -421,7 +421,7 @@ async function renderApprovalDrilldown(key) {
           </p>
           <h5 style="margin:8px 0 4px;">Terms</h5>
           <p style="font-size:13px;margin:0 0 8px;">
-            <b>Payment Terms:</b> ${esc(first.payment_terms)||'-'} &nbsp; <b>Delivery Date:</b> ${esc(fmtDMY(first.delivery_date))}<br>
+            <b>Payment Terms:</b> ${esc(first.payment_terms)||'-'} &nbsp; <b>Delivery Date:</b> ${esc(fmtDMY(poHeaderDelivery(lines)))}<br>
             <b>Bill-To Address:</b> ${first.company_address_label ? esc(first.company_address_label) : '-'} &nbsp;
             <b>Ship-To Address:</b> ${first.company_ship_address_label ? esc(first.company_ship_address_label) : '-'}<br>
             <b>LD Rate:</b> ${first.ld_percentage != null ? first.ld_percentage + '%' : '-'} &nbsp; <b>LD Cap:</b> ${first.ld_cap_percentage != null ? first.ld_cap_percentage + '%' : '-'}
