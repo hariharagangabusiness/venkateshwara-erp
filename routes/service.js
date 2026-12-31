@@ -51,11 +51,27 @@ function currentReport(sr) {
   return r;
 }
 
+// A sent-back report handed to a different technician is retired; the new one starts blank and can start a visit.
+function handOverSentBack(sr, employeeId, userId) {
+  if (sr.status !== 'PendingSignOff' || !employeeId || Number(employeeId) === sr.employee_id) return;
+  const report = currentReport(sr);
+  if (!report || report.status !== 'SentBack') return;
+  db.transaction(() => {
+    // Older unfinished reports go too, so a returning technician does not pick up an earlier paused draft.
+    db.prepare("UPDATE service_reports SET superseded = 1 WHERE service_request_id = ? AND status IN ('Draft','Submitted','SentBack')").run(sr.id);
+    db.prepare("UPDATE service_requests SET status = 'Scheduled', job_status = 'Assigned' WHERE id = ?").run(sr.id);
+    db.prepare('INSERT INTO sr_updates (sr_id, user_id, note, status_change, action_taken) VALUES (?,?,?,?,?)')
+      .run(sr.id, userId, report.signoff_remarks || null, 'PendingSignOff -> Scheduled', 'Reassigned while sent back: the earlier report was set aside');
+  })();
+}
+
 router.get('/', (req, res) => {
   const rows = db.prepare(`
     SELECT sr.*, c.name as client_master_name, e.full_name as employee_name, u.full_name as assigned_to_name,
       so.order_no as sales_order_no, so.status as sales_order_status,
-      (SELECT COUNT(*) FROM service_reports WHERE service_request_id = sr.id) as report_count
+      (SELECT COUNT(*) FROM service_reports WHERE service_request_id = sr.id) as report_count,
+      (SELECT status FROM service_reports WHERE service_request_id = sr.id AND superseded = 0 ORDER BY id DESC LIMIT 1) as report_status,
+      (SELECT signoff_remarks FROM service_reports WHERE service_request_id = sr.id AND superseded = 0 ORDER BY id DESC LIMIT 1) as signoff_remarks
     FROM service_requests sr
     LEFT JOIN clients c ON c.id = sr.client_id
     LEFT JOIN sales_orders so ON so.id = sr.sales_order_id
@@ -244,6 +260,7 @@ router.patch('/:id/schedule', requirePermission('service_request.manage'), (req,
       job_status = CASE WHEN status = 'Pending Items' THEN 'Assigned' ELSE job_status END
     WHERE id = ?
   `).run(employee_id, scheduled_date, existing.id);
+  handOverSentBack(existing, employee_id, req.user.id);
   res.json({ ok: true });
 });
 
@@ -292,6 +309,7 @@ router.patch('/:id', requirePermission('service_request.manage'), (req, res) => 
   if (!updates.length) return res.json({ ok: true });
   params.push(req.params.id);
   db.prepare(`UPDATE service_requests SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  handOverSentBack(existing, employee_id, req.user.id);
   res.json({ ok: true });
 });
 
@@ -574,9 +592,10 @@ router.get('/:id/visit', async (req, res) => {
       r.feedback_token = newToken();
       db.prepare('UPDATE service_reports SET feedback_token = ? WHERE id = ?').run(r.feedback_token, r.id);
     }
-    const path = r.feedback_token && finished ? '/service-feedback/' + r.feedback_token : null;
+    const closed = !r.feedback_submitted_at && (sr.status === 'Closed' || !!r.superseded); // mirrors routes/serviceFeedback.js
+    const path = r.feedback_token && finished && !closed ? '/service-feedback/' + r.feedback_token : null;
     return {
-      id: r.id, sl_no: r.sl_no, status: r.status, employee_name: r.employee_name, visit: visitInfo(r), link: path,
+      id: r.id, sl_no: r.sl_no, status: r.status, employee_name: r.employee_name, visit: visitInfo(r), link: path, feedback_closed: closed,
       qr: path && !r.feedback_submitted_at && /^https?:\/\/[^\s/]+$/.test(origin) ? await QRCode.toDataURL(origin + path, { margin: 1, width: 260 }) : null,
       feedback: r.feedback_submitted_at ? { at: r.feedback_submitted_at, mobile: r.customer_mobile, verified: r.customer_mobile_verified ? otpBadge(r.otp_channel) : null, name: r.feedback_name, rating: r.feedback_rating, remarks: r.feedback_text, signature: r.feedback_signature_path } : null,
     };
@@ -795,9 +814,11 @@ router.get('/:id/report/pdf', async (req, res) => {
 });
 
 // ===================== Sign-off (report status 'Reconciliation' = Pending HOD Sign-Off) =====================
+const otpVerified = (r) => !!(r.feedback_submitted_at && r.customer_mobile_verified);
+const reconRow = (r) => ({ ...r, feedback_token: undefined, otp_hash: undefined, otp_verified: otpVerified(r) });
 router.get('/reconciliation/queue', requirePermission('service_request.manage', 'expense_voucher.approve'), (req, res) => {
   const rows = db.prepare(signoff.REPORT_SQL + " WHERE r.status = 'Reconciliation' ORDER BY r.id DESC").all();
-  res.json(rows.map(r => ({ ...r, can_sign_off: canSignOff(req.user) })));
+  res.json(rows.map(r => ({ ...reconRow(r), can_sign_off: canSignOff(req.user) })));
 });
 function pendingReport(req, res) {
   if (!canSignOff(req.user)) { res.status(403).json({ error: 'Only the Service HOD, Management or Admin can sign off a Service Report.' }); return null; }
@@ -809,9 +830,15 @@ function pendingReport(req, res) {
 router.post('/reconciliation/:reportId/approve', (req, res) => {
   const report = pendingReport(req, res);
   if (!report) return;
+  const reason = otpVerified(report) ? null : String((req.body || {}).override_reason || '').trim();
+  if (reason === '') return res.status(400).json({ error: 'The customer has not submitted OTP feedback yet. Enter a reason to sign off without it.' });
   db.transaction(() => {
     db.prepare(`UPDATE service_reports SET status = 'Approved', signoff_by = ?, signoff_at = (datetime('now','localtime')),
-      signoff_remarks = NULL, updated_at = (datetime('now','localtime')) WHERE id = ?`).run(req.user.id, report.id);
+      signoff_remarks = ?, updated_at = (datetime('now','localtime')) WHERE id = ?`).run(req.user.id, reason, report.id);
+    if (reason) {
+      db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+        .run(req.user.id, 'service_signoff_without_otp', 'service_report', report.id, reason);
+    }
     if (report.payment_mode !== 'Not collected') signoff.postCollection(report, req.user.id);
     // Signing off closes the request (and starts the 15-day reopen window), unless it was reopened since this report.
     if (!report.superseded) {
@@ -859,7 +886,7 @@ router.get('/reconciliation/collections', requirePermission('service_request.man
   const rows = db.prepare(signoff.REPORT_SQL + ` WHERE r.signoff_at IS NOT NULL
     AND COALESCE(r.amount_service,0) + COALESCE(r.amount_travel,0) + COALESCE(r.amount_spares,0) > 0
     ORDER BY r.id DESC`).all();
-  res.json(rows.map(r => ({ ...r, can_verify: canVerifyCollection(req.user), can_unlock: req.user.role_name === 'Admin' && r.status === 'Approved' && !r.superseded })));
+  res.json(rows.map(r => ({ ...reconRow(r), can_verify: canVerifyCollection(req.user), can_unlock: req.user.role_name === 'Admin' && r.status === 'Approved' && !r.superseded })));
 });
 router.post('/reconciliation/:reportId/verify-collection', requirePermission('expense_voucher.approve'), (req, res) => {
   if (!canVerifyCollection(req.user)) return res.status(403).json({ error: 'Only Accounts or Admin can verify a collection.' });

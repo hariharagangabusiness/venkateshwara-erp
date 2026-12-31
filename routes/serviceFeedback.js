@@ -13,12 +13,14 @@ const { normaliseMobile, smsReady, testMode, deliverOtp } = require('../lib/otp'
 const router = express.Router();
 const NOT_FOUND = { error: 'This link is invalid or has expired.' };
 const ALREADY = { error: 'Feedback for this visit has already been submitted.' };
+const CLOSED = { error: 'This service request is closed, so feedback can no longer be submitted.' };
+const isClosed = (r) => r.sr_status === 'Closed' || !!r.superseded;
 const OTP_MINUTES = 5, MAX_ATTEMPTS = 5, MAX_SENDS = 3, COOLDOWN_SECONDS = 60;
 // Bound to the link and the number: a code sent to one mobile cannot verify another.
 const otpHash = (token, mobile, otp) => crypto.createHash('sha256').update(`${token}|${mobile}|${otp}`).digest('hex');
 
 const reportByToken = (token) => (/^[\w-]{24}$/.test(String(token)) ? db.prepare(`
-  SELECT r.*, q.sr_no, COALESCE(NULLIF(r.customer_name, ''), c.name, q.customer_name) AS customer,
+  SELECT r.*, q.sr_no, q.status AS sr_status, COALESCE(NULLIF(r.customer_name, ''), c.name, q.customer_name) AS customer,
     COALESCE(NULLIF(r.engineer_name, ''), e.full_name) AS technician
   FROM service_reports r JOIN service_requests q ON q.id = r.service_request_id
   LEFT JOIN clients c ON c.id = q.client_id LEFT JOIN employees e ON e.id = r.employee_id
@@ -27,6 +29,7 @@ const reportByToken = (token) => (/^[\w-]{24}$/.test(String(token)) ? db.prepare
 router.get('/:token', (req, res) => {
   const r = reportByToken(req.params.token);
   if (!r) return res.status(404).json(NOT_FOUND);
+  if (!r.feedback_submitted_at && isClosed(r)) return res.status(410).json(CLOSED);
   const v = visitInfo(r);
   const company = getCompanySettings() || {};
   res.json({
@@ -41,6 +44,7 @@ router.post('/:token/send-otp', async (req, res) => {
   const r = reportByToken(req.params.token);
   if (!r) return res.status(404).json(NOT_FOUND);
   if (r.feedback_submitted_at) return res.status(409).json(ALREADY);
+  if (isClosed(r)) return res.status(410).json(CLOSED);
   const mobile = normaliseMobile((req.body || {}).mobile);
   if (!mobile) return res.status(400).json({ error: 'Enter a valid mobile number: 10 digits, or + and the country code.' });
   const test = testMode();
@@ -69,6 +73,7 @@ router.post('/:token/submit', (req, res) => {
   const r = reportByToken(req.params.token);
   if (!r) return res.status(404).json(NOT_FOUND);
   if (r.feedback_submitted_at) return res.status(409).json(ALREADY);
+  if (isClosed(r)) return res.status(410).json(CLOSED);
   const b = req.body || {};
   const mobile = normaliseMobile(b.mobile);
   const otp = String(b.otp || '').trim();
