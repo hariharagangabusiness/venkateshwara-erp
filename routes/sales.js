@@ -15,7 +15,7 @@ const { compressImageToLimit } = require('../lib/imageCompress');
 const { recomputePoTermsStatus } = require('../lib/poTerms');
 const { getCompanySettings, getEmailChannel, getWorkflowChannel } = require('../lib/settings');
 const ANNEXURE_FIXED_CC = 'anand1917@venkateshwaraengineers.com';
-const { soLineDispatchableQty, dispatchItemRejectableQty, syncSalesOrderDispatchStatus, markFgDispatchApproved, reopenDispatchJobCards, soPendingExecution, soDispatchProgress, SO_OPEN_STATUSES } = require('../lib/soItems');
+const { soLineDispatchableQty, dispatchItemRejectableQty, syncSalesOrderDispatchStatus, markFgDispatchApproved, reopenDispatchJobCards, soPendingExecution, soDispatchProgress, soLineDispatchedQty, SO_OPEN_STATUSES } = require('../lib/soItems');
 const { generateFgDispatchPdf, generateTransporterRequestPdf, generateCustomerCoveringLetterPdf, generateEnvelopePdf, assembleCustomerBundle } = require('../lib/fgDispatchPdf');
 const approvals = require('../lib/approvals');
 const { buildDownloadFilename } = require('../lib/downloadFilename');
@@ -504,40 +504,26 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
   } = req.body;
   // Optional line edits (Edit Sales Order popup): validated in full BEFORE anything is written, so a
   // qty below what's already dispatched rejects the whole save instead of half-applying.
-  const lineUpdates = [];
+  const lineUpdates = [], lineChanges = [];
   if (Array.isArray(items)) {
     for (const l of items) {
       const item = db.prepare('SELECT * FROM sales_order_items WHERE id = ? AND sales_order_id = ?').get(l.id, order.id);
       if (!item) return res.status(400).json({ error: 'A line item in this edit no longer belongs to the order - refresh and try again.' });
-      const qty = Number(l.quantity), rate = Number(l.rate);
       const desc = String(l.description ?? item.description).trim();
       if (!desc) return res.status(400).json({ error: 'Every line needs a description.' });
-      if (!(qty > 0)) return res.status(400).json({ error: `"${desc}": enter a quantity greater than 0.` });
-      if (!(rate >= 0) && !(l.unit_price !== undefined && l.unit_price !== null && l.unit_price !== '')) return res.status(400).json({ error: `"${desc}": enter a valid rate.` });
-      const alreadyDispatched = item.quantity - soLineDispatchableQty(item);
-      if (qty < alreadyDispatched) {
-        return res.status(400).json({ error: `"${desc}": cannot reduce quantity below ${alreadyDispatched} - that much has already been dispatched against this line.` });
-      }
-      const gst = l.gst_rate !== undefined && l.gst_rate !== '' ? Number(l.gst_rate) : item.gst_rate;
-      // Offer-style pricing (2026-11-30): unit price less a flat line discount gives the taxable value; rate stays the net per-unit price
-      // so qty x rate = value everywhere downstream (proforma / invoice / dispatch). Without unit_price the old `rate` input is used as is.
+      // unit_price + flat discount (Offer-style) is what the popup sends; a bare `rate` is taken as the unit price.
       const hasUp = l.unit_price !== undefined && l.unit_price !== null && l.unit_price !== '';
-      const up = hasUp ? Number(l.unit_price) : rate;
-      const disc = hasUp ? Math.max(0, Number(l.discount_amount || 0)) : 0;
-      if (!(up >= 0)) return res.status(400).json({ error: `"${desc}": enter a valid unit price.` });
-      const taxable = hasUp ? Math.max(0, qty * up - disc) : qty * rate;
-      const netRate = hasUp ? taxable / qty : rate;
-      const oldUp = item.unit_price == null ? item.rate : item.unit_price;
-      const priceChanged = Math.abs(qty - item.quantity) > 1e-9 || Math.abs(netRate - item.rate) > 1e-6 || Math.abs(up - oldUp) > 1e-6 || Math.abs(disc - Number(item.discount_amount || 0)) > 1e-6;
-      if (priceChanged) {
-        const lock = soLinePriceLockReason(order.id, item.id);
-        if (lock) return res.status(400).json({ error: `"${desc}": quantity, price and discount can't be changed because this line ${lock}. Cancel that document first.` });
-      }
+      const check = checkSoLineEdit(order.id, item, lineLabel(desc), { qty: l.quantity, up: hasUp ? l.unit_price : l.rate, disc: hasUp ? l.discount_amount || 0 : undefined, gst: l.gst_rate });
+      if (check.error) return res.status(400).json({ error: check.error });
+      const { qty, up, disc, gst, taxable, rate: netRate } = check.next;
+      if (check.changes.length) lineChanges.push(`${lineLabel(desc)}: ${check.changes.join(', ')}`);
       const txt = (v, old) => (v !== undefined ? (String(v === null ? '' : v).trim() || null) : old);
       lineUpdates.push({ item, desc, qty, rate: netRate, up, disc, taxable, gst, unit: String(l.unit || item.unit || 'Nos').trim() || 'Nos', hsn: l.hsn_code !== undefined ? (String(l.hsn_code).trim() || null) : item.hsn_code,
         item_code: txt(l.item_code, item.item_code), section_title: txt(l.section_title, item.section_title), summary: txt(l.summary, item.summary), remarks: txt(l.remarks, item.remarks) });
     }
   }
+  const reason = String(req.body.edit_reason || '').trim();
+  if (lineChanges.length && !reason) return res.status(400).json({ error: NEED_REASON });
   if (client_id !== undefined) {
     const client = db.prepare('SELECT id FROM clients WHERE id = ?').get(client_id);
     if (!client) return res.status(400).json({ error: 'Selected customer not found.' });
@@ -600,7 +586,9 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
   // (customer name, subject) - same "don't leave it silently stale" guard
   // every other order-header-changing route already applies.
   await regenerateAnnexureIfUnlocked(order.id);
-  logSalesOrderEvent(req.user.id, 'order_edited', req.params.id, 'Order header edited by Admin.');
+  logSalesOrderEvent(req.user.id, 'order_edited', req.params.id, lineChanges.length
+    ? `${lineChanges.join('; ')}.${orderTotalChange(order.id, order.order_value)} Reason: ${reason}`
+    : `Order header edited by Admin.${orderTotalChange(order.id, order.order_value)}`);
   require('../lib/soBgReminders').closeSoBgTodos(); // a cancelled order owes no ABG / PBG
   res.json({ ok: true });
 });
@@ -617,6 +605,48 @@ function soLinePriceLockReason(orderId, itemId) {
   if (db.prepare(`SELECT 1 FROM sales_invoices WHERE sales_order_id = ? AND status != 'Cancelled' LIMIT 1`).get(orderId)) return 'belongs to an order with a live Sales Invoice';
   return null;
 }
+// One line's edit, checked and described the same way for the Admin popup and the Items panel. `raw` carries only the submitted
+// qty / up (unit price) / disc / gst; a blank or missing one keeps the stored value. An untouched price keeps the stored rate and
+// value. Returns { error } or { next, changes } - money in `changes` is always written as ₹ / GST x% so history can mask it.
+function checkSoLineEdit(orderId, item, label, raw) {
+  const has = (v) => v !== undefined && v !== null && v !== '';
+  const oldUp = Number(item.unit_price == null ? item.rate : item.unit_price) || 0, oldDisc = Number(item.discount_amount || 0);
+  const oldGst = Number(item.gst_rate || 0), oldQty = Number(item.quantity);
+  const qty = raw.qty === undefined ? oldQty : Number(raw.qty);
+  const up = has(raw.up) ? Number(raw.up) : oldUp, disc = has(raw.disc) ? Number(raw.disc) : oldDisc, gst = has(raw.gst) ? Number(raw.gst) : oldGst;
+  const fail = (m) => ({ error: `"${label}": ${m}` });
+  if (!(qty > 0 && Number.isFinite(qty))) return fail('enter a quantity greater than 0.');
+  if (!(up >= 0 && Number.isFinite(up))) return fail('enter a valid rate.');
+  if (!(disc >= 0 && Number.isFinite(disc))) return fail('enter a valid discount.');
+  if (!(gst >= 0 && gst <= 100)) return fail('enter a GST rate between 0 and 100.');
+  const floor = soLineDispatchedQty(item.id);
+  if (qty < floor - 1e-9) return fail(`cannot reduce quantity below ${floor} - that much has already been dispatched against this line.`);
+  const differs = (a, b) => Math.abs(a - b) > 1e-6;
+  const qtyMoved = differs(qty, oldQty), priceMoved = differs(up, oldUp) || differs(disc, oldDisc), gstMoved = differs(gst, oldGst);
+  if (qtyMoved || priceMoved || gstMoved) {
+    const lock = soLinePriceLockReason(orderId, item.id);
+    if (lock) return fail(`quantity, price, discount and GST can't be changed because this line ${lock}. Cancel that document first.`);
+  }
+  const taxable = qtyMoved || priceMoved ? Math.max(0, qty * up - disc) : Number(item.value || 0);
+  const rate = qtyMoved || priceMoved ? taxable / qty : Number(item.rate || 0);
+  const changes = [];
+  if (qtyMoved) changes.push(`qty ${oldQty} → ${qty}`);
+  if (differs(up, oldUp)) changes.push(`unit price ₹${money(oldUp)} → ₹${money(up)}`);
+  if (differs(disc, oldDisc)) changes.push(`discount ₹${money(oldDisc)} → ₹${money(disc)}`);
+  if (gstMoved) changes.push(`GST ${oldGst}% → ${gst}%`);
+  if (differs(taxable, Number(item.value || 0))) changes.push(`line total ₹${money(item.value)} → ₹${money(taxable)}`);
+  return { next: { qty, up, disc, gst, rate, taxable }, changes };
+}
+const money = (v) => String(Math.round(Number(v || 0) * 100) / 100);
+const lineLabel = (d) => String(d || '').split('\n')[0].slice(0, 60);
+const orderTotalChange = (orderId, before) => {
+  const after = db.prepare('SELECT order_value FROM sales_orders WHERE id = ?').get(orderId).order_value;
+  return money(before) === money(after) ? '' : ` Order total (before GST) ₹${money(before)} → ₹${money(after)}.`;
+};
+const NEED_REASON = 'Enter an Edit reason - it is required when quantity, price, discount or GST % changes.';
+// History text for users without so.view_amounts: every amount and GST rate is blanked (quantities stay).
+const maskSoHistory = (t) => String(t || '').replace(/₹\s?[\d,]+(\.\d+)?/g, '₹—').replace(/GST [\d.]+% → [\d.]+%/g, 'GST —');
+
 router.get('/orders/:id/items', (req, res) => {
   const items = db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ? ORDER BY sort_order, id').all(req.params.id);
   const prog = soDispatchProgress(Number(req.params.id)), byId = new Map(prog.lines.map(l => [l.id, l]));
@@ -668,9 +698,9 @@ router.post('/orders/:id/items', requirePermission('sales_order.manage'), async 
   if (!order) return res.status(404).json({ error: 'Not found' });
   const { description, item_id, hsn_code, quantity, unit, rate, gst_rate } = req.body;
   if (!description || !String(description).trim()) return res.status(400).json({ error: 'Enter a description.' });
-  if (!quantity || Number(quantity) <= 0) return res.status(400).json({ error: 'Enter a quantity greater than 0.' });
+  if (!(Number(quantity) > 0)) return res.status(400).json({ error: 'Enter a quantity greater than 0.' });
   const seeAmt = canViewSoAmounts(req.user);
-  if (seeAmt && (rate === undefined || rate === null || Number(rate) < 0)) return res.status(400).json({ error: 'Enter a rate.' });
+  if (seeAmt && (rate === undefined || rate === null || rate === '' || !(Number(rate) >= 0))) return res.status(400).json({ error: 'Enter a rate.' });
   const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM sales_order_items WHERE sales_order_id = ?').get(order.id).m;
   const lineRate = seeAmt ? Number(rate) : 0;
   const value = Number(quantity) * lineRate;
@@ -686,35 +716,40 @@ router.post('/orders/:id/items', requirePermission('sales_order.manage'), async 
   // afterward silently left it stale with no prompt to regenerate (the
   // exact same class of gap the 2026-10-10 PO No/Date fix closed).
   await regenerateAnnexureIfUnlocked(order.id);
-  logSalesOrderEvent(req.user.id, 'item_added', req.params.id, 'Order line added.');
+  logSalesOrderEvent(req.user.id, 'item_added', req.params.id, `${lineLabel(description)}: qty ${Number(quantity)}, unit price ₹${money(lineRate)}.${orderTotalChange(order.id, order.order_value)}`);
   res.json({ id: info.lastInsertRowid });
 });
 router.put('/orders/:id/items/:itemId', requirePermission('sales_order.manage'), async (req, res) => {
   const item = db.prepare('SELECT * FROM sales_order_items WHERE id = ? AND sales_order_id = ?').get(req.params.itemId, req.params.id);
   if (!item) return res.status(404).json({ error: 'Not found' });
   const { description, hsn_code, quantity, unit } = req.body;
+  if (description !== undefined && !String(description).trim()) return res.status(400).json({ error: 'Enter a description.' });
   // Without so.view_amounts a submitted rate / GST rate is ignored, so a masked form can never overwrite the stored price.
   const seeAmt = canViewSoAmounts(req.user);
   const rate = seeAmt ? req.body.rate : undefined;
-  const gst_rate = seeAmt ? req.body.gst_rate : undefined;
-  const newQty = quantity !== undefined ? Number(quantity) : item.quantity;
-  const alreadyDispatched = item.quantity - soLineDispatchableQty(item);
-  if (newQty < alreadyDispatched) {
-    return res.status(400).json({ error: `Cannot reduce quantity below ${alreadyDispatched} - that much has already been dispatched against this line.` });
-  }
-  const newRate = rate !== undefined ? Number(rate) : item.rate;
-  // The Items panel edits the net rate directly, so the offer-style unit price / flat discount pair is reset to match whenever qty or rate moves.
-  const repriced = newQty !== item.quantity || newRate !== item.rate;
+  if (rate === '') return res.status(400).json({ error: 'Enter a rate.' });
+  const label = lineLabel(description !== undefined ? description : item.description);
+  // The panel edits the net rate, so a changed rate or qty resets the offer-style unit price / flat discount pair to match.
+  const moved = (v, old) => v !== undefined && !(Math.abs(Number(v) - Number(old || 0)) <= 1e-6);
+  const repriced = moved(quantity, item.quantity) || moved(rate, item.rate);
+  const check = checkSoLineEdit(req.params.id, item, label, {
+    qty: quantity, up: repriced ? (rate !== undefined ? rate : item.rate) : undefined, disc: repriced ? 0 : undefined, gst: seeAmt ? req.body.gst_rate : undefined,
+  });
+  if (check.error) return res.status(400).json({ error: check.error });
+  const reason = String(req.body.edit_reason || '').trim();
+  if (check.changes.length && !reason) return res.status(400).json({ error: NEED_REASON });
+  const n = check.next, before = db.prepare('SELECT order_value FROM sales_orders WHERE id = ?').get(item.sales_order_id).order_value;
   db.prepare(`
     UPDATE sales_order_items SET description=?, hsn_code=?, quantity=?, unit=?, rate=?, value=?, gst_rate=?${repriced ? ', unit_price=?, discount_amount=0' : ''} WHERE id=?
   `).run(
     description !== undefined ? String(description).trim() : item.description, hsn_code !== undefined ? (hsn_code || null) : item.hsn_code,
-    newQty, unit !== undefined ? unit : item.unit, newRate, newQty * newRate,
-    gst_rate !== undefined && gst_rate !== '' ? Number(gst_rate) : item.gst_rate, ...(repriced ? [newRate] : []), item.id
+    n.qty, unit !== undefined ? unit : item.unit, n.rate, n.taxable, n.gst, ...(repriced ? [n.up] : []), item.id
   );
   recomputeOrderValue(item.sales_order_id, req.user.id);
   await regenerateAnnexureIfUnlocked(item.sales_order_id);
-  logSalesOrderEvent(req.user.id, 'item_edited', req.params.id, 'Order line edited.');
+  logSalesOrderEvent(req.user.id, 'item_edited', req.params.id, check.changes.length
+    ? `${label}: ${check.changes.join(', ')}.${orderTotalChange(item.sales_order_id, before)} Reason: ${reason}`
+    : `${label}: description, unit or HSN edited.`);
   res.json({ ok: true });
 });
 router.delete('/orders/:id/items/:itemId', requirePermission('sales_order.manage'), async (req, res) => {
@@ -723,10 +758,19 @@ router.delete('/orders/:id/items/:itemId', requirePermission('sales_order.manage
   if (soLineDispatchableQty(item) < item.quantity) {
     return res.status(400).json({ error: 'This line already has a dispatch against it and cannot be removed.' });
   }
-  db.prepare('DELETE FROM sales_order_items WHERE id = ?').run(item.id);
+  const lock = soLinePriceLockReason(req.params.id, item.id);
+  if (lock) return res.status(400).json({ error: `This line can't be removed because it ${lock}. Cancel that document first.` });
+  if (db.prepare('SELECT 1 FROM fg_dispatch_items WHERE sales_order_item_id = ?').get(item.id)) {
+    return res.status(400).json({ error: 'This line is on a rejected or cancelled FG Dispatch and cannot be removed. Reduce its quantity instead.' });
+  }
+  const before = db.prepare('SELECT order_value FROM sales_orders WHERE id = ?').get(item.sales_order_id).order_value;
+  db.transaction(() => {
+    db.prepare('UPDATE proforma_invoice_items SET sales_order_item_id = NULL WHERE sales_order_item_id = ?').run(item.id); // cancelled proformas only, by the lock above
+    db.prepare('DELETE FROM sales_order_items WHERE id = ?').run(item.id);
+  })();
   recomputeOrderValue(item.sales_order_id, req.user.id);
   await regenerateAnnexureIfUnlocked(item.sales_order_id);
-  logSalesOrderEvent(req.user.id, 'item_deleted', req.params.id, 'Order line deleted.');
+  logSalesOrderEvent(req.user.id, 'item_deleted', req.params.id, `${lineLabel(item.description)}: qty ${item.quantity}, line total ₹${money(item.value)}.${orderTotalChange(item.sales_order_id, before)}`);
   res.json({ ok: true });
 });
 
@@ -1290,7 +1334,7 @@ router.get('/orders/:id/history', (req, res) => {
   db.prepare(`SELECT al.action, al.details, al.created_at, u.full_name FROM audit_log al LEFT JOIN users u ON u.id = al.user_id
     WHERE al.entity_type = 'sales_order' AND al.entity_id = ?`).all(order.id)
     .forEach(a => add(a.created_at, HISTORY_ACTION_LABELS[a.action] || a.action, a.full_name,
-      a.action === 'email_annexure_to_hods' ? 'Sent to: ' + a.details : a.details));
+      a.action === 'email_annexure_to_hods' ? 'Sent to: ' + a.details : canViewSoAmounts(req.user) ? a.details : maskSoHistory(a.details)));
   const by = (id) => (id ? (db.prepare('SELECT full_name FROM users WHERE id = ?').get(id) || {}).full_name : null);
   for (const [tbl, label] of [['annexure_reviews', 'Annexure review'], ['order_confirmations', 'Order confirmation']]) {
     const r = db.prepare('SELECT * FROM ' + tbl + ' WHERE sales_order_id = ?').get(order.id);
