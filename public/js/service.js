@@ -260,7 +260,9 @@ function srActions(r) {
     return '<span class="muted" style="font-size:11px;">Awaiting HOD/Supervisor approval (My Approvals)</span>';
   }
   if (r.can_schedule) parts.push(`<button class="btn small outline" onclick="openScheduleSR(${r.id})">${r.status === 'Pending Items' ? 'Resume / Reassign' : r.scheduled_date ? 'Reschedule' : 'Open & Schedule'}</button>`);
-  if (r.status === 'PendingSignOff') {
+  if (r.status === 'PendingSignOff' && r.report_status === 'SentBack') {
+    parts.push(`<span class="badge SentBack" title="${esc(r.signoff_remarks)}">Sent Back to Technician</span>`);
+  } else if (r.status === 'PendingSignOff') {
     parts.push('<span class="muted" style="font-size:11px;">Awaiting report sign-off (Reconciliation)</span>');
   } else if (r.status !== 'Closed' && r.status !== 'Rejected') {
     parts.push(`<select onchange="updateSR(${r.id}, this.value)"><option value="">Update status...</option>${['Open','Scheduled','InProgress','PartsOrdered','Resolved','Closed'].filter(s=>s!==r.status).map(s=>`<option value="${s}">${s}</option>`).join('')}</select>`);
@@ -439,7 +441,7 @@ window.openScheduleSR = async (id) => {
   const employees = await api('/hr/employees');
   openAppModal(r ? srModalTitle(r, 'Schedule') : 'Schedule Service Request', `
     <div class="form-grid">
-      <div><label>Assign Service Employee</label><select id="sr-sch-emp">${employees.map(e => `<option value="${e.id}">${esc(e.full_name)} (${esc(e.department_name)})</option>`).join('')}</select></div>
+      <div><label>Assign Service Employee</label><select id="sr-sch-emp">${employees.map(e => `<option value="${e.id}" ${r && e.id === r.employee_id ? 'selected' : ''}>${esc(e.full_name)} (${esc(e.department_name)})</option>`).join('')}</select></div>
       <div><label>Scheduled Date</label><input id="sr-sch-date" type="date" value="${today()}"></div>
     </div>
     <div class="hig-savebar"><button class="btn" onclick="saveScheduleSR(${id})">Save Schedule</button></div>
@@ -447,6 +449,9 @@ window.openScheduleSR = async (id) => {
 };
 window.saveScheduleSR = async (id) => {
   const errEl = document.getElementById('sr-sch-err');
+  const r = (window.__SERVICE_REQS || []).find(x => x.id === id);
+  if (r && r.status === 'PendingSignOff' && r.report_status === 'SentBack' && Number(val('sr-sch-emp')) !== r.employee_id
+    && !confirm('This report was sent back. Assigning a different technician sets it aside: they start a blank report, and its charges are not recorded. Continue?')) return;
   try {
     await api(`/service/${id}/schedule`, { method: 'PATCH', body: JSON.stringify({ employee_id: val('sr-sch-emp'), scheduled_date: val('sr-sch-date') }) });
     closeAppModal();
@@ -842,6 +847,7 @@ function svcFeedbackHTML(r) {
       <br>${esc(f.remarks)}<br><span class="muted">Received ${fmtDMY(f.at, true)}</span>
       ${f.signature ? `<br><img src="${esc(f.signature)}" alt="Customer signature" style="max-width:240px;background:#fff;border:1px solid var(--border,#ccc);border-radius:6px;">` : ''}</div>`;
   }
+  if (r.feedback_closed) return '<p class="muted">No customer feedback was received. The feedback link is closed.</p>';
   if (!r.link) return '<p class="muted">The customer feedback QR appears once the report is submitted.</p>';
   return `<div style="border:1px solid var(--border,#ccc);border-radius:8px;padding:12px;margin:8px 0;max-width:420px;text-align:center;">
     <b>Customer Feedback QR</b><br><span class="muted">Ask the customer to scan this with their phone camera.</span><br>
@@ -891,12 +897,13 @@ PAGES['service-recon'] = async (el) => {
   const total = r => (r.amount_travel||0) + (r.amount_service||0) + (r.amount_spares||0);
   const pay = r => esc(r.payment_mode || '-') + (r.payment_reference ? '<br><span class="muted">' + esc(r.payment_reference) + '</span>' : '');
   const pdfBtn = r => `<button class="btn small outline" onclick="downloadSvcReportPdf(${r.service_request_id})">PDF</button>`;
+  window.__RECON_QUEUE = queue;
   const unverified = collections.filter(r => !r.collection_verified_at);
   const verified = collections.filter(r => r.collection_verified_at);
   el.innerHTML = `
     <div class="panel"><h3>Pending HOD Sign-Off (${queue.length})</h3>
       ${tableHTML(['SR No', 'Technician', 'Customer', 'Travel', 'Service', 'Spares', 'Total', 'Payment', 'Action'], queue, r => `
-        <tr><td>${esc(r.sr_no)}</td><td>${esc(r.technician)}</td><td>${esc(r.customer)||'-'}</td>
+        <tr><td>${esc(r.sr_no)}<br>${svcOtpBadge(r)}</td><td>${esc(r.technician)}</td><td>${esc(r.customer)||'-'}</td>
         <td>₹${fmt(r.amount_travel)}</td><td>₹${fmt(r.amount_service)}</td><td>₹${fmt(r.amount_spares)}</td>
         <td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
         <td>${actionButtonsCell(pdfBtn(r) + `<button class="btn small outline" onclick="openSvcVisit(${r.service_request_id})">Visit / QR</button>` + (r.can_sign_off ? ` <button class="btn small green" onclick="approveReconciliation(${r.id})">Sign Off</button>
@@ -905,7 +912,7 @@ PAGES['service-recon'] = async (el) => {
     <div class="panel"><h3>Collections to Verify (${unverified.length})</h3>
       ${tableHTML(['SR No', 'Customer', 'Technician', 'Total', 'Payment', 'Signed Off By', 'Action'], unverified, r => `
         <tr><td>${esc(r.sr_no)}</td><td>${esc(r.customer)||'-'}</td><td>${esc(r.technician)}</td><td>₹${fmt(total(r))}</td><td>${pay(r)}</td>
-        <td>${esc(r.signoff_by_name)||'-'}<br><span class="muted">${esc(r.signoff_at)}</span></td>
+        <td>${esc(r.signoff_by_name)||'-'}<br><span class="muted">${esc(r.signoff_at)}</span>${r.signoff_remarks ? `<br><span class="muted">Without OTP: ${esc(r.signoff_remarks)}</span>` : ''}</td>
         <td>${actionButtonsCell(pdfBtn(r) + (r.can_verify ? ` <button class="btn small green" onclick="verifyCollection(${r.id})">Mark Verified</button>` : '')
           + (r.can_unlock ? ` <button class="btn small outline" onclick="unlockReport(${r.id})">Unlock</button>` : ''))}</td></tr>`)}
     </div>
@@ -933,7 +940,26 @@ async function reconAction(reportId, action, field, question) {
   try { await api(`/service/reconciliation/${reportId}/${action}`, { method: 'POST', body: JSON.stringify(body) }); navigate('service-recon'); }
   catch (e) { alert(e.message); }
 }
-window.approveReconciliation = (id) => reconAction(id, 'approve');
+const svcOtpBadge = (r) => (r.otp_verified ? '<span class="badge Approved">Customer OTP Verified</span>' : '<span class="badge Pending">Awaiting Customer QR Feedback</span>');
+window.approveReconciliation = (id) => {
+  const r = (window.__RECON_QUEUE || []).find(x => x.id === id);
+  if (!r) return;
+  openAppModal(`Sign Off — ${esc(r.sr_no)}`, `
+    <p>${svcOtpBadge(r)}</p>
+    ${r.otp_verified ? '<p class="muted">Signing off closes the request.</p>'
+    : `<p class="muted">Signing off closes the request and the customer's feedback link.</p>
+      <div><label>Reason for signing off without customer feedback</label><textarea id="so-reason" rows="3" style="width:100%;"></textarea></div>`}
+    <div class="hig-savebar"><button class="btn green" type="button" onclick="confirmSignOff(${id})">Sign Off</button></div>
+    <div id="so-err" class="msg err" style="display:none;margin-top:8px;"></div>`);
+};
+window.confirmSignOff = async (id) => {
+  const reason = document.getElementById('so-reason');
+  try {
+    await api(`/service/reconciliation/${id}/approve`, { method: 'POST', body: JSON.stringify({ override_reason: reason ? reason.value : '' }) });
+    closeAppModal();
+    navigate('service-recon');
+  } catch (e) { const el = document.getElementById('so-err'); el.textContent = e.message; el.style.display = 'block'; }
+};
 window.sendBackReport = (id) => reconAction(id, 'send-back', 'remarks', 'What should the technician correct?');
 window.verifyCollection = (id) => reconAction(id, 'verify-collection', 'note', 'Verification note (receipt no., bank entry) - optional:');
 window.unlockReport = (id) => reconAction(id, 'unlock', 'reason', 'Reason for unlocking this signed-off report:');
