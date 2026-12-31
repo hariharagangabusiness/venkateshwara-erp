@@ -1122,15 +1122,25 @@ function renderSchedPending(rows) {
   const byReason = {};
   rows.forEach(v => { byReason[v.reason] = (byReason[v.reason] || 0) + 1; });
   const breakdown = Object.entries(byReason).map(([k, n]) => `${esc(k)}: ${n}`).join(' &middot; ');
+  const anyClose = rows.some(v => v.can_close);
   box.innerHTML = collapsiblePanel('service-pending-closure', `Pending to Be Closed (Non-Ongoing) (${rows.length})`, `
     <p class="muted" style="margin:0 0 10px;">As of today. ${breakdown}</p>
-    ${tableHTML(['SR No', 'Customer', 'Assigned Technician', 'Status', 'Age / Last Updated'], rows, v => `<tr>
+    ${tableHTML(['SR No', 'Customer', 'Assigned Technician', 'Status', 'Age / Last Updated', ...(anyClose ? ['Action'] : [])], rows, v => `<tr>
       <td data-label="SR No"><a href="#" onclick="event.preventDefault();openScheduleDetail('${schedKey(v)}')">${esc(v.sr_no)}</a></td>
       <td data-label="Customer">${esc(v.customer) || '-'}</td>
       <td data-label="Assigned Technician">${v.technicians.map(t => esc(t.name)).join(', ') || 'Unassigned'}</td>
       <td data-label="Status">${badge(v.status)}<br><span class="muted" style="font-size:11px;">${esc(v.reason)}</span></td>
-      <td data-label="Age / Last Updated">${v.age_days} day${v.age_days === 1 ? '' : 's'}<br><span class="muted" style="font-size:11px;">updated ${fmtDMY(v.last_updated)}</span></td></tr>`)}`);
+      <td data-label="Age / Last Updated">${v.age_days} day${v.age_days === 1 ? '' : 's'}<br><span class="muted" style="font-size:11px;">updated ${fmtDMY(v.last_updated)}</span></td>
+      ${anyClose ? `<td data-label="Action">${v.can_close ? actionButtonsCell(`<button class="btn small green" type="button" onclick="closeResolvedSR(${v.id})">Close SR</button>`) : ''}</td>` : ''}</tr>`)}`);
 }
+window.closeResolvedSR = async (id) => {
+  const note = prompt('Closure note (how was it resolved / confirmed?):');
+  if (note === null) return;
+  try {
+    await api(`/service/${id}/close`, { method: 'POST', body: JSON.stringify({ note }) });
+    navigate('service-reports-dashboard');
+  } catch (e) { alert(e.message); }
+};
 // Read-only detail popup for either row type.
 window.openScheduleDetail = async (key) => {
   const v = (SCHED_DATA ? SCHED_DATA.technicians.flatMap(t => t.visits).concat(SCHED_DATA.pending) : []).find(x => schedKey(x) === key);
