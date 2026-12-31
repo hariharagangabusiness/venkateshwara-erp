@@ -366,6 +366,25 @@ router.get('/:id/reports', (req, res) => {
 });
 
 // ===================== 15-day free-of-charge reopen (part C) =====================
+// Confirms a Resolved request (no field visit left to sign off) as Closed, with a note.
+router.post('/:id/close', (req, res) => {
+  if (!canSignOff(req.user)) return res.status(403).json({ error: 'Only the Service HOD, Management or Admin can close a resolved request.' });
+  const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
+  if (!sr) return res.status(404).json({ error: 'Not found' });
+  if (sr.status !== 'Resolved') return res.status(400).json({ error: 'Only a Resolved request can be closed this way.' });
+  const note = String((req.body || {}).note || '').trim();
+  if (!note) return res.status(400).json({ error: 'Add a short closure note.' });
+  if (note.length > 500) return res.status(400).json({ error: 'Keep the closure note under 500 characters.' });
+  db.transaction(() => {
+    db.prepare("UPDATE service_requests SET status = 'Closed', closed_at = ? WHERE id = ?").run(localDateTimeStr(), sr.id);
+    db.prepare('INSERT INTO sr_updates (sr_id, user_id, note, status_change, action_taken) VALUES (?,?,?,?,?)')
+      .run(sr.id, req.user.id, note, 'Resolved -> Closed', 'Closed from Pending to Be Closed');
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
+      .run(req.user.id, 'service_request_closed', 'service_request', sr.id, `${sr.sr_no}: ${note}`);
+  })();
+  res.json({ ok: true });
+});
+
 router.post('/:id/reopen', requirePermission('service_request.manage'), (req, res) => {
   const sr = db.prepare('SELECT * FROM service_requests WHERE id = ?').get(req.params.id);
   if (!sr) return res.status(404).json({ error: 'Not found' });
@@ -1064,7 +1083,9 @@ function dailySchedule(date) {
 router.get('/daily-schedule', requirePermission('service_request.manage', 'report.view_all'), (req, res) => {
   const date = String(req.query.date || localDateStr());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: 'Invalid date.' });
-  res.json(dailySchedule(date));
+  const schedule = dailySchedule(date);
+  schedule.pending.forEach(p => { p.can_close = p.status === 'Resolved' && canSignOff(req.user); });
+  res.json(schedule);
 });
 
 // ===================== Technician performance (Service Reports Dashboard) =====================
