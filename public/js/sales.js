@@ -829,16 +829,26 @@ async function loadSOItems(id) {
 function soItemMoney(id) {
   return canSoAmt() ? { rate: val(`so-item-rate-${id}`), gst_rate: val(`so-item-gst-${id}`) } : {};
 }
+// "Dispatched: X (min)" under a quantity box. X is every dispatch that is not Rejected / Cancelled, so it can include ones awaiting approval.
+function soFloorNoteHTML(it) {
+  const floor = soQ(Number(it.quantity) - Number(it.dispatchable_qty));
+  const wait = Number(it.awaiting_qty) > 0 ? soQ(it.awaiting_qty) : 0;
+  return `<div class="muted" style="font-size:11px;"${wait ? ` title="The minimum includes ${wait} on dispatches still awaiting approval"` : ''}>Dispatched: ${floor} (min)${wait ? `<br>incl. ${wait} awaiting approval` : ''}</div>`;
+}
 function soItemLineFieldsHTML(id, it) {
+  const lock = it.price_lock_reason ? ` disabled title="Locked: this line ${esc(it.price_lock_reason)}"` : '';
+  const edit = it.id !== undefined;
   return `
     <div class="form-grid">
       <div><label>Description</label><textarea id="so-item-desc-${id}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(it.description)}</textarea></div>
-      <div><label>Quantity</label><input id="so-item-qty-${id}" type="number" value="${it.quantity}"></div>
+      <div><label>Quantity</label><input id="so-item-qty-${id}" type="number" min="${edit ? Number(it.quantity) - Number(it.dispatchable_qty) : 0}" step="any" value="${it.quantity}"${lock}>${edit ? soFloorNoteHTML(it) : ''}</div>
       <div><label>Unit</label><input id="so-item-unit-${id}" value="${esc(it.unit)}"></div>
-      ${canSoAmt() ? `<div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number" value="${it.rate}"></div>` : ''}
+      ${canSoAmt() ? `<div><label>Rate (₹)</label><input id="so-item-rate-${id}" type="number" value="${it.rate}"${lock}></div>` : ''}
       <div><label>HSN Code</label><input id="so-item-hsn-${id}" value="${esc(it.hsn_code || '')}"></div>
-      ${canSoAmt() ? `<div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="${it.gst_rate}"></div>` : ''}
-    </div>`;
+      ${canSoAmt() ? `<div><label>GST Rate (%)</label><input id="so-item-gst-${id}" type="number" value="${it.gst_rate}"${lock}></div>` : ''}
+    </div>
+    ${it.price_lock_reason ? `<p class="muted">🔒 Quantity, price and GST are locked: this line ${esc(it.price_lock_reason)}.</p>` : ''}
+    ${edit ? `<div><label>Edit reason <span class="muted">(required when quantity, rate or GST % changes)</span></label><input id="so-item-reason-${id}" style="width:100%;"></div>` : ''}`;
 }
 // Total Ordered / Shipped / Balance pills, one per unit of measure (items come from GET /orders/:id/items).
 function soItemsSummaryHTML(items, orderId) {
@@ -904,7 +914,7 @@ window.saveSOItemEdit = async (id, itemId) => {
   try {
     await api(`/sales/orders/${id}/items/${itemId}`, { method: 'PUT', body: JSON.stringify({
       description: val(`so-item-desc-${p}`), quantity: val(`so-item-qty-${p}`), unit: val(`so-item-unit-${p}`),
-      ...soItemMoney(p), hsn_code: val(`so-item-hsn-${p}`),
+      ...soItemMoney(p), hsn_code: val(`so-item-hsn-${p}`), edit_reason: val(`so-item-reason-${p}`),
     })});
     SO_ITEM_EDITING[id] = null;
     await loadSOItems(id);
@@ -1854,20 +1864,20 @@ window.openEditSalesOrder = async (id) => {
         `<label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" id="eso-h-${k}" ${h[k] === 0 || h[k] === false ? '' : 'checked'}> ${esc(label)}</label>`).join('')}</div>
     </details>
     ${soItems.length ? `<h4 style="margin-top:14px;">Line Items (${soItems.length})</h4>
-    ${gridLineTableHTML('minmax(180px,2fr) 80px 60px 100px 100px 90px 70px 110px 90px', ['Description', 'Qty', 'Unit', 'Unit Price (₹)', 'Discount (₹)', 'HSN', 'GST %', 'Value (₹)', 'Dispatched'], soItems, (it, i) => {
+    ${gridLineTableHTML('minmax(180px,2fr) 120px 84px 100px 100px 90px 84px 100px', ['Description', 'Qty', 'Unit', 'Unit Price (₹)', 'Discount (₹)', 'HSN', 'GST %', 'Value (₹)'], soItems, (it, i) => {
         const disp = it.quantity - it.dispatchable_qty;
         const lock = it.price_lock_reason ? ` disabled title="Locked: this line ${esc(it.price_lock_reason)}"` : '';
         return `<div><textarea id="eso-it-desc-${i}" rows="3" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:5px;font-family:inherit;font-size:13px;">${esc(it.description)}</textarea></div>
-          <div><input id="eso-it-qty-${i}" type="number" min="${disp || 0}" step="any" value="${it.quantity}" oninput="esoRecalc()"${lock}></div>
+          <div><input id="eso-it-qty-${i}" type="number" min="${disp || 0}" step="any" value="${it.quantity}" oninput="esoRecalc()"${lock}>${soFloorNoteHTML(it)}${it.price_lock_reason ? `<div class="muted" style="font-size:11px;">🔒 Locked: this line ${esc(it.price_lock_reason)}</div>` : ''}</div>
           <div><input id="eso-it-unit-${i}" value="${esc(it.unit || 'Nos')}"></div>
           <div><input id="eso-it-up-${i}" type="number" min="0" step="any" value="${esoUnitPrice(it)}" oninput="esoRecalc()"${lock}></div>
           <div><input id="eso-it-disc-${i}" type="number" min="0" step="any" value="${it.discount_amount || 0}" oninput="esoRecalc()"${lock}></div>
           <div><input id="eso-it-hsn-${i}" value="${esc(it.hsn_code || '')}"></div>
-          <div><input id="eso-it-gst-${i}" type="number" min="0" step="any" value="${it.gst_rate}" oninput="esoRecalc()"></div>
-          <div id="eso-it-val-${i}">₹${fmt(it.value)}</div>
-          <div>${disp}</div>`;
+          <div><input id="eso-it-gst-${i}" type="number" min="0" step="any" value="${it.gst_rate}" oninput="esoRecalc()"${lock}></div>
+          <div id="eso-it-val-${i}">₹${fmt(it.value)}</div>`;
       })}
     <p id="eso-totals" style="text-align:right;margin:6px 0;"></p>
+    <div><label>Edit reason <span class="muted">(required when quantity, unit price, discount or GST % changes)</span></label><input id="eso-reason" style="width:100%;"></div>
     <details style="margin-top:6px;"><summary style="cursor:pointer;font-weight:600;">Line Details (item code, section title, summary, remarks)</summary>
     ${gridLineTableHTML('minmax(150px,1.5fr) 110px minmax(130px,1fr) minmax(150px,1.5fr) minmax(130px,1fr)', ['Line', 'Item Code', 'Section Title', 'Summary', 'Remarks'], soItems, (it, i) =>
       `<div>${esc(it.description)}</div><div><input id="eso-it-code-${i}" value="${esc(it.item_code || '')}"></div><div><input id="eso-it-sec-${i}" value="${esc(it.section_title || '')}"></div>
@@ -1888,7 +1898,7 @@ window.openEditSalesOrder = async (id) => {
     <details style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">Customer Approvals (GA Drawing &amp; Approval Email)</summary><div id="eso-appr-${id}" style="margin-top:8px;"></div></details>
     <div class="hig-savebar"><button type="button" class="btn" id="eso-save-btn-${id}" onclick="saveEditSalesOrder(${id})">Save Changes</button></div>
   `);
-  document.querySelector('.app-modal-box').style.width = 'min(1100px,100%)'; // the 9-column line grid needs more than the default 560px
+  document.querySelector('.app-modal-box').style.width = 'min(1100px,100%)'; // the 8-column line grid needs more than the default 560px
   esoRecalc();
   renderSoApprovalDocs(id, document.getElementById(`eso-appr-${id}`));
 };
@@ -1919,7 +1929,7 @@ window.saveEditSalesOrder = async (id) => {
       order_date: val('eso-date') || null, order_value: val('eso-value'), status: val('eso-status'), order_type: val('eso-type'),
       promised_delivery_date: val('eso-delivery') || null, ld_percentage: val('eso-ld-pct') || null,
       ld_cap_percentage: val('eso-ld-cap') || null, ld_trigger_notes: val('eso-ld-notes') || null,
-      payment_terms: val('eso-payment-terms') || null, internal_notes: val('eso-internal-notes'), items,
+      payment_terms: val('eso-payment-terms') || null, internal_notes: val('eso-internal-notes'), items, edit_reason: items.length ? val('eso-reason') : '',
       content: { header, tech_specs: esoReadRows('tech'), bought_out: esoReadRows('bo'), annexure_rows: esoReadRows('an') },
       ...readBgTermsFields('eso'),
     })});
