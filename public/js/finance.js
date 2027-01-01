@@ -340,7 +340,14 @@ PAGES['bg-dashboard'] = async (el) => {
     api('/bg/pending-changes').catch(() => []), api('/masters/clients').catch(() => []),
   ]);
   window.__BG_CLIENTS = bgClients;
-  const verified = await api('/bg/reminders?status=Verified');
+  const [verified, channels, workflows] = await Promise.all([
+    api('/bg/reminders?status=Verified'),
+    ME.role === 'Admin' ? api('/settings/email-channels').catch(() => null) : null,
+    ME.role === 'Admin' ? api('/settings/email-workflows').catch(() => null) : null,
+  ]);
+  // Extra recipients live on the outbound channel(s) the two internal BG mails use (Company Settings).
+  const bgChans = (workflows || []).filter(w => w.key === 'so_bg_due' || w.key === 'bg_reminders').map(w => w.channel);
+  const bgExtras = new Set(bgChans.flatMap(k => ((channels || {})[k] || {}).extra_recipients || []).map(a => a.toLowerCase()));
   window.__BG_ORDERS = orders;
   window.__BG_REM = [...reminders, ...verified];
   BG_CURRENT_FILTER = '';
@@ -374,6 +381,7 @@ PAGES['bg-dashboard'] = async (el) => {
       ${pendingChanges.map(c => renderBGPendingChangeCard(c)).join('')}
     </div>` : ''}
 
+    ${bgChans.length && channels ? `<p class="muted">Additional email recipients: ${bgExtras.size} · <a href="#" onclick="openBGRecipients('${bgChans[0]}');return false;">Manage in Company Settings</a></p>` : ''}
     ${ME.role === 'Admin' ? collapsiblePanel('bg-lead-days', 'Reminder Lead Times', `
       <p class="muted">How many days ahead the automatic scan (every 6 hours) alerts Finance. Customer emails are still sent only by Verify, then Send.</p>
       <div class="form-grid">
@@ -426,6 +434,15 @@ PAGES['bg-dashboard'] = async (el) => {
       <div id="bg-table-wrap">${bgListHTML()}</div>
     `)}`;
   bgPrefill();
+};
+// Opens Company Settings with the channel card's Extra Recipients box expanded and in view.
+window.openBGRecipients = async (channel) => {
+  await navigate('company-settings');
+  const box = document.getElementById(`ecx-${channel}-in`);
+  if (!box) return;
+  for (let el = box.closest('.collapsed'); el; el = box.closest('.collapsed')) el.classList.remove('collapsed');
+  box.scrollIntoView({ block: 'center' });
+  box.focus({ preventScroll: true });
 };
 window.saveBGLeadDays = async () => {
   try {
