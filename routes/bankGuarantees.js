@@ -14,6 +14,7 @@ const { LIVE_BG_SQL, reminderDate } = require('../lib/bgStatus');
 const { parseEmailList, getBgLeadDays } = require('../lib/settings');
 const { resolveUploadPath } = require('../lib/paths');
 const { closeSoBgTodos } = require('../lib/soBgReminders');
+const { logBg, rs } = require('../lib/soHistory');
 const { makeUpload } = require('../lib/upload');
 const proof = require('../lib/proofAttachment');
 const uploadProof = makeUpload('attachments', 15);
@@ -92,6 +93,10 @@ function cleanReminderEmail(f) {
 function fillBlankClientEmail(bgId) {
   db.prepare(`UPDATE clients SET email = (SELECT reminder_email FROM bank_guarantees WHERE id = ?)
     WHERE id = (SELECT client_id FROM bank_guarantees WHERE id = ?) AND TRIM(COALESCE(email, '')) = ''`).run(bgId, bgId);
+}
+function logBgIssued(bgId, userId) {
+  const bg = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(bgId);
+  logBg(userId, 'issued', bg, `${rs(bg.value)}, ${bg.issuing_bank || 'bank not entered'}, valid to ${formatDate(bg.validity_expiry)}`);
 }
 function saveBGContact(bgId, c) {
   db.prepare('UPDATE bank_guarantees SET customer_po_no = ?, customer_po_date = ?, reminder_email = ? WHERE id = ?')
@@ -187,6 +192,7 @@ router.post('/', canManage, (req, res) => {
       VALUES (?,?,'LEGACY',0,NULL,?,?,?,?,?,?,?,?,?,?)
     `).run(bg_no || null, bg_type, issuing_bank || null, client.name, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id, manualRef, client.id);
     saveBGContact(info.lastInsertRowid, contact);
+    logBgIssued(info.lastInsertRowid, req.user.id);
     return res.json({ id: info.lastInsertRowid });
   }
   if (!validity_expiry) return res.status(400).json({ error: 'validity_expiry is required' });
@@ -199,6 +205,7 @@ router.post('/', canManage, (req, res) => {
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(bg_no || null, bg_type, order_type, order_id, ctx.projectId, issuing_bank || null, ctx.partyName, Number(value) || 0, issue_date || null, validity_expiry, claim_expiry || null, milestone_link || null, req.user.id, ctx.clientId || null);
   saveBGContact(info.lastInsertRowid, contact);
+  logBgIssued(info.lastInsertRowid, req.user.id);
   res.json({ id: info.lastInsertRowid });
 });
 
@@ -229,9 +236,11 @@ router.patch('/:id', canManage, uploadProof.single('file'), async (req, res) => 
     })();
     // A released BG has nothing left to remind about; leaving these open kept it in Pending Reminders and the tile count.
     db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ? WHERE bg_id = ? AND status IN ('PendingReview','Verified')`).run(req.user.id, localDateTimeStr(), req.params.id);
+    logBg(req.user.id, 'closed', bg, `released on ${formatDate(releaseDate)}`);
   } else {
     proof.discard(req.file);
     db.prepare(`UPDATE bank_guarantees SET status = ? WHERE id = ?`).run(status, req.params.id);
+    if (status !== bg.status) logBg(req.user.id, 'status_changed', bg, `${bg.status} → ${status}`);
   }
   res.json({ ok: true });
 });
@@ -271,7 +280,14 @@ function bgHasActivity(bgId) {
   ];
   return counts.some(n => n > 0);
 }
-function applyBGEdit(bgId, fields) {
+// "value ₹1 → ₹2, valid to a → b" for the fields an edit changes.
+function bgChanges(bg, fields) {
+  const show = { value: rs, validity_expiry: (v) => (v ? formatDate(v) : '-'), claim_expiry: (v) => (v ? formatDate(v) : '-') };
+  const label = { bg_no: 'BG number', issuing_bank: 'bank', value: 'value', validity_expiry: 'valid to', claim_expiry: 'claim by' };
+  return Object.entries(label).filter(([k]) => fields[k] !== undefined && String(fields[k] ?? '') !== String(bg[k] ?? ''))
+    .map(([k, l]) => `${l} ${(show[k] || ((v) => v || '-'))(bg[k])} → ${(show[k] || ((v) => v || '-'))(fields[k])}`).join(', ') || 'details updated';
+}
+function applyBGEdit(bgId, fields, userId, approved) {
   const existing = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(bgId);
   const sets = BG_EDIT_FIELDS.map(c => `${c}=?`).join(',');
   const values = BG_EDIT_FIELDS.map(c => (fields[c] !== undefined ? fields[c] : existing[c]));
@@ -282,6 +298,10 @@ function applyBGEdit(bgId, fields) {
     if (c) db.prepare('UPDATE bank_guarantees SET beneficiary = ? WHERE id = ?').run(c.name, bgId);
   }
   if (fields.reminder_email) fillBlankClientEmail(bgId);
+  const now = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(bgId);
+  const extended = existing.validity_expiry && now.validity_expiry > existing.validity_expiry;
+  logBg(userId, approved ? 'edit_approved' : extended ? 'extended' : 'edited', now, bgChanges(existing, fields));
+  if (approved && extended) logBg(userId, 'extended', now, `valid to ${formatDate(existing.validity_expiry)} → ${formatDate(now.validity_expiry)}`);
 }
 function canDeleteBG(bg) {
   return bg.status === 'Active' && !bgHasActivity(bg.id);
@@ -322,11 +342,12 @@ router.put('/:id', canManage, (req, res) => {
   }, 'value' in fields ? fields.value : undefined);
   if (dateErr) return res.status(400).json({ error: dateErr });
   if (req.user.role_name === 'Admin') {
-    applyBGEdit(existing.id, fields);
+    applyBGEdit(existing.id, fields, req.user.id);
     return res.json({ ok: true, applied: true });
   }
   db.prepare(`INSERT INTO bg_pending_changes (bg_id, change_type, proposed_fields, requested_by) VALUES (?,'Edit',?,?)`)
     .run(existing.id, JSON.stringify(fields), req.user.id);
+  logBg(req.user.id, 'edit_requested', existing, bgChanges(existing, fields));
   res.json({ ok: true, applied: false, message: 'Change submitted for approval - the Bank Guarantee stays as-is until an Admin reviews it.' });
 });
 
@@ -338,9 +359,11 @@ router.delete('/:id', canManage, (req, res) => {
   }
   if (req.user.role_name === 'Admin') {
     deleteBGCompletely(existing.id);
+    logBg(req.user.id, 'deleted', existing);
     return res.json({ ok: true, applied: true, deleted: true });
   }
   db.prepare(`INSERT INTO bg_pending_changes (bg_id, change_type, requested_by) VALUES (?,'Delete',?)`).run(existing.id, req.user.id);
+  logBg(req.user.id, 'edit_requested', existing, 'delete requested');
   res.json({ ok: true, applied: false, message: 'Delete request submitted for approval.' });
 });
 
@@ -384,12 +407,13 @@ router.post('/pending-changes/:id/approve', requireRole('Admin'), (req, res) => 
     // mark Approved afterward, so return here instead of falling through
     // to the shared "mark Approved" update below.
     deleteBGCompletely(change.bg_id);
+    logBg(req.user.id, 'deleted', bg, 'delete request approved');
     return res.json({ ok: true });
   }
   const bg = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(change.bg_id);
   if (!bg) return res.status(400).json({ error: 'This Bank Guarantee no longer exists.' });
   if (bg.status === 'Released') return res.status(400).json({ error: 'This Bank Guarantee has since been released and is closed - reject this request instead.' });
-  applyBGEdit(change.bg_id, JSON.parse(change.proposed_fields || '{}'));
+  applyBGEdit(change.bg_id, JSON.parse(change.proposed_fields || '{}'), req.user.id, true);
   db.prepare(`UPDATE bg_pending_changes SET status='Approved', reviewed_by=?, reviewed_at=(datetime('now','localtime')) WHERE id=?`).run(req.user.id, change.id);
   res.json({ ok: true });
 });
@@ -399,6 +423,8 @@ router.post('/pending-changes/:id/reject', requireRole('Admin'), (req, res) => {
   if (change.status !== 'Pending') return res.status(400).json({ error: 'Already reviewed.' });
   db.prepare(`UPDATE bg_pending_changes SET status='Rejected', reviewed_by=?, reviewed_at=(datetime('now','localtime')), review_note=? WHERE id=?`)
     .run(req.user.id, (req.body && req.body.review_note) || null, change.id);
+  const rejected = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(change.bg_id);
+  if (rejected) logBg(req.user.id, 'edit_rejected', rejected, `${change.change_type} request rejected`);
   res.json({ ok: true });
 });
 
@@ -479,6 +505,7 @@ router.post('/reminders/:id/send-email', canManage, async (req, res) => {
   db.prepare(`UPDATE bg_reminder_log SET status = 'EmailSent', email_sent_to = ?, email_sent_at = ?, closed_for_date = ? WHERE id = ?`)
     .run(toAddress, localDateTimeStr(), reminderDate(bg, log.trigger_reason), req.params.id);
   db.prepare(`UPDATE bank_guarantees SET status = 'PendingRelease' WHERE id = ? AND status = 'Active'`).run(bg.id);
+  if (bg.status === 'Active') logBg(req.user.id, 'status_changed', bg, 'Active → PendingRelease (release reminder emailed to the customer)');
   res.json({ ok: true, sent: true, to: toAddress });
 });
 

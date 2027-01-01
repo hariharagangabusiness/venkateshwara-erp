@@ -16,6 +16,7 @@ const { recomputePoTermsStatus } = require('../lib/poTerms');
 const { getCompanySettings, getEmailChannel, getWorkflowChannel } = require('../lib/settings');
 const ANNEXURE_FIXED_CC = 'anand1917@venkateshwaraengineers.com';
 const { soLineDispatchableQty, dispatchItemRejectableQty, syncSalesOrderDispatchStatus, markFgDispatchApproved, reopenDispatchJobCards, soPendingExecution, soDispatchProgress, soLineDispatchedQty, SO_OPEN_STATUSES } = require('../lib/soItems');
+const { logSo: logSalesOrderEvent, termsChanges, bgPrefix, bgName, rs, soIdForBg } = require('../lib/soHistory');
 const { generateFgDispatchPdf, generateTransporterRequestPdf, generateCustomerCoveringLetterPdf, generateEnvelopePdf, assembleCustomerBundle } = require('../lib/fgDispatchPdf');
 const approvals = require('../lib/approvals');
 const { buildDownloadFilename } = require('../lib/downloadFilename');
@@ -149,10 +150,6 @@ function loadAnnexureData(salesOrder) {
   return { salesOrder, client, offer: offerView, items, techSpecs, boughtOut, annexures, gaDrawing, notes, internalNotes: salesOrder.internal_notes || null, company: getCompanySettings() };
 }
 
-// Order-history trail (GET /orders/:id/history): best-effort, never blocks the action it records.
-function logSalesOrderEvent(userId, action, orderId, details) {
-  try { db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)').run(userId, action, 'sales_order', Number(orderId), details); } catch (e) { /* ignore */ }
-}
 async function ensureAnnexureForOrder(salesOrder) {
   const data = loadAnnexureData(salesOrder);
   const annex = await generateAnnexureDocx(data);
@@ -589,6 +586,8 @@ router.put('/orders/:id', requireRole('Admin'), async (req, res) => {
   logSalesOrderEvent(req.user.id, 'order_edited', req.params.id, lineChanges.length
     ? `${lineChanges.join('; ')}.${orderTotalChange(order.id, order.order_value)} Reason: ${reason}`
     : `Order header edited by Admin.${orderTotalChange(order.id, order.order_value)}`);
+  const changedTerms = termsChanges(order, db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(order.id));
+  if (changedTerms) logSalesOrderEvent(req.user.id, 'terms_changed', order.id, changedTerms);
   require('../lib/soBgReminders').closeSoBgTodos(); // a cancelled order owes no ABG / PBG
   res.json({ ok: true });
 });
@@ -1064,7 +1063,7 @@ router.patch('/orders/:id/order-type', requirePermission('sales_order.manage'), 
 // needs from issue. Kept as a lightweight PATCH so it can be filled in any
 // time after order creation, not just at entry.
 router.patch('/orders/:id/commercial-terms', requirePermission('sales_order.manage'), (req, res) => {
-  const order = db.prepare('SELECT id, abg_amount, pbg_amount FROM sales_orders WHERE id = ?').get(req.params.id);
+  const order = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.id);
   if (!order) return res.status(404).json({ error: 'Not found' });
   const {
     promised_delivery_date, ld_percentage, ld_cap_percentage, ld_trigger_notes,
@@ -1088,6 +1087,8 @@ router.patch('/orders/:id/commercial-terms', requirePermission('sales_order.mana
   // Our own side of the terms just changed - re-check against whatever PO
   // is already on file rather than leaving a stale comparison in place.
   recomputePoTermsStatus(db, req.params.id);
+  const changed = termsChanges(order, db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(order.id));
+  if (changed) logSalesOrderEvent(req.user.id, 'terms_changed', order.id, changed);
   res.json({ ok: true });
 });
 
@@ -1192,7 +1193,7 @@ router.post('/orders/:id/po/accept-po-terms', requirePermission('sales_order.man
   `).run(order.id);
   const result = recomputePoTermsStatus(db, order.id);
   db.prepare(`INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)`)
-    .run(req.user.id, 'po_terms_accepted', 'sales_order', order.id, `Accepted customer PO ${order.po_number}'s terms as the order's own terms.`);
+    .run(req.user.id, 'po_terms_accepted', 'sales_order', order.id, `Accepted customer PO ${order.po_number}'s terms as the order's own terms. ${termsChanges(order, db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(order.id))}`.trim());
   res.json({ ok: true, ...result });
 });
 
@@ -1322,7 +1323,19 @@ const HISTORY_ACTION_LABELS = {
   po_terms_accepted: 'PO terms accepted', po_terms_mismatch_acknowledged: 'PO terms mismatch acknowledged',
   order_status_synced: 'Order status updated (FG dispatch approved)', dispatch_deleted: 'FG dispatch deleted',
   order_closed: 'Order closed by Admin (cleanup)',
+  terms_changed: 'Terms changed', dispatch_auto_approved: 'FG dispatch approved', dispatch_cancelled: 'FG dispatch cancelled', dispatch_emailed: 'FG dispatch emailed',
+  dispatch_recorded_historical: 'Historical dispatch recorded',
+  proforma_edited: 'Proforma invoice edited', proforma_received: 'Proforma payment received', proforma_cancelled: 'Proforma invoice cancelled', proforma_emailed: 'Proforma invoice emailed',
+  invoice_cancelled: 'Tax invoice cancelled', invoice_paid: 'Tax invoice paid', invoice_emailed: 'Tax invoice emailed',
+  approval_doc_added: 'Customer approval attached', approval_doc_removed: 'Customer approval removed',
+  order_confirmation_submitted: 'Order confirmation submitted', order_confirmation_approved: 'Order confirmation approved', order_confirmation_rejected: 'Order confirmation rejected', order_confirmation_unlocked: 'Order confirmation unlocked',
+  annexure_review_submitted: 'Annexure review submitted', annexure_review_approved: 'Annexure review approved', annexure_review_rejected: 'Annexure review rejected', annexure_review_unlocked: 'Annexure review unlocked', annexure_uploaded: 'Annexure uploaded',
 };
+for (const [p, n] of [['abg', 'ABG'], ['pbg', 'PBG']]) {
+  Object.entries({ reminder_raised: 'reminder raised', reminder_emailed: 'reminder emailed', reminder_email_failed: 'reminder email failed', issued: 'issued', extended: 'extended',
+    edited: 'edited', edit_requested: 'change requested', edit_approved: 'change approved', edit_rejected: 'change rejected', status_changed: 'status changed', closed: 'released / closed', deleted: 'deleted' })
+    .forEach(([k, v]) => { HISTORY_ACTION_LABELS[`${p}_${k}`] = `${n} ${v}`; });
+}
 router.get('/orders/:id/history', (req, res) => {
   const order = db.prepare('SELECT * FROM sales_orders WHERE id = ?').get(req.params.id);
   if (!order) return res.status(404).json({ error: 'Not found' });
@@ -1331,29 +1344,46 @@ router.get('/orders/:id/history', (req, res) => {
   const creator = order.created_by ? db.prepare('SELECT full_name FROM users WHERE id = ?').get(order.created_by) : null;
   const offer = db.prepare('SELECT offer_no, version FROM offers WHERE sales_order_id = ?').get(order.id);
   add(order.order_date, 'Order created', creator && creator.full_name, offer ? 'Confirmed from offer ' + offer.offer_no + (offer.version > 1 ? ' (v' + offer.version + ')' : '') : 'Created directly (no linked offer).');
-  db.prepare(`SELECT al.action, al.details, al.created_at, u.full_name FROM audit_log al LEFT JOIN users u ON u.id = al.user_id
-    WHERE al.entity_type = 'sales_order' AND al.entity_id = ?`).all(order.id)
-    .forEach(a => add(a.created_at, HISTORY_ACTION_LABELS[a.action] || a.action, a.full_name,
-      a.action === 'email_annexure_to_hods' ? 'Sent to: ' + a.details : canViewSoAmounts(req.user) ? a.details : maskSoHistory(a.details)));
+  // Review steps already in audit_log are not repeated from the review row's own (latest-round) columns.
+  const logged = new Set(db.prepare(`SELECT action || '|' || substr(created_at, 1, 16) AS k FROM audit_log WHERE entity_type = 'sales_order' AND entity_id = ?`).all(order.id).map(r => r.k));
   const by = (id) => (id ? (db.prepare('SELECT full_name FROM users WHERE id = ?').get(id) || {}).full_name : null);
   for (const [tbl, label] of [['annexure_reviews', 'Annexure review'], ['order_confirmations', 'Order confirmation']]) {
     const r = db.prepare('SELECT * FROM ' + tbl + ' WHERE sales_order_id = ?').get(order.id);
     if (!r) continue;
-    add(r.submitted_at, label + ' submitted', by(r.submitted_by));
-    add(r.approved_at, label + ' approved', by(r.approved_by));
-    add(r.unlocked_at, label + ' unlocked', by(r.unlocked_by));
-    if (r.rejection_reason) add(r.updated_at, label + ' rejected', null, r.rejection_reason);
+    const key = tbl === 'annexure_reviews' ? 'annexure_review' : 'order_confirmation';
+    const once = (when, step, who, text) => { if (when && !logged.has(`${key}_${step}|${String(when).slice(0, 16)}`)) add(when, `${label} ${step}`, who, text); };
+    once(r.submitted_at, 'submitted', by(r.submitted_by));
+    if (r.status !== 'Rejected') once(r.approved_at, 'approved', by(r.approved_by));
+    once(r.unlocked_at, 'unlocked', by(r.unlocked_by));
+    if (r.status === 'Rejected' && r.rejection_reason && !r.unlocked_at) once(r.approved_at || r.updated_at, 'rejected', by(r.approved_by), r.rejection_reason);
   }
   const linked = [
-    ['proforma_invoices', 'proforma_no', 'proforma_date', 'Proforma invoice'], ['fg_dispatches', 'dispatch_no', 'created_at', 'FG dispatch'],
+    ['proforma_invoices', 'proforma_no', 'proforma_date', 'Proforma invoice'], ['fg_dispatches', 'dispatch_no', 'created_at', 'FG dispatch'], ['sales_invoices', 'invoice_no', 'invoice_date', 'Tax invoice'],
     ['sale_rejection_mrns', 'mrn_no', 'created_at', 'Sale rejection MRN'], ['sales_returns', 'return_no', 'created_at', 'Sales return'],
   ];
   for (const [tbl, noCol, dateCol, label] of linked) {
     db.prepare('SELECT ' + noCol + ' as no, ' + dateCol + ' as at, status, created_by FROM ' + tbl + ' WHERE sales_order_id = ?').all(order.id)
       .forEach(r => add(r.at, label + ' created', by(r.created_by), r.no + ' - ' + (r.status || '')));
   }
+  // Dispatch approvals come from the approval engine's own trail, so older orders show them too.
+  db.prepare(`SELECT fd.dispatch_no, aa.action, aa.comment, aa.acted_at, u.full_name, ap.status = 'Approved' AND aa.id = (SELECT MAX(x.id) FROM approval_actions x WHERE x.approval_id = ap.id AND x.action = 'Approved') AS final
+    FROM fg_dispatches fd JOIN approvals ap ON ap.id = fd.approval_id
+    JOIN approval_actions aa ON aa.approval_id = fd.approval_id LEFT JOIN users u ON u.id = aa.actor_user_id
+    WHERE fd.sales_order_id = ? AND aa.action IN ('Approved', 'Rejected', 'InfoRequested')`).all(order.id)
+    .forEach(a => add(a.acted_at, 'FG dispatch ' + (a.action === 'InfoRequested' ? 'information requested' : a.action === 'Rejected' ? 'rejected' : a.final ? 'approved' : 'approval step passed'), a.full_name, a.dispatch_no + (a.comment ? ' - ' + a.comment : '')));
+  db.prepare(`SELECT al.action, al.details, al.created_at, u.full_name FROM audit_log al LEFT JOIN users u ON u.id = al.user_id
+    WHERE al.entity_type = 'sales_order' AND al.entity_id = ?`).all(order.id)
+    .forEach(a => add(a.created_at, HISTORY_ACTION_LABELS[a.action] || a.action, a.full_name || (a.action.includes('_reminder_') ? 'System' : null),
+      a.action === 'email_annexure_to_hods' ? 'Sent to: ' + a.details : a.details));
+  // BGs on file from before History logged them.
+  db.prepare(`SELECT * FROM bank_guarantees WHERE order_type IN ('SO', 'LEGACY')`).all().filter(bg => soIdForBg(bg) === order.id).forEach(bg => {
+    const p = bgPrefix(bg), label = p.toUpperCase();
+    const has = (suffix) => db.prepare(`SELECT 1 FROM audit_log WHERE entity_type = 'sales_order' AND entity_id = ? AND action = ? AND details LIKE ?`).get(order.id, `${p}_${suffix}`, `%(BG record ${bg.id})%`);
+    if (!has('issued')) add(bg.created_at, label + ' issued', by(bg.created_by), `${bgName(bg)}: ${rs(bg.value)}, valid to ${bg.validity_expiry ? formatDate(bg.validity_expiry) : '-'}`);
+    if (bg.released_at && !has('closed')) add(bg.released_at, label + ' released / closed', by(bg.released_by), bgName(bg));
+  });
   ev.sort((a, b) => String(a.when).localeCompare(String(b.when)));
-  res.json(ev);
+  res.json(canViewSoAmounts(req.user) ? ev : ev.map(e => ({ ...e, details: maskSoHistory(e.details) })));
 });
 
 // Backfill / regenerate: for orders created before this feature existed, or
@@ -1577,7 +1607,10 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
   // threshold) and never calls the status hook - without this the dispatch
   // would sit PendingApproval forever with an already-Approved approval.
   const autoApproved = db.prepare('SELECT status FROM approvals WHERE id = ?').get(approvalId).status === 'Approved';
-  if (autoApproved) markFgDispatchApproved(dispatchId, req.user.id);
+  if (autoApproved) {
+    markFgDispatchApproved(dispatchId, req.user.id);
+    logSalesOrderEvent(req.user.id, 'dispatch_auto_approved', so.id, `${dispatchNo}: no approval step applied.`);
+  }
   res.json({ id: dispatchId, dispatch_no: dispatchNo, status: autoApproved ? 'Dispatched' : 'PendingApproval' });
 });
 function dispatchBundle(id) {
@@ -1613,6 +1646,7 @@ router.post('/dispatches/:id/cancel', requirePermission('sales_order.manage'), (
   if (dispatch.approval_id) {
     db.prepare(`UPDATE approvals SET status = 'Cancelled' WHERE id = ? AND status IN ('Pending', 'InfoRequested')`).run(dispatch.approval_id);
   }
+  logSalesOrderEvent(req.user.id, 'dispatch_cancelled', dispatch.sales_order_id, dispatch.dispatch_no);
   res.json({ ok: true });
 });
 // Admin-only hard delete of an FG dispatch in ANY status (2026-11-27). Refused while anything downstream still points at it
@@ -2051,6 +2085,7 @@ router.post('/dispatches/:id/send-email', requirePermission('sales_order.manage'
       db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
         .run(req.user.id, 'dispatch_emailed', 'fg_dispatch', bundle.dispatch.id, `${localDateTimeStr()} - to ${to.join(', ')}${cc.length ? '; cc ' + cc.join(', ') : ''}; subject "${subject}"; attached: ${names.join('; ') || 'none'}`);
     })();
+    logSalesOrderEvent(req.user.id, 'dispatch_emailed', bundle.dispatch.sales_order_id, `${bundle.dispatch.dispatch_no} documents emailed to the customer.`);
     res.json({ ok: true });
   } catch (e) {
     console.error(e);

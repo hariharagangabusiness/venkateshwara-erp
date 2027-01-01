@@ -15,6 +15,7 @@ const { compressUploadedImageFile } = require('../lib/imageCompress');
 const dispatchTrucks = require('../lib/dispatchTrucks');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { PDFDocument } = require('pdf-lib');
+const { logSo } = require('../lib/soHistory');
 const router = express.Router();
 router.use(authRequired);
 
@@ -137,9 +138,12 @@ router.post('/:entityType/:entityId', upload.single('file'), async (req, res) =>
   // A Bill of Entry upload against a Foreign Payment is exactly the event the
   // FP_BOE_DUE system To-Do (lib/foreignPaymentBoeScan.js) exists to wait for.
   if (entityType === 'foreign_payment' && documentType === 'BillOfEntry') autoCompleteSystemTodos('FP_BOE_DUE', entityId);
+  if (entityType === 'sales_order' && SO_APPROVAL_TAGS.has(documentType)) logSo(req.user.id, 'approval_doc_added', entityId, approvalDocText(documentType, req.file.originalname));
   if (documentType === 'approved_ga_drawing') await refreshAnnexure(entityId);
   res.json({ id: info.lastInsertRowid, file_path: filePath, document_type: documentType });
 });
+
+const approvalDocText = (type, name) => `${type === 'approved_ga_drawing' ? 'Approved GA drawing' : 'Approval email'}: ${name}`;
 
 router.delete('/:id', async (req, res) => {
   const row = db.prepare('SELECT * FROM attachments WHERE id = ?').get(req.params.id);
@@ -148,6 +152,7 @@ router.delete('/:id', async (req, res) => {
   const approval = row.entity_type === 'sales_order' && SO_APPROVAL_TAGS.has(row.document_type);
   if (approval && !hasPermission(req.user, 'sales_order.manage')) return res.status(403).json({ error: 'You do not have permission to remove customer approval documents.' });
   db.prepare('DELETE FROM attachments WHERE id = ?').run(row.id);
+  if (approval) logSo(req.user.id, 'approval_doc_removed', row.entity_id, approvalDocText(row.document_type, row.original_name));
   if (approval && row.document_type === 'approved_ga_drawing') await refreshAnnexure(row.entity_id);
   res.json({ ok: true });
 });

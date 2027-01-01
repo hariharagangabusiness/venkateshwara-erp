@@ -13,6 +13,7 @@ const { generateFocAnnexurePdf } = require('../lib/focAnnexurePdf');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { getCompanySettings, getPaidVia } = require('../lib/settings');
 const { soBgEvent, hasBg } = require('../lib/soBgReminders');
+const { logSo, rs } = require('../lib/soHistory');
 const { loadOpexSummary, buildOpexXlsx, buildOpexPptx } = require('../lib/opexSummary');
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
 const { sendMail } = require('../lib/mailer');
@@ -646,6 +647,7 @@ router.post('/invoices/:id/cancel', requirePermission('sales_order.manage'), (re
   if (!inv) return res.status(404).json({ error: 'Not found' });
   if (inv.status === 'Paid') return res.status(400).json({ error: 'This invoice has already been marked Paid and cannot be cancelled - reverse the payment first if it was in error.' });
   db.prepare(`UPDATE sales_invoices SET status = 'Cancelled' WHERE id = ?`).run(inv.id);
+  logSo(req.user.id, 'invoice_cancelled', inv.sales_order_id, inv.invoice_no);
   res.json({ ok: true });
 });
 
@@ -653,6 +655,7 @@ router.post('/invoices/:id/mark-paid', requirePermission('sales_order.manage', '
   const inv = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(req.params.id);
   if (!inv) return res.status(404).json({ error: 'Not found' });
   db.prepare(`UPDATE sales_invoices SET status = 'Paid' WHERE id = ?`).run(inv.id);
+  logSo(req.user.id, 'invoice_paid', inv.sales_order_id, `${inv.invoice_no}: ${rs(inv.total_value)}`);
   try {
     db.prepare(`
       INSERT INTO finance_ledger (type, reference_table, reference_id, amount, direction, description, created_by)
@@ -687,6 +690,7 @@ router.post('/invoices/:id/email', requirePermission('sales_order.manage'), requ
       attachments: [{ filename: attachmentName, content: pdfBuffer }],
       ...getDepartmentEmailIdentity('Sales'),
     });
+    if (result.sent) logSo(req.user.id, 'invoice_emailed', inv.sales_order_id, `${inv.invoice_no} emailed to the customer.`);
     if (result.sent) return res.json({ ok: true, sent: true, to: toAddress });
     return res.json({ ok: false, sent: false, message: result.reason });
   } catch (e) {
@@ -1437,6 +1441,7 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), re
     if (milestone) db.prepare(`UPDATE payment_milestones SET status = 'Invoiced' WHERE id = ?`).run(milestone.id);
   });
   tx();
+  logSo(req.user.id, 'proforma_edited', pf.sales_order_id, pf.proforma_no);
   soBgEvent(pf.sales_order_id); // a Draft can be switched to Advance here
   res.json({ ok: true });
 });
@@ -1446,6 +1451,7 @@ router.post('/proforma-invoices/:id/mark-received', requirePermission('sales_ord
   if (!pf) return res.status(404).json({ error: 'Not found' });
   if (pf.status === 'Received' || pf.status === 'Cancelled') return res.status(400).json({ error: `This proforma is already ${pf.status}.` });
   db.prepare(`UPDATE proforma_invoices SET status = 'Received' WHERE id = ?`).run(pf.id);
+  logSo(req.user.id, 'proforma_received', pf.sales_order_id, `${pf.proforma_no}: ${rs(proformaDue(pf))}`);
   if (pf.milestone_id) db.prepare(`UPDATE payment_milestones SET status = 'Received' WHERE id = ?`).run(pf.milestone_id);
   try {
     db.prepare(`
@@ -1460,6 +1466,7 @@ router.post('/proforma-invoices/:id/cancel', requirePermission('sales_order.mana
   if (!pf) return res.status(404).json({ error: 'Not found' });
   if (pf.status === 'Received') return res.status(400).json({ error: 'This proforma has already been marked Received and cannot be cancelled.' });
   db.prepare(`UPDATE proforma_invoices SET status = 'Cancelled' WHERE id = ?`).run(pf.id);
+  logSo(req.user.id, 'proforma_cancelled', pf.sales_order_id, pf.proforma_no);
   if (pf.milestone_id) db.prepare(`UPDATE payment_milestones SET status = 'Pending' WHERE id = ? AND status = 'Invoiced'`).run(pf.milestone_id);
   res.json({ ok: true });
 });
@@ -1491,6 +1498,7 @@ router.post('/proforma-invoices/:id/email', requirePermission('sales_order.manag
       attachments: [{ filename: attachmentName, content: pdfBuffer }],
       ...getDepartmentEmailIdentity('Sales'),
     });
+    if (result.sent) logSo(req.user.id, 'proforma_emailed', pf.sales_order_id, `${pf.proforma_no} emailed to the customer.`);
     if (result.sent) return res.json({ ok: true, sent: true, to: toAddress });
     return res.json({ ok: false, sent: false, message: result.reason });
   } catch (e) {

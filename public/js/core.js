@@ -268,8 +268,8 @@ async function refreshNotificationBell() {
   const el = document.getElementById('bell-count');
   if (el) { el.textContent = n; el.style.display = n ? '' : 'none'; }
 }
-const NOTIFICATION_LINKS = { PR_REJECTED: 'purchase-requests', PR_CANCELLED: 'purchase-requests', PR_LINE_CANCELLED: 'purchase-requests', PO_REVOKED: 'purchase-orders' };
-const NOTIFICATION_LINK_LABELS = { 'purchase-requests': 'Purchase Requests', 'purchase-orders': 'Purchase Orders' };
+const NOTIFICATION_LINKS = { PR_REJECTED: 'purchase-requests', PR_CANCELLED: 'purchase-requests', PR_LINE_CANCELLED: 'purchase-requests', PO_REVOKED: 'purchase-orders', SO_BG_DUE: 'orders' };
+const NOTIFICATION_LINK_LABELS = { 'purchase-requests': 'Purchase Requests', 'purchase-orders': 'Purchase Orders', orders: 'Sales Orders' };
 function notificationListHTML() {
   if (!NOTIFICATIONS.length) return '<div class="empty">No notifications.</div>';
   return `<div style="display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto;">${NOTIFICATIONS.map(n => `
