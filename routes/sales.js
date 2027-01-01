@@ -1333,7 +1333,7 @@ const HISTORY_ACTION_LABELS = {
 };
 for (const [p, n] of [['abg', 'ABG'], ['pbg', 'PBG']]) {
   Object.entries({ reminder_raised: 'reminder raised', reminder_emailed: 'reminder emailed', reminder_email_failed: 'reminder email failed', issued: 'issued', extended: 'extended',
-    edited: 'edited', edit_requested: 'change requested', edit_approved: 'change approved', edit_rejected: 'change rejected', status_changed: 'status changed', closed: 'released / closed', deleted: 'deleted' })
+    edited: 'edited', edit_requested: 'change requested', edit_approved: 'change approved', edit_rejected: 'change rejected', claim_dismissed: 'claim action dismissed', status_changed: 'status changed', closed: 'released / closed', deleted: 'deleted' })
     .forEach(([k, v]) => { HISTORY_ACTION_LABELS[`${p}_${k}`] = `${n} ${v}`; });
 }
 router.get('/orders/:id/history', (req, res) => {

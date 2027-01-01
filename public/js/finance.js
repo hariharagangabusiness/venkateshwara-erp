@@ -351,24 +351,42 @@ PAGES['bg-dashboard'] = async (el) => {
   window.__BG_ORDERS = orders;
   window.__BG_REM = [...reminders, ...verified];
   BG_CURRENT_FILTER = '';
+  BG_TILE = '';
+  window.__BG_TILES = summary.tiles;
   window.__BG_ALL = bgs;
   el.innerHTML = `
-    <div class="cards">
-      <div class="card"><div class="num">${summary.live_count}</div><div class="label">Live Bank Guarantees</div></div>
-      <div class="card"><div class="num">₹${fmt(summary.live_value)}</div><div class="label">Total Live Value</div></div>
-      <div class="card"><div class="num">${summary.expiring_30d}</div><div class="label">Expiring in 30 Days</div></div>
-      <div class="card"><div class="num">${summary.overdue_count}</div><div class="label">Expired / Overdue</div></div>
-      <div class="card"><div class="num">${summary.pending_reminders}</div><div class="label">Pending Reminders</div></div>
-      <div class="card"><div class="num">${summary.claim_expiry_alerts}</div><div class="label">Claim Expiry Alerts (${summary.lead_days.claim_days}-day)</div></div>
-      <div class="card"><div class="num">${summary.claim_compliance_rate === null ? '-' : summary.claim_compliance_rate + '%'}</div><div class="label">Claim Task On-Time Rate</div></div>
-    </div>
+    <div class="cards">${[
+      ['live', summary.tiles.live.length, 'Live Bank Guarantees'],
+      ['value', '₹' + fmt(summary.live_value), 'Total Live Value'],
+      ['expiring', summary.tiles.expiring.length, `Expiring in ${summary.lead_days.expiry_days} Days`],
+      ['overdue', summary.tiles.overdue.length, 'Expired / Overdue'],
+      ['reminders', summary.tiles.reminders.length, 'Pending Reminders'],
+      ['claim', summary.tiles.claim.length, 'Claim Actions'],
+      ['ontime', summary.claim_compliance_rate === null ? '-' : summary.claim_compliance_rate + '%', 'Claim Task On-Time Rate'],
+    ].map(([key, num, label]) => `<div class="card" id="bgt-${key}" role="button" tabindex="0" aria-pressed="false" data-label="${esc(label)}" onclick="bgTile('${key}')"
+        onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();bgTile('${key}');}"><div class="num">${num}</div><div class="label">${label}</div></div>`).join('')}</div>
+    <div id="bg-tile-bar" style="display:none;margin:-12px 0 16px;gap:10px;align-items:center;flex-wrap:wrap;">
+      <span class="muted" id="bg-tile-text"></span><button class="btn small outline" type="button" onclick="bgTile('')">Clear Filter / Show All</button></div>
 
-    ${summary.finance_todos && summary.finance_todos.length ? `
-    ${collapsiblePanel('bg-claim-tasks', 'Finance Team - Claim Filing Tasks', `
-      <p class="muted">High-priority To-Dos auto-raised for the Finance HOD when a BG's claim-filing deadline is within ${summary.lead_days.claim_days} days - full detail and status updates on the To-Do List page.</p>
-      ${tableHTML(['Task', 'Assigned To', 'Target Date', 'Status'], summary.finance_todos, t => `
-        <tr><td>${esc(t.brief_description)}</td><td>${esc(t.assigned_to_name)}</td><td>${deliveryBadge(t.target_date)}</td><td>${badge(t.status)}</td></tr>`)}
-    `)}` : ''}
+    ${collapsiblePanel('bg-claim-actions', `Claim Actions (${summary.claim_actions.length})`, summary.claim_actions.length ? `
+      <p class="muted">Bank Guarantees with a claim deadline still to be dealt with. Releasing the BG, extending the claim date or dismissing with a note closes the item and its To-Do.</p>
+      ${tableHTML(['BG No', 'Customer', 'Claim By', 'To-Do', 'Status', 'Action'], summary.claim_actions, c => `
+        <tr><td>${esc(c.bg_no)}</td><td>${esc(c.party) || '-'}</td><td>${deliveryBadge(c.claim_expiry)}</td>
+        <td>${c.assigned_to_name ? `${esc(c.assigned_to_name)}, due ${fmtDMY(c.todo_due)}` : '<span class="muted">-</span>'}</td>
+        <td>${c.reminder_status ? badge(c.reminder_status) : '<span class="muted">-</span>'}${c.awaiting_approval ? ' <span class="badge Pending">awaiting approval</span>' : ''}</td>
+        <td>${actionButtonsCell(`
+          ${c.reminder_status === 'PendingReview' ? `<button class="btn small" onclick="verifyBGReminder(${c.reminder_id})">Verify</button>` : ''}
+          <button class="btn small outline" onclick="openEditBG(${c.bg_id})">Extend Date</button>
+          <button class="btn small outline" onclick="releaseBG(${c.bg_id})">Mark Released</button>
+          <button class="btn small outline" onclick="dismissBGClaim(${c.bg_id})">Dismiss</button>
+        `)}</td></tr>`)}` : '<p class="muted">No pending claim actions.</p>')}
+
+    <div id="bg-claim-history" style="display:none;"><div class="panel"><h3>Claim Tasks counted in the On-Time Rate (${summary.claim_history.length})</h3>
+      <p class="muted">Completed or past-due claim To-Dos. One that is open and not yet due is not counted.</p>
+      ${summary.claim_history.length ? tableHTML(['Task', 'Assigned To', 'Target Date', 'Completed', 'Result', 'Last Note'], summary.claim_history, t => `
+        <tr><td>${esc(t.brief_description)}</td><td>${esc(t.assigned_to_name)}</td><td>${fmtDMY(t.target_date)}</td><td>${t.completed_at ? fmtDMY(t.completed_at) : '-'}</td>
+        <td>${t.on_time ? '<span class="badge active">On time</span>' : '<span class="badge Rejected">Late</span>'}</td><td>${esc(t.last_note) || '-'}</td></tr>`) : '<p class="muted">Nothing to count yet.</p>'}
+    </div></div>
 
     ${(reminders.length || verified.length) ? `
     ${collapsiblePanel('bg-pending-reminders', 'Pending Reminders', `
@@ -587,7 +605,7 @@ function bgReminderTableHTML() {
       ${r.status === 'PendingReview' ? `<button class="btn small" onclick="verifyBGReminder(${r.id})">Verify</button>` : ''}
       ${r.status === 'Verified' && r.recipient_email ? `<button class="btn small green" onclick="sendBGReminderEmail(${r.id})">Send Reminder Email</button>` : ''}
       ${!r.recipient_email ? `<span class="badge Rejected">No email</span> <button class="btn small" onclick="openEditBG(${r.bg_id})">Edit</button>` : ''}
-      <button class="btn small outline" onclick="dismissBGReminder(${r.id})">Dismiss</button>
+      <button class="btn small outline" onclick="${r.trigger_reason === 'ClaimExpiryApproaching' ? `dismissBGClaim(${r.bg_id})` : `dismissBGReminder(${r.id})`}">Dismiss</button>
     `)}</td></tr>`,
   html => { document.getElementById('bg-rem-wrap').innerHTML = html; });
 }
@@ -669,6 +687,28 @@ window.exportBGAttachments = () => {
   downloadTemplateFile('/bg/export-attachments', 'bg-attachments-export.tar.gz');
 };
 let BG_CURRENT_FILTER = '';
+// The clicked summary tile ('' = none). List tiles narrow the list below, on top of the type tab and the search box.
+let BG_TILE = '';
+const BG_LIST_TILES = ['live', 'value', 'expiring', 'overdue'];
+window.bgTile = (key) => {
+  BG_TILE = key === BG_TILE ? '' : key;
+  document.querySelectorAll('[id^="bgt-"]').forEach(c => { const on = c.id === 'bgt-' + BG_TILE; c.classList.toggle('active', on); c.setAttribute('aria-pressed', on); });
+  document.getElementById('bg-tile-bar').style.display = BG_TILE ? 'flex' : 'none';
+  document.getElementById('bg-claim-history').style.display = BG_TILE === 'ontime' ? '' : 'none';
+  bgRenderList();
+  if (!BG_TILE) return;
+  document.getElementById('bg-tile-text').textContent = 'Showing: ' + document.getElementById('bgt-' + BG_TILE).dataset.label;
+  const panel = { reminders: 'bg-pending-reminders', claim: 'bg-claim-actions', ontime: null }[BG_TILE];
+  const panelKey = BG_LIST_TILES.includes(BG_TILE) ? 'bg-list' : panel;
+  const target = panelKey ? document.getElementById('cp-' + panelKey) : document.getElementById('bg-claim-history');
+  if (!target) { document.getElementById('bg-tile-text').textContent += ' - nothing pending.'; return; }
+  if (target.classList.contains('collapsed')) toggleCollapsiblePanel(panelKey);
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
+window.dismissBGClaim = (bgId) => openRejectReasonModal('Dismiss claim action', true, async (note) => {
+  await api(`/bg/${bgId}/claim-dismiss`, { method: 'POST', body: JSON.stringify({ note }) });
+  navigate('bg-dashboard');
+}, { label: 'Note (for example: claim lodged with the bank)', button: 'Dismiss' });
 // The one definition of which BGs the list shows: the active tab, then the search box. The tabs, the column picker,
 // the search box and the first render all go through it.
 function bgSearchText(bg) {
@@ -677,7 +717,9 @@ function bgSearchText(bg) {
     status, status.replace(/([a-z])([A-Z])/g, '$1 $2')].filter(Boolean).join(' ');
 }
 function bgVisibleRows() {
-  const all = window.__BG_ALL || [], f = BG_CURRENT_FILTER, q = listQuery('bg-list');
+  const f = BG_CURRENT_FILTER, q = listQuery('bg-list');
+  const ids = BG_LIST_TILES.includes(BG_TILE) ? new Set(window.__BG_TILES[BG_TILE]) : null;
+  const all = (window.__BG_ALL || []).filter(b => !ids || ids.has(b.id));
   const tab = !f ? all : (f === 'PendingRelease' ? all.filter(b => b.status === 'PendingRelease') : all.filter(b => b.bg_type === f));
   return q ? tab.filter(b => listMatches(q, bgSearchText(b))) : tab;
 }

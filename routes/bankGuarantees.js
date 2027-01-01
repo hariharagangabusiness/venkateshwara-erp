@@ -17,6 +17,7 @@ const { closeSoBgTodos } = require('../lib/soBgReminders');
 const { logBg, rs } = require('../lib/soHistory');
 const { makeUpload } = require('../lib/upload');
 const proof = require('../lib/proofAttachment');
+const { closeClaimTodo } = require('../lib/bgReminderScan');
 const uploadProof = makeUpload('attachments', 15);
 const RELEASE_PROOF_MISSING = 'Warning: Release proof document is not attached. Please attach the bank release letter/proof (PDF or image) before marking as Released.';
 const router = express.Router();
@@ -141,30 +142,44 @@ router.get('/', canView, (req, res) => {
   res.json(rows);
 });
 
+// Every tile is a list of ids (the count is its length), so the dashboard filters with exactly what it counted.
 router.get('/summary', canView, (req, res) => {
   const today = localDateStr();
-  const in30 = localDateStr(new Date(Date.now() + 30 * 86400000));
-  const totals = db.prepare(`SELECT COUNT(*) as live_count, COALESCE(SUM(value),0) as live_value FROM bank_guarantees WHERE status IN ${LIVE_BG_SQL}`).get();
-  const expiring = db.prepare(`SELECT COUNT(*) as c FROM bank_guarantees WHERE status IN ${LIVE_BG_SQL} AND validity_expiry <= ? AND validity_expiry >= ?`).get(in30, today);
-  const overdue = db.prepare(`SELECT COUNT(*) as c FROM bank_guarantees WHERE status IN ${LIVE_BG_SQL} AND (validity_expiry < ? OR (claim_expiry IS NOT NULL AND claim_expiry != '' AND claim_expiry < ?))`).get(today, today);
+  const lead = getBgLeadDays();
+  const until = localDateStr(new Date(Date.now() + lead.expiry_days * 86400000));
+  const ids = (where, ...p) => db.prepare(`SELECT id FROM bank_guarantees WHERE status IN ${LIVE_BG_SQL} AND ${where}`).all(...p).map(r => r.id);
+  const live = ids('1=1');
+  const totals = db.prepare(`SELECT COALESCE(SUM(value),0) as live_value FROM bank_guarantees WHERE status IN ${LIVE_BG_SQL}`).get();
+  const expiring = ids('validity_expiry >= ? AND validity_expiry <= ?', today, until);
+  const overdue = ids("(validity_expiry < ? OR (claim_expiry IS NOT NULL AND claim_expiry != '' AND claim_expiry < ?))", today, today);
   // Same rows the Pending Reminders panel lists (PendingReview + Verified, live BGs only).
-  const pendingReminders = db.prepare(`SELECT COUNT(*) as c FROM bg_reminder_log rl JOIN bank_guarantees bg ON bg.id = rl.bg_id WHERE rl.status IN ('PendingReview','Verified') AND bg.status IN ${LIVE_BG_SQL}`).get();
-  // MGMT dashboard additions - claim-expiry compliance (see lib/bgReminderScan.js).
-  const claimAlerts = db.prepare(`SELECT COUNT(*) as c FROM bg_reminder_log rl JOIN bank_guarantees bg ON bg.id = rl.bg_id WHERE rl.trigger_reason = 'ClaimExpiryApproaching' AND rl.status IN ('PendingReview','Verified') AND bg.status IN ${LIVE_BG_SQL}`).get();
-  const financeTodos = db.prepare(`
-    SELECT t.id, t.brief_description, t.target_date, t.status, u.full_name as assigned_to_name
+  const reminders = db.prepare(`SELECT rl.id FROM bg_reminder_log rl JOIN bank_guarantees bg ON bg.id = rl.bg_id WHERE rl.status IN ('PendingReview','Verified') AND bg.status IN ${LIVE_BG_SQL}`).all().map(r => r.id);
+  // One row per live BG with a claim reminder still open, or a claim To-Do still open.
+  const openTodo = db.prepare(`SELECT t.target_date, t.status, u.full_name FROM todos t LEFT JOIN users u ON u.id = t.assigned_to
+    WHERE t.source_type = 'BG_CLAIM_EXPIRY' AND t.source_id = ? AND t.status != 'Completed' ORDER BY t.id DESC`);
+  const openReminder = db.prepare(`SELECT id, status FROM bg_reminder_log WHERE bg_id = ? AND trigger_reason = 'ClaimExpiryApproaching' AND status IN ('PendingReview','Verified') ORDER BY id DESC`);
+  const pendingEdit = db.prepare(`SELECT proposed_fields FROM bg_pending_changes WHERE bg_id = ? AND status = 'Pending' AND change_type = 'Edit'`);
+  const claimActions = db.prepare(`SELECT * FROM bank_guarantees WHERE status IN ${LIVE_BG_SQL} ORDER BY claim_expiry, id`).all().map(bg => {
+    const todo = openTodo.get(bg.id), reminder = openReminder.get(bg.id);
+    if (!todo && !reminder) return null;
+    const awaiting = pendingEdit.all(bg.id).some(c => { const f = JSON.parse(c.proposed_fields || '{}');
+      return ['claim_expiry', 'validity_expiry'].some(k => k in f && f[k] !== bg[k]); });
+    return { bg_id: bg.id, bg_no: bg.bg_no || '#' + bg.id, party: bg.beneficiary, claim_expiry: bg.claim_expiry,
+      assigned_to_name: todo ? todo.full_name : null, todo_due: todo ? todo.target_date : null, todo_status: todo ? todo.status : null,
+      reminder_id: reminder ? reminder.id : null, reminder_status: reminder ? reminder.status : null, awaiting_approval: awaiting };
+  }).filter(Boolean);
+  // On-time rate: only To-Dos that are done or past due; one not yet due is neither on time nor late.
+  const claimHistory = db.prepare(`
+    SELECT t.id, t.brief_description, t.target_date, t.status, t.completed_at, u.full_name as assigned_to_name,
+      (SELECT note FROM todo_updates x WHERE x.todo_id = t.id ORDER BY x.id DESC LIMIT 1) AS last_note,
+      CASE WHEN t.status = 'Completed' AND t.completed_at IS NOT NULL AND date(t.completed_at) <= t.target_date THEN 1 ELSE 0 END AS on_time
     FROM todos t LEFT JOIN users u ON u.id = t.assigned_to
-    WHERE t.source_type = 'BG_CLAIM_EXPIRY' AND t.status != 'Completed'
-    ORDER BY t.target_date ASC
-  `).all();
-  const compliance = db.prepare(`
-    SELECT COUNT(*) as total, SUM(CASE WHEN status = 'Completed' AND completed_at IS NOT NULL AND date(completed_at) <= target_date THEN 1 ELSE 0 END) as on_time
-    FROM todos WHERE source_type = 'BG_CLAIM_EXPIRY'
-  `).get();
-  const complianceRate = compliance.total ? Math.round((compliance.on_time / compliance.total) * 100) : null;
+    WHERE t.source_type = 'BG_CLAIM_EXPIRY' AND (t.status = 'Completed' OR t.target_date < ?)
+    ORDER BY t.target_date DESC`).all(today);
+  const rate = claimHistory.length ? Math.round((claimHistory.filter(t => t.on_time).length / claimHistory.length) * 100) : null;
   res.json({
-    live_count: totals.live_count, live_value: totals.live_value, expiring_30d: expiring.c, overdue_count: overdue.c, pending_reminders: pendingReminders.c,
-    claim_expiry_alerts: claimAlerts.c, finance_todos: financeTodos, claim_compliance_rate: complianceRate, lead_days: getBgLeadDays(),
+    tiles: { live, value: live, expiring, overdue, reminders, claim: claimActions.map(c => c.bg_id), ontime: claimHistory.map(t => t.id) },
+    live_value: totals.live_value, claim_actions: claimActions, claim_history: claimHistory, claim_compliance_rate: rate, lead_days: lead,
   });
 });
 
@@ -237,6 +252,7 @@ router.patch('/:id', canManage, uploadProof.single('file'), async (req, res) => 
     // A released BG has nothing left to remind about; leaving these open kept it in Pending Reminders and the tile count.
     db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ? WHERE bg_id = ? AND status IN ('PendingReview','Verified')`).run(req.user.id, localDateTimeStr(), req.params.id);
     logBg(req.user.id, 'closed', bg, `released on ${formatDate(releaseDate)}`);
+    closeClaimTodo(bg.id, req.user.id, 'BG released');
   } else {
     proof.discard(req.file);
     db.prepare(`UPDATE bank_guarantees SET status = ? WHERE id = ?`).run(status, req.params.id);
@@ -298,11 +314,39 @@ function applyBGEdit(bgId, fields, userId, approved) {
     if (c) db.prepare('UPDATE bank_guarantees SET beneficiary = ? WHERE id = ?').run(c.name, bgId);
   }
   if (fields.reminder_email) fillBlankClientEmail(bgId);
+  // A later claim date settles the old deadline; the scan raises a fresh reminder and To-Do when the new one is near.
+  if (fields.claim_expiry && existing.claim_expiry && fields.claim_expiry > existing.claim_expiry) {
+    closeClaimReminders(bgId, existing.claim_expiry, userId);
+    closeClaimTodo(bgId, userId, `Claim date extended to ${formatDate(fields.claim_expiry)}`);
+  }
   const now = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(bgId);
   const extended = existing.validity_expiry && now.validity_expiry > existing.validity_expiry;
   logBg(userId, approved ? 'edit_approved' : extended ? 'extended' : 'edited', now, bgChanges(existing, fields));
   if (approved && extended) logBg(userId, 'extended', now, `valid to ${formatDate(existing.validity_expiry)} → ${formatDate(now.validity_expiry)}`);
 }
+function closeClaimReminders(bgId, claimDate, userId) {
+  db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ?, closed_for_date = ?
+    WHERE bg_id = ? AND trigger_reason = 'ClaimExpiryApproaching' AND status IN ('PendingReview','Verified')`).run(userId, localDateTimeStr(), claimDate, bgId);
+}
+// Dismissing a claim action closes the reminder and the To-Do together, and needs a note. History gets no note text (it may quote money).
+function dismissClaim(req, res, bgId) {
+  const bg = db.prepare('SELECT * FROM bank_guarantees WHERE id = ?').get(bgId);
+  if (!bg) return res.status(404).json({ error: 'Not found' });
+  const note = String((req.body && req.body.note) || '').trim();
+  if (!note) return res.status(400).json({ error: 'Enter a note saying why this claim action is being dismissed.' });
+  const open = db.prepare(`SELECT 1 FROM bg_reminder_log WHERE bg_id = ? AND trigger_reason = 'ClaimExpiryApproaching' AND status IN ('PendingReview','Verified')
+    UNION ALL SELECT 1 FROM todos WHERE source_type = 'BG_CLAIM_EXPIRY' AND source_id = ? AND status != 'Completed'`).get(bg.id, bg.id);
+  if (!open) return res.status(400).json({ error: 'There is no open claim action on this Bank Guarantee.' });
+  db.transaction(() => {
+    closeClaimReminders(bg.id, bg.claim_expiry, req.user.id);
+    closeClaimTodo(bg.id, req.user.id, 'Dismissed: ' + note);
+    db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)').run(req.user.id, 'bg_claim_dismissed', 'bank_guarantee', bg.id, note);
+  })();
+  logBg(req.user.id, 'claim_dismissed', bg, 'claim reminder dismissed (note on file)');
+  res.json({ ok: true });
+}
+router.post('/:id/claim-dismiss', canManage, (req, res) => dismissClaim(req, res, req.params.id));
+
 function canDeleteBG(bg) {
   return bg.status === 'Active' && !bgHasActivity(bg.id);
 }
@@ -512,6 +556,7 @@ router.post('/reminders/:id/send-email', canManage, async (req, res) => {
 router.post('/reminders/:id/dismiss', canManage, (req, res) => {
   const log = db.prepare('SELECT bg_id, trigger_reason FROM bg_reminder_log WHERE id = ?').get(req.params.id);
   if (!log) return res.status(404).json({ error: 'Not found' });
+  if (log.trigger_reason === 'ClaimExpiryApproaching') return dismissClaim(req, res, log.bg_id);
   const bg = db.prepare('SELECT validity_expiry, claim_expiry FROM bank_guarantees WHERE id = ?').get(log.bg_id);
   db.prepare(`UPDATE bg_reminder_log SET status = 'Dismissed', reviewed_by = ?, reviewed_at = ?, closed_for_date = ? WHERE id = ?`)
     .run(req.user.id, localDateTimeStr(), reminderDate(bg, log.trigger_reason), req.params.id);
