@@ -7,6 +7,7 @@ const { localDateFromValue } = require('../lib/dateUtil');
 const { authRequired, requirePermission, requireRole } = require('../middleware/auth');
 const { requireSoAmounts } = require('../lib/soAmountMask');
 const { submit, approve, reject, unlock } = require('../lib/reviewWorkflow');
+const { logSo } = require('../lib/soHistory');
 const { generateOrderConfirmationPdf } = require('../lib/orderConfirmationPdf');
 const { getCompanySettings } = require('../lib/settings');
 const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFilename');
@@ -72,6 +73,7 @@ router.post('/order-confirmations/:soId/submit', canEdit, (req, res) => {
   try {
     const row = ensureOrderConfirmation(req.params.soId);
     submit('order_confirmations', row.id, req.user.id);
+    logSo(req.user.id, 'order_confirmation_submitted', req.params.soId, '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -79,6 +81,7 @@ router.post('/order-confirmations/:soId/approve', requirePermission('order_confi
   try {
     const row = ensureOrderConfirmation(req.params.soId);
     approve('order_confirmations', row.id, req.user.id);
+    logSo(req.user.id, 'order_confirmation_approved', req.params.soId, '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -86,6 +89,7 @@ router.post('/order-confirmations/:soId/reject', requirePermission('order_confir
   try {
     const row = ensureOrderConfirmation(req.params.soId);
     reject('order_confirmations', row.id, req.user.id, req.body.reason);
+    logSo(req.user.id, 'order_confirmation_rejected', req.params.soId, req.body.reason || '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -100,6 +104,7 @@ router.post('/order-confirmations/:soId/unlock', requireRole('Admin'), (req, res
   try {
     const row = ensureOrderConfirmation(req.params.soId);
     unlock('order_confirmations', row.id, req.user.id, req.body.reason);
+    logSo(req.user.id, 'order_confirmation_unlocked', req.params.soId, req.body.reason || '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -179,6 +184,7 @@ router.post('/annexure-reviews/:soId/upload', canEdit, upload.single('file'), (r
     if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
     db.prepare('UPDATE sales_orders SET annexure_path = ?, annexure_is_manual = 1 WHERE id = ?')
       .run('/uploads/annexures/' + req.file.filename, salesOrder.id);
+    logSo(req.user.id, 'annexure_uploaded', salesOrder.id, 'Replacement Annexure file uploaded.');
     res.json({ ok: true });
   } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
@@ -187,6 +193,7 @@ router.post('/annexure-reviews/:soId/submit', canEdit, (req, res) => {
   try {
     const row = ensureAnnexureReview(req.params.soId);
     submit('annexure_reviews', row.id, req.user.id);
+    logSo(req.user.id, 'annexure_review_submitted', req.params.soId, '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -194,6 +201,7 @@ router.post('/annexure-reviews/:soId/approve', requirePermission('annexure.appro
   try {
     const row = ensureAnnexureReview(req.params.soId);
     approve('annexure_reviews', row.id, req.user.id);
+    logSo(req.user.id, 'annexure_review_approved', req.params.soId, '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -201,6 +209,7 @@ router.post('/annexure-reviews/:soId/reject', requirePermission('annexure.approv
   try {
     const row = ensureAnnexureReview(req.params.soId);
     reject('annexure_reviews', row.id, req.user.id, req.body.reason);
+    logSo(req.user.id, 'annexure_review_rejected', req.params.soId, req.body.reason || '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -211,6 +220,7 @@ router.post('/annexure-reviews/:soId/unlock', requireRole('Admin'), (req, res) =
   try {
     const row = ensureAnnexureReview(req.params.soId);
     unlock('annexure_reviews', row.id, req.user.id, req.body.reason);
+    logSo(req.user.id, 'annexure_review_unlocked', req.params.soId, req.body.reason || '');
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
