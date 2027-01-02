@@ -2103,6 +2103,7 @@ const MIGRATIONS = [
   // and where a merged suggestion went. machine_type rides along because Admin direct adds / bulk rows are queued too.
   `ALTER TABLE spares_library ADD COLUMN part_code TEXT`,
   `ALTER TABLE spares_library ADD COLUMN hsn_code TEXT`,
+  `ALTER TABLE spares_library ADD COLUMN make TEXT`,
   `ALTER TABLE section_title_suggestions ADD COLUMN part_code TEXT`,
   `ALTER TABLE section_title_suggestions ADD COLUMN hsn_code TEXT`,
   `ALTER TABLE section_title_suggestions ADD COLUMN machine_type TEXT`,

@@ -437,7 +437,7 @@ router.post('/spares-library', requireRole('Admin'), upload.single('image'), com
 router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), compressUploadedImage, (req, res) => {
   const existing = db.prepare('SELECT * FROM spares_library WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Not found' });
-  const { title, description, summary, rate, unit, machine_type, part_code, hsn_code } = req.body;
+  const { title, description, summary, rate, unit, machine_type, part_code, hsn_code, make } = req.body;
   if (title !== undefined && title.trim() !== existing.title) {
     const dup = sparesMatch.check({ title, part_code: part_code !== undefined ? part_code : existing.part_code }, { excludeLibraryId: existing.id }).exact[0];
     if (dup) return res.status(409).json({ error: dupMessage(title.trim(), dup), exact: [dup] });
@@ -456,7 +456,7 @@ router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), 
     if (existing.image_path) fs.unlink(resolveUploadPath(existing.image_path), () => {});
   }
   try {
-    db.prepare(`UPDATE spares_library SET store_item_id=?, title=?, description=?, summary=?, image_path=?, rate=?, unit=?, machine_type=?, part_code=?, hsn_code=? WHERE id=?`).run(
+    db.prepare(`UPDATE spares_library SET store_item_id=?, title=?, description=?, summary=?, image_path=?, rate=?, unit=?, machine_type=?, part_code=?, hsn_code=?, make=? WHERE id=?`).run(
       storeId,
       title !== undefined ? title.trim() : existing.title,
       description !== undefined ? description : existing.description,
@@ -467,6 +467,7 @@ router.put('/spares-library/:id', requireRole('Admin'), upload.single('image'), 
       machine_type !== undefined ? (String(machine_type).trim() || null) : existing.machine_type,
       part_code !== undefined ? (String(part_code).trim() || null) : existing.part_code,
       hsn_code !== undefined ? (String(hsn_code).trim() || null) : (existing.hsn_code || storeHsn),
+      make !== undefined ? (String(make).trim() || null) : existing.make,
       existing.id
     );
     if (storeId !== existing.store_item_id) {
@@ -550,8 +551,8 @@ router.post('/spares-library/merge', reviewerOnly, (req, res) => {
     moved = db.prepare('UPDATE offer_items SET spares_library_id = ? WHERE spares_library_id = ?').run(keep.id, dup.id).changes;
     imageKept = !keep.image_path && !!dup.image_path;
     db.prepare(`UPDATE spares_library SET description = COALESCE(NULLIF(description,''), ?), summary = COALESCE(NULLIF(summary,''), ?), image_path = COALESCE(image_path, ?),
-      rate = COALESCE(rate, ?), part_code = COALESCE(part_code, ?), hsn_code = COALESCE(hsn_code, ?), machine_type = COALESCE(machine_type, ?), store_item_id = COALESCE(store_item_id, ?) WHERE id = ?`)
-      .run(dup.description, dup.summary, imageKept ? dup.image_path : null, dup.rate, dup.part_code, dup.hsn_code, dup.machine_type, dup.store_item_id, keep.id);
+      rate = COALESCE(rate, ?), part_code = COALESCE(part_code, ?), hsn_code = COALESCE(hsn_code, ?), machine_type = COALESCE(machine_type, ?), make = COALESCE(make, ?), store_item_id = COALESCE(store_item_id, ?) WHERE id = ?`)
+      .run(dup.description, dup.summary, imageKept ? dup.image_path : null, dup.rate, dup.part_code, dup.hsn_code, dup.machine_type, dup.make, dup.store_item_id, keep.id);
     // a pending suggestion's stored cross-check may name the duplicate: point it at the entry that survives
     for (const sg of db.prepare(`SELECT id, match_json FROM section_title_suggestions WHERE match_json IS NOT NULL AND status = 'Pending'`).all()) {
       let arr; try { arr = JSON.parse(sg.match_json); } catch (e) { continue; }
@@ -1154,7 +1155,7 @@ router.put('/:id/items/:itemId', offerPerm(), upload.single('image'), compressUp
     if (existing.image_path && !version.forked) {
       fs.unlink(resolveUploadPath(existing.image_path), () => {});
     }
-  } else if (section_title_id || spares_library_id) {
+  } else if (section_title_id || (spares_library_id && (Number(spares_library_id) !== existing.spares_library_id || !existing.image_path))) {
     // Same "no manual file, but a library entry was picked" fallback as
     // create - gets its own fresh copy, same unlink-the-old-one rule as above.
     const lib = section_title_id
@@ -1838,6 +1839,7 @@ router.get('/spares-comparison/trend', offerPerm(), (req, res) => {
   const period = req.query.period === 'year' ? 'year' : 'quarter';
   res.json(sparesComparison.trend(period));
 });
+router.get('/spares-comparison/audit', requireRole('Admin'), (req, res) => res.json(sparesComparison.damaged()));
 router.get('/spares-comparison/search', offerPerm(), (req, res) => {
   res.json(sparesComparison.searchBySpare(req.query.q || ''));
 });
