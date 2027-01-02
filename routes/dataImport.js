@@ -3,6 +3,7 @@ const multer = require('multer');
 const XLSX = require('xlsx');
 const { db } = require('../db');
 const { authRequired, requireRole } = require('../middleware/auth');
+const { mainProject } = require('../lib/mainProject');
 const router = express.Router();
 router.use(authRequired);
 // Generalized bulk-upload / migration framework, modeled on the stock
@@ -230,7 +231,7 @@ const ENTITIES = {
         if (orderType === 'SO') {
           order = db.prepare('SELECT so.id, c.name as party_name FROM sales_orders so JOIN clients c ON c.id = so.client_id WHERE so.order_no = ?').get(orderNo);
           if (!order) return { error: `no Sales Order with order_no "${orderNo}"` };
-          const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(order.id);
+          const project = mainProject(order.id);
           projectId = project ? project.id : null;
         } else {
           order = db.prepare('SELECT po.id, v.name as party_name FROM purchase_orders po JOIN vendors v ON v.id = po.vendor_id WHERE po.po_no = ?').get(orderNo);

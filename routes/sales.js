@@ -25,6 +25,7 @@ const { getWorkflowTemplate, renderTemplate } = require('../lib/emailTemplates')
 const { formatDate } = require('../lib/dateFormat');
 const { HEADER_FIELDS, orderContent, saveOrderContent } = require('../lib/soContent');
 const dispatchTrucks = require('../lib/dispatchTrucks');
+const { mainProject } = require('../lib/mainProject');
 const router = express.Router();
 router.use(authRequired);
 router.use(manufacturingDispatchGuard);
@@ -36,7 +37,7 @@ router.use(soAmountMask(['/leads', '/analytics', '/targets']));
 // orders created directly from the Sales Orders page, and lets old orders
 // be backfilled on demand).
 function ensureProjectForOrder(salesOrder, userId) {
-  let project = db.prepare('SELECT * FROM projects WHERE sales_order_id = ?').get(salesOrder.id);
+  let project = mainProject(salesOrder.id);
   if (project) return project;
   const projCode = 'PRJ-' + Date.now();
   const projInfo = db.prepare(`
@@ -849,7 +850,9 @@ function findForeignKeyBlockers(targetTable, ids, exclude) {
 
 // Every real record raised against an order (the polymorphic Bank Guarantee / Payment Milestone, the FK scan, live review documents, live
 // proforma / invoice ...). Returns the de-duplicated labels, [] when nothing blocks. Shared by DELETE /orders/:id and the Admin test cleanup.
-function orderDeleteBlockers(order, project, jobCardIds) {
+// Sub-Projects come first, so deleting in this order never trips the parent foreign key.
+const orderProjects = (orderId) => db.prepare('SELECT * FROM projects WHERE sales_order_id = ? ORDER BY parent_project_id IS NULL, id').all(orderId);
+function orderDeleteBlockers(order, projects, jobCardIds) {
   // Bank Guarantee / Payment Milestone are polymorphic (order_type/order_id
   // covering both SO and PO) with no real FK on order_id, so they're invisible
   // to findForeignKeyBlockers() and need their own explicit check, same as
@@ -859,8 +862,9 @@ function orderDeleteBlockers(order, project, jobCardIds) {
     ['Payment Milestone', db.prepare(`SELECT COUNT(*) as n FROM payment_milestones WHERE order_type = 'SO' AND order_id = ?`).get(order.id).n],
     ...findForeignKeyBlockers('sales_orders', [order.id], [...ORDER_DELETE_CASCADE_TABLES, 'projects', 'offers']),
   ].filter(([, n]) => n > 0);
-  if (project) {
-    blockers.push(...findForeignKeyBlockers('projects', [project.id], ORDER_DELETE_CASCADE_TABLES).filter(([, n]) => n > 0));
+  if (projects.length) {
+    // 'projects' itself is the Sub-Project link, removed along with its parent.
+    blockers.push(...findForeignKeyBlockers('projects', projects.map(p => p.id), [...ORDER_DELETE_CASCADE_TABLES, 'projects']).filter(([, n]) => n > 0));
     if (jobCardIds.length) {
       blockers.push(...findForeignKeyBlockers('job_cards', jobCardIds, ORDER_DELETE_CASCADE_TABLES).filter(([, n]) => n > 0));
     }
@@ -913,7 +917,7 @@ function orderDeleteBlockers(order, project, jobCardIds) {
 }
 
 // The delete itself - the caller wraps it in a transaction (the test cleanup adds its audit row inside the same one).
-function runOrderDelete(order, project) {
+function runOrderDelete(order, projects) {
   // Every row left in these tables at this point is already in one of its
   // own nonBlockingStatuses (the check above already refused the delete
   // otherwise) - a child table with its own hard FK (cascadeFirst) has to
@@ -932,7 +936,7 @@ function runOrderDelete(order, project) {
     }
     db.prepare(`DELETE FROM ${table} WHERE sales_order_id = ?`).run(order.id);
   }
-  if (project) {
+  for (const project of projects) {
     db.prepare(`DELETE FROM job_card_attachments WHERE job_card_id IN (SELECT id FROM job_cards WHERE project_id = ?)`).run(project.id);
     db.prepare(`DELETE FROM job_card_comments WHERE job_card_id IN (SELECT id FROM job_cards WHERE project_id = ?)`).run(project.id);
     db.prepare(`DELETE FROM job_card_dependencies WHERE job_card_id IN (SELECT id FROM job_cards WHERE project_id = ?) OR depends_on_id IN (SELECT id FROM job_cards WHERE project_id = ?)`).run(project.id, project.id);
@@ -994,9 +998,9 @@ router.delete('/orders/:id', requireRole('Admin'), (req, res) => {
   if (order.status !== 'Confirmed') {
     return res.status(400).json({ error: `This order has moved to ${order.status} - only a Confirmed order with nothing built on it yet can be deleted.` });
   }
-  const project = db.prepare('SELECT * FROM projects WHERE sales_order_id = ?').get(order.id);
+  const projects = orderProjects(order.id);
   let jobCardIds = [];
-  if (project) {
+  for (const project of projects) {
     // Excluding a stage (status = 'NotApplicable') is a planning decision,
     // not production activity - it must not itself count as "started" here,
     // or excluding even one stage would wrongly block deleting an order
@@ -1007,13 +1011,13 @@ router.delete('/orders/:id', requireRole('Admin'), (req, res) => {
     if (startedJobCard) {
       return res.status(400).json({ error: 'Production has already started on this order (at least one job card is in progress or further along) and it cannot be deleted.' });
     }
-    jobCardIds = db.prepare('SELECT id FROM job_cards WHERE project_id = ?').all(project.id).map(r => r.id);
+    jobCardIds.push(...db.prepare('SELECT id FROM job_cards WHERE project_id = ?').all(project.id).map(r => r.id));
   }
-  const labels = orderDeleteBlockers(order, project, jobCardIds);
+  const labels = orderDeleteBlockers(order, projects, jobCardIds);
   if (labels.length) {
     return res.status(400).json({ error: `This order already has real activity against it (${labels.join(', ')}) and cannot be deleted.` });
   }
-  db.transaction(() => runOrderDelete(order, project))();
+  db.transaction(() => runOrderDelete(order, projects))();
   res.json({ ok: true });
 });
 
@@ -1028,17 +1032,17 @@ router.delete('/orders/:id/test-cleanup', requireRole('Admin'), (req, res) => {
   if (['Dispatched', 'Invoiced', 'Completed'].includes(order.status)) {
     return res.status(400).json({ error: `This order is ${order.status} - use Mark as Closed instead of deleting it.` });
   }
-  const project = db.prepare('SELECT * FROM projects WHERE sales_order_id = ?').get(order.id);
-  const jobCardIds = project ? db.prepare('SELECT id FROM job_cards WHERE project_id = ?').all(project.id).map(r => r.id) : [];
-  const labels = orderDeleteBlockers(order, project, jobCardIds);
+  const projects = orderProjects(order.id);
+  const jobCardIds = projects.flatMap(p => db.prepare('SELECT id FROM job_cards WHERE project_id = ?').all(p.id).map(r => r.id));
+  const labels = orderDeleteBlockers(order, projects, jobCardIds);
   if (labels.length) {
     return res.status(400).json({ error: `This order has real activity against it (${labels.join(', ')}) and cannot be deleted as a test order - use Mark as Closed instead.` });
   }
   db.transaction(() => {
-    runOrderDelete(order, project);
+    runOrderDelete(order, projects);
     db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)')
       .run(req.user.id, 'test_order_deleted', 'sales_order', order.id,
-        `Deleted test order ${order.order_no} (status ${order.status}${project ? `, project ${project.project_code} with ${jobCardIds.length} job card(s)` : ''}). Reason: ${reason}`);
+        `Deleted test order ${order.order_no} (status ${order.status}${projects.length ? `, project ${projects.map(p => p.project_code).join(', ')} with ${jobCardIds.length} job card(s)` : ''}). Reason: ${reason}`);
   })();
   res.json({ ok: true, order_no: order.order_no });
 });
@@ -1322,7 +1326,7 @@ const HISTORY_ACTION_LABELS = {
   item_added: 'Line added', item_edited: 'Line edited', item_deleted: 'Line deleted', po_updated: 'Customer PO updated',
   po_terms_accepted: 'PO terms accepted', po_terms_mismatch_acknowledged: 'PO terms mismatch acknowledged',
   order_status_synced: 'Order status updated (FG dispatch approved)', dispatch_deleted: 'FG dispatch deleted',
-  order_closed: 'Order closed by Admin (cleanup)', project_deleted: 'Project deleted',
+  order_closed: 'Order closed by Admin (cleanup)', project_deleted: 'Project deleted', sub_project_deleted: 'Sub-Project deleted', duplicate_project_removed: 'Duplicate project removed',
   terms_changed: 'Terms changed', dispatch_auto_approved: 'FG dispatch approved', dispatch_cancelled: 'FG dispatch cancelled', dispatch_emailed: 'FG dispatch emailed',
   dispatch_recorded_historical: 'Historical dispatch recorded',
   proforma_edited: 'Proforma invoice edited', proforma_received: 'Proforma payment received', proforma_cancelled: 'Proforma invoice cancelled', proforma_emailed: 'Proforma invoice emailed',
@@ -1549,7 +1553,7 @@ router.post('/dispatches', requirePermission('sales_order.manage'), (req, res) =
     ? `Dispatched despite Pre-Dispatch Proforma Invoice ${unpaid.proforma_no} not yet marked Received - overridden by ${req.user.full_name} (${req.user.role_name}).`
     : null;
 
-  const project = so.id ? db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(so.id) : null;
+  const project = so.id ? mainProject(so.id) : null;
   const dispatchNo = nextSeqNo('DISP', 'dispatch');
   const seeAmt = canViewSoAmounts(req.user);
   const newRate = (n) => (seeAmt && Number(n.rate) > 0 ? Number(n.rate) : 0);
