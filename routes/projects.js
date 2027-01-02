@@ -177,7 +177,7 @@ router.get('/pipeline-stages', (req, res) => res.json(PIPELINE_STAGES));
 
 router.get('/', (req, res) => {
   res.json(db.prepare(`
-    SELECT p.*, so.order_no, so.annexure_path, c.name as client_name, u.full_name as pm_name,
+    SELECT p.*, so.order_no, so.order_no as sales_order_no, so.annexure_path, c.name as client_name, u.full_name as pm_name,
       (SELECT 1 FROM attachments a WHERE a.entity_type = 'sales_order' AND a.entity_id = p.sales_order_id AND a.document_type = 'approved_ga_drawing' LIMIT 1) IS NOT NULL AS has_approved_ga,
       COALESCE(so.order_type, 'Standard') = 'Spares' AS is_spares,
       (SELECT 1 FROM fg_dispatches fd WHERE fd.sales_order_id = p.sales_order_id AND fd.status = 'Dispatched' LIMIT 1) IS NOT NULL AS is_dispatched,
