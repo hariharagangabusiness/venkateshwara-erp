@@ -26,6 +26,7 @@ const { formatDate } = require('../lib/dateFormat');
 const { HEADER_FIELDS, orderContent, saveOrderContent } = require('../lib/soContent');
 const dispatchTrucks = require('../lib/dispatchTrucks');
 const { mainProject } = require('../lib/mainProject');
+const { soLineNames } = require('../lib/lineItemName');
 const router = express.Router();
 router.use(authRequired);
 router.use(manufacturingDispatchGuard);
@@ -650,7 +651,8 @@ const maskSoHistory = (t) => String(t || '').replace(/â‚¹\s?[\d,]+(\.\d+)?/g, 'â
 router.get('/orders/:id/items', (req, res) => {
   const items = db.prepare('SELECT * FROM sales_order_items WHERE sales_order_id = ? ORDER BY sort_order, id').all(req.params.id);
   const prog = soDispatchProgress(Number(req.params.id)), byId = new Map(prog.lines.map(l => [l.id, l]));
-  res.json(items.map(it => { const l = byId.get(it.id) || {}; return { ...it, dispatchable_qty: soLineDispatchableQty(it), shipped_qty: l.shipped || 0, balance_qty: l.balance === undefined ? Number(it.quantity) : l.balance, awaiting_qty: l.awaiting || 0, shipped_value: l.shipped_value || 0, balance_value: l.balance_value === undefined ? Number(it.quantity || 0) * Number(it.rate || 0) : l.balance_value, price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) }; }));
+  const names = soLineNames(db, Number(req.params.id));
+  res.json(items.map(it => { const l = byId.get(it.id) || {}; return { ...it, item_name: names.get(it.id) || null, dispatchable_qty: soLineDispatchableQty(it), shipped_qty: l.shipped || 0, balance_qty: l.balance === undefined ? Number(it.quantity) : l.balance, awaiting_qty: l.awaiting || 0, shipped_value: l.shipped_value || 0, balance_value: l.balance_value === undefined ? Number(it.quantity || 0) * Number(it.rate || 0) : l.balance_value, price_lock_reason: soLinePriceLockReason(Number(req.params.id), it.id) }; }));
 });
 // The editable Offer-content block for the Edit modal (the order's own copy, else the linked offer's rows).
 router.get('/orders/:id/content', (req, res) => {

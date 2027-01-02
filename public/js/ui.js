@@ -689,15 +689,16 @@ function clientPickerHTML(pickerId, clients, selectedId, placeholder, selectAttr
 // Matches on order #, client name, status, description, buyer GSTIN, and
 // order date (all already on the GET /sales/orders row).
 function salesOrderOptions(selectedId, orders) {
-  return orders.map(o => `<option value="${o.id}" ${selectedId && Number(selectedId) === o.id ? 'selected' : ''}>${esc(o.order_no)} - ${esc(o.client_name)} (${esc(o.status)})${o.status === 'Invoiced' ? ' (already invoiced)' : ''}</option>`).join('');
+  return orders.map(o => `<option value="${o.id}" ${selectedId && Number(selectedId) === o.id ? 'selected' : ''}>${esc(o.order_no)} - ${esc(o.client_name)} (${esc(o.status)})${o.status === 'Invoiced' ? ' (already invoiced)' : ''}${o.po_number ? ' · PO ' + esc(o.po_number) : ''}${o.subject || o.description ? ' · ' + esc(String(o.subject || o.description).slice(0, 60)) : ''}</option>`).join('');
 }
 function salesOrderPickerHTML(pickerId, orders, selectedId, selectAttrs) {
   return searchPickerHTML(pickerId, orders, selectedId,
     (sel, list) => salesOrderOptions(sel, list),
     (o, q) => (o.order_no || '').toLowerCase().includes(q) || (o.client_name || '').toLowerCase().includes(q) ||
       (o.status || '').toLowerCase().includes(q) || (o.description || '').toLowerCase().includes(q) ||
-      (o.client_gstin || '').toLowerCase().includes(q) || (o.order_date || '').toLowerCase().includes(q),
-    selectAttrs, 'Search by order #, client, status, description, GSTIN or date...');
+      (o.client_gstin || '').toLowerCase().includes(q) || (o.order_date || '').toLowerCase().includes(q) ||
+      (o.po_number || '').toLowerCase().includes(q) || (o.subject || '').toLowerCase().includes(q),
+    selectAttrs, 'Search by SO no, client, customer PO, title...');
 }
 // Employee picker for Users & Roles' Link/Change Link action (2026-10-08) -
 // replaces a native prompt() that listed every employee without a login as

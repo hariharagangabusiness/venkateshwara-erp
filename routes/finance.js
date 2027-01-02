@@ -9,6 +9,7 @@ const approvals = require('../lib/approvals');
 const { generateInvoicePdf } = require('../lib/invoicePdf');
 const { localDateStr, localMonthStr, localDateTimeStr, localDateFromValue } = require('../lib/dateUtil');
 const { generateProformaInvoicePdf } = require('../lib/proformaInvoicePdf');
+const { soLineNames, invoiceLineName } = require('../lib/lineItemName');
 const { generateFocAnnexurePdf } = require('../lib/focAnnexurePdf');
 const { autoCompleteSystemTodos } = require('../lib/systemTodos');
 const { getCompanySettings, getPaidVia } = require('../lib/settings');
@@ -604,6 +605,7 @@ router.post('/invoices/from-sales-order/:soId', requirePermission('sales_order.m
   const buyerPhone = req.body.buyer_phone || client.phone || '';
   const sameState = buyerState && company.state && buyerState.trim().toLowerCase() === company.state.trim().toLowerCase();
 
+  const names = soLineNames(db, so.id);
   let taxableTotal = 0, cgst = 0, sgst = 0, igst = 0;
   const lineRows = items.map((it, i) => {
     const qty = Number(it.quantity) || 1;
@@ -613,7 +615,8 @@ router.post('/invoices/from-sales-order/:soId', requirePermission('sales_order.m
     taxableTotal += taxable;
     const taxAmt = taxable * gstRate / 100;
     if (sameState) { cgst += taxAmt / 2; sgst += taxAmt / 2; } else { igst += taxAmt; }
-    return { description: it.description, hsn_code: it.hsn_code || null, quantity: qty, unit: it.unit || 'Nos', rate, taxable_value: taxable, gst_rate: gstRate, sort_order: i };
+    // A blank description takes the order's own, as the form says.
+    return { item_name: invoiceLineName(names), description: String(it.description || '').trim() || so.description || so.order_no, hsn_code: it.hsn_code || null, quantity: qty, unit: it.unit || 'Nos', rate, taxable_value: taxable, gst_rate: gstRate, sort_order: i };
   });
   const total = taxableTotal + cgst + sgst + igst;
   const invoiceNo = nextInvoiceNo();
@@ -627,10 +630,10 @@ router.post('/invoices/from-sales-order/:soId', requirePermission('sales_order.m
       buyerName, buyerContactPerson, buyerAddress, buyerPhone,
       taxableTotal, cgst, sgst, igst, total, 'Draft', req.user.id);
     const insertItem = db.prepare(`
-      INSERT INTO sales_invoice_items (invoice_id, description, hsn_code, quantity, unit, rate, taxable_value, gst_rate, sort_order)
-      VALUES (?,?,?,?,?,?,?,?,?)
+      INSERT INTO sales_invoice_items (invoice_id, description, hsn_code, quantity, unit, rate, taxable_value, gst_rate, sort_order, item_name)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
     `);
-    lineRows.forEach(r => insertItem.run(info.lastInsertRowid, r.description, r.hsn_code, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order));
+    lineRows.forEach(r => insertItem.run(info.lastInsertRowid, r.description, r.hsn_code, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.item_name));
     // Reflect the invoice back onto the sales order so its own record shows
     // billing has happened, without clobbering a status further along the
     // production pipeline (Completed) or one that's been Cancelled.
@@ -1351,8 +1354,9 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
       buyerState || company.default_place_of_supply, buyerGstin, buyerState, shipToAddress, taxableTotal, cgst, sgst, igst,
       pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, 'Draft', req.user.id,
       paymentTerms, claimPercent, claimAmount, claimMode, freightTerms);
-    const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id) VALUES (?,?,?,?,?,?,?,?,?)`);
-    lineRows.forEach(r => insertItem.run(info.lastInsertRowid, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id));
+    const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id, item_name) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    const names = soLineNames(db, so.id);
+    lineRows.forEach(r => insertItem.run(info.lastInsertRowid, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id, invoiceLineName(names, r.sales_order_item_id)));
     // The tax-invoice pipeline uses 'Invoiced' for this same transition -
     // one consistent status regardless of which document triggered it.
     if (milestone) db.prepare(`UPDATE payment_milestones SET status = 'Invoiced' WHERE id = ?`).run(milestone.id);
@@ -1438,8 +1442,9 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), re
       taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total,
       paymentTerms, claimPercent, claimAmount, claimMode, freightTerms, pf.id);
     db.prepare(`DELETE FROM proforma_invoice_items WHERE proforma_id = ?`).run(pf.id);
-    const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id) VALUES (?,?,?,?,?,?,?,?,?)`);
-    lineRows.forEach(r => insertItem.run(pf.id, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id));
+    const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id, item_name) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    const names = soLineNames(db, pf.sales_order_id);
+    lineRows.forEach(r => insertItem.run(pf.id, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id, invoiceLineName(names, r.sales_order_item_id)));
     // A previously-linked milestone that's no longer selected reverts to
     // Pending (same "undo on edit-away" rule Cancel already uses); the
     // newly-selected one (if any) is marked Invoiced, same as create.
