@@ -20,6 +20,7 @@ const proof = require('../lib/proofAttachment');
 const { closeClaimTodo } = require('../lib/bgReminderScan');
 const uploadProof = makeUpload('attachments', 15);
 const RELEASE_PROOF_MISSING = 'Warning: Release proof document is not attached. Please attach the bank release letter/proof (PDF or image) before marking as Released.';
+const { mainProject } = require('../lib/mainProject');
 const router = express.Router();
 router.use(authRequired);
 
@@ -60,7 +61,7 @@ function resolveOrderContext(orderType, orderId) {
       FROM sales_orders so JOIN clients c ON c.id = so.client_id WHERE so.id = ?
     `).get(orderId);
     if (!so) return null;
-    const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(orderId);
+    const project = mainProject(orderId);
     return { orderNo: so.order_no, partyName: so.party_name, partyEmail: so.party_email, projectId: project ? project.id : null, orderValue: so.order_value, clientId: so.client_id,
       poNumber: so.po_number, poDate: so.po_date, prefillEmail: (so.contact_email || '').trim() || so.party_email };
   }

@@ -1,25 +1,105 @@
 // projects.js - Projects, Targets, Department Capacity, Job Cards.
 
 // ---- Projects ----
-const pjVisibleRows = () => (window.__PJ_ALL || []).filter(p => listMatches(listQuery('pj-list'),
-  [p.project_code, p.sales_order_no, p.title, p.client_name, p.status, p.pm_name].filter(Boolean).join(' ')));
+// Sub-Projects sit under their Main Project, collapsed until asked for (or matched by a search).
+let PJ_OPEN = new Set();
+const pjMatches = (p) => listMatches(listQuery('pj-list'), [p.project_code, p.sales_order_no, p.title, p.client_name, p.status, p.pm_name].filter(Boolean).join(' '));
+const pjSubsOf = (id) => (window.__PJ_ALL || []).filter(p => p.parent_project_id === id).sort((a, b) => a.id - b.id);
+// A matching Sub-Project always brings its Main Project with it.
+const pjVisibleRows = () => (window.__PJ_ALL || []).filter(p => pjMatches(p) || pjSubsOf(p.id).some(pjMatches));
 const pjCountText = (shown, total) => `Projects (${shown === total ? total : shown + ' of ' + total})`;
+window.pjToggleSubs = (id) => { PJ_OPEN.has(id) ? PJ_OPEN.delete(id) : PJ_OPEN.add(id); pjRenderList(); };
 // A link only for users whose sidebar has Sales Orders; everyone else sees the number as text.
 function pjOrderCell(p) {
   if (!p.sales_order_no) return '<span class="muted">—</span>';
   const canOpen = NAV.some(g => g.items.some(i => i.id === 'orders')) && (!ALLOWED_PAGES || ALLOWED_PAGES.has('orders'));
   return canOpen ? `<a href="#" onclick="openProjectOrder(${p.sales_order_id});return false;">${esc(p.sales_order_no)}</a>` : esc(p.sales_order_no);
 }
-function pjListHTML() {
-  const rows = pjVisibleRows(), q = listQuery('pj-list');
-  if (!rows.length && q) return `<div class="empty">No projects match "${esc(q)}".</div>`;
-  return tableHTML(['Code', 'Sales Order', 'Title', 'Client', 'Status', 'PM', 'Target Completion', ''], rows, p => `
-        <tr data-project-row="${p.id}"><td style="white-space:nowrap;">${esc(p.project_code)}</td><td style="white-space:nowrap;">${pjOrderCell(p)}</td><td>${esc(p.title)}</td><td>${esc(p.client_name)||'-'}</td><td>${badge(p.status)}</td><td>${esc(p.pm_name)}</td>
+function pjRowHTML(p) {
+  const subs = p.parent_project_id ? [] : pjSubsOf(p.id);
+  const open = PJ_OPEN.has(p.id) || !!listQuery('pj-list');
+  const toggle = subs.length ? `<button type="button" class="btn small outline" aria-expanded="${open}" onclick="pjToggleSubs(${p.id})">${open ? '&#9660;' : '&#9654;'} ${subs.length} sub-project${subs.length > 1 ? 's' : ''}</button>` : '';
+  const title = p.parent_project_id ? `<span class="muted">Sub-Project:</span> ${esc(p.title)}` : `${esc(p.title)}${toggle ? '<div style="margin-top:4px;">' + toggle + '</div>' : ''}`;
+  return `
+        <tr data-project-row="${p.id}"><td style="white-space:nowrap;">${p.parent_project_id ? '&nbsp;&nbsp;&#8627; ' : ''}${esc(p.project_code)}</td><td style="white-space:nowrap;">${pjOrderCell(p)}</td><td>${title}</td><td>${esc(p.client_name)||'-'}</td><td>${badge(p.status)}</td><td>${esc(p.pm_name)}</td>
         <td class="pr-target">${p.target_date ? `<b>${fmtDMY(p.target_date)}</b>` : '<span class="muted">Not planned yet</span>'}</td>
         <td>${actionButtonsCell(`<button class="btn small outline" onclick="viewProjectCards(${p.id}, '${esc(p.project_code)}')">View Pipeline</button>
           ${p.status !== 'Completed' && p.status !== 'Cancelled' && !p.order_closed && !p.order_cancelled ? `<button class="btn small" type="button" onclick="openProjectRequestMaterial(${p.id}, '${esc(p.project_code)}')">Request Material</button>` : ''}
-          ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openDeleteProject(${p.id}, '${esc(p.project_code)}')">Delete</button>` : ''}`)}</td></tr>`);
+          ${!p.parent_project_id && has('project.create') ? `<button class="btn small outline" type="button" onclick="openAddSubProject(${p.id}, '${esc(p.project_code)}')">+ Add Sub-Project</button>` : ''}
+          ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openDeleteProject(${p.id}, '${esc(p.project_code)}')">Delete</button>` : ''}`)}</td></tr>`;
 }
+function pjListHTML() {
+  const q = listQuery('pj-list');
+  const rows = [];
+  for (const p of pjVisibleRows()) {
+    if (p.parent_project_id) continue;
+    rows.push(p);
+    if (q) rows.push(...pjSubsOf(p.id).filter(s => pjMatches(s) || pjMatches(p)));
+    else if (PJ_OPEN.has(p.id)) rows.push(...pjSubsOf(p.id));
+  }
+  if (!rows.length && q) return `<div class="empty">No projects match "${esc(q)}".</div>`;
+  return tableHTML(['Code', 'Sales Order', 'Title', 'Client', 'Status', 'PM', 'Target Completion', ''], rows, pjRowHTML);
+}
+window.openAddSubProject = async (id, code) => {
+  let cards;
+  try { cards = await api(`/projects/${id}/job-cards`); } catch (e) { alert(e.message); return; }
+  openAppModal(`New Sub-Project under ${esc(code)}`, `
+    <div><label for="sp-title">Title</label><input id="sp-title"></div>
+    <p style="margin:10px 0 4px;">Departments (unticked ones are marked Not Applicable):</p>
+    ${cards.map(c => `<label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" class="sp-stage" value="${esc(c.stage)}" checked style="width:auto;"> ${esc(STAGE_LABELS[c.stage] || c.stage)}</label>`).join('')}
+    <div id="sp-err" class="msg err" style="display:none;margin-top:8px;"></div>
+    <div class="hig-savebar"><button class="btn" type="button" id="sp-save" onclick="submitSubProject(${id})">Create Sub-Project</button></div>`);
+};
+window.submitSubProject = async (id) => {
+  const btn = document.getElementById('sp-save'); btn.disabled = true;
+  try {
+    await api(`/projects/${id}/sub-projects`, { method: 'POST', body: JSON.stringify({ title: val('sp-title'), excluded_stages: [...document.querySelectorAll('.sp-stage:not(:checked)')].map(c => c.value) }) });
+    PJ_OPEN.add(id); closeAppModal(); navigate('projects');
+  } catch (e) { btn.disabled = false; const err = document.getElementById('sp-err'); err.textContent = e.message; err.style.display = 'block'; }
+};
+// ---- Admin cleanup of blank / duplicate projects ----
+function pjCleanupHTML(rows) {
+  if (!rows.length) return '<div class="empty">No blank or duplicate projects.</div>';
+  return `<p class="muted">Only completely untouched projects can be ticked for deletion. For the others, rename them or make them a Sub-Project of the right one.</p>
+    ${tableHTML(['', 'Code', 'Title', 'Sales Order', 'Why listed', 'Activity', ''], rows, r => `
+      <tr><td>${r.removable ? `<input type="checkbox" class="pjc-sel" value="${r.id}" aria-label="Delete ${esc(r.project_code)}" style="width:auto;">` : ''}</td>
+      <td style="white-space:nowrap;">${esc(r.project_code)}</td><td>${r.blank ? '<span class="muted">(blank)</span>' : esc(r.title)}</td><td style="white-space:nowrap;">${esc(r.order_no) || '—'}</td>
+      <td>${[r.duplicate ? (r.primary ? 'Duplicate on this order (kept)' : 'Duplicate on this order') : '', r.blank ? 'Blank title' : ''].filter(Boolean).join(', ')}</td>
+      <td>${r.activity.length ? r.activity.map(([l, n]) => `${esc(l)}: ${n}`).join('<br>') : 'Untouched'}</td>
+      <td>${actionButtonsCell(`<button class="btn small outline" type="button" onclick="pjRename(${r.id})">Rename</button>
+        ${r.parent_project_id ? '' : `<button class="btn small outline" type="button" onclick="openMakeSub(${r.id})">Make Sub-Project of...</button>`}`)}</td></tr>`)}
+    <div class="form-grid" style="margin-top:10px;"><div><label for="pjc-reason">Reason for deleting</label><input id="pjc-reason"></div></div>
+    <div class="hig-savebar"><button class="btn" type="button" onclick="pjCleanupDelete()">Delete ticked</button></div>`;
+}
+window.pjCleanupDelete = async () => {
+  const ids = [...document.querySelectorAll('.pjc-sel:checked')].map(c => Number(c.value));
+  if (!ids.length) return alert('Tick at least one project.');
+  if (!val('pjc-reason').trim()) return alert('Give a reason for the cleanup.');
+  if (!confirm(`Delete ${ids.length} untouched project(s)? This cannot be undone.`)) return;
+  try {
+    const r = await api('/projects/cleanup/delete', { method: 'POST', body: JSON.stringify({ ids, reason: val('pjc-reason') }) });
+    alert(`Deleted: ${r.removed.join(', ') || 'none'}${r.skipped.length ? `\nLeft alone: ${r.skipped.join(', ')}` : ''}`);
+    navigate('projects');
+  } catch (e) { alert(e.message); }
+};
+window.pjRename = async (id) => {
+  const row = window.__PJ_ALL.find(p => p.id === id);
+  const title = prompt(`New title for ${row.project_code}`, row.title || '');
+  if (title === null) return;
+  try { await api(`/projects/${id}/title`, { method: 'PATCH', body: JSON.stringify({ title }) }); navigate('projects'); } catch (e) { alert(e.message); }
+};
+window.openMakeSub = (id) => {
+  const row = window.__PJ_ALL.find(p => p.id === id);
+  const targets = window.__PJ_ALL.filter(p => p.id !== id && !p.parent_project_id && (!row.sales_order_id || p.sales_order_id === row.sales_order_id));
+  openAppModal(`Make ${esc(row.project_code)} a Sub-Project`, targets.length ? `
+    <p class="muted">It keeps its job cards and records and gets a new Sub-Project code. Its dispatches and Bank Guarantees move to the Main Project.</p>
+    <div class="form-grid"><div><label for="ms-parent">Main Project</label><select id="ms-parent">${targets.map(p => `<option value="${p.id}">${esc(p.project_code)} - ${esc(p.title)}</option>`).join('')}</select></div>
+    <div><label for="ms-reason">Reason</label><input id="ms-reason"></div></div>
+    <div class="hig-savebar"><button class="btn" type="button" onclick="submitMakeSub(${id})">Make Sub-Project</button></div>` : '<p>There is no Main Project it can go under.</p>');
+};
+window.submitMakeSub = async (id) => {
+  try { await api(`/projects/${id}/make-sub`, { method: 'POST', body: JSON.stringify({ parent_id: Number(val('ms-parent')), reason: val('ms-reason') }) }); closeAppModal(); navigate('projects'); } catch (e) { alert(e.message); }
+};
 function pjRenderList() {
   document.getElementById('pj-list-wrap').innerHTML = pjListHTML();
   document.getElementById('pj-count').textContent = pjCountText(pjVisibleRows().length, window.__PJ_ALL.length);
@@ -38,16 +118,17 @@ window.openProjectOrder = async (soId) => {
   row.scrollIntoView({ behavior: 'smooth', block: 'center' });
 };
 PAGES.projects = async (el) => {
-  const projects = await api('/projects');
   const canCreate = has('project.create');
-  const orders = canCreate ? await api('/sales/orders') : [];
+  const [projects, orders, cleanup] = await Promise.all([api('/projects'), canCreate ? api('/sales/orders') : [], ME.role === 'Admin' ? api('/projects/cleanup') : []]);
+  const mainCode = {};
+  projects.forEach(p => { if (p.sales_order_id && !p.parent_project_id) mainCode[p.sales_order_id] = p.project_code; });
   window.__PJ_ALL = projects;
   el.innerHTML = `
     ${canCreate ? `<div class="panel">
       <h3>New Project</h3>
       <div class="form-grid">
         <div><label>Title</label><input id="pj-title"></div>
-        <div><label>Sales Order</label><select id="pj-order"><option value="">-</option>${orders.map(o => `<option value="${o.id}">${esc(o.order_no)} - ${esc(o.client_name)}</option>`).join('')}</select></div>
+        <div><label>Sales Order</label><select id="pj-order"><option value="">-</option>${orders.map(o => `<option value="${o.id}" ${mainCode[o.id] ? 'disabled' : ''}>${esc(o.order_no)} - ${esc(o.client_name)}${mainCode[o.id] ? ` (has ${esc(mainCode[o.id])})` : ''}</option>`).join('')}</select></div>
         <div><label>Start Date</label><input id="pj-start" type="date" value="${today()}"></div>
         <div><label>Target Date</label><input id="pj-target" type="date"></div>
       </div>
@@ -58,6 +139,7 @@ PAGES.projects = async (el) => {
       <div id="pj-list-wrap">${pjListHTML()}</div>
       <p class="muted" style="margin-top:10px;">Set or edit each project's department targets from the <a href="#" onclick="navigate('targets');return false;">Targets</a> tab.</p>
     `)}
+    ${ME.role === 'Admin' ? collapsiblePanel('projects-cleanup', `Cleanup &mdash; blank and duplicate projects (${cleanup.length})`, pjCleanupHTML(cleanup)) : ''}
     <div class="panel" id="pj-cards-panel" style="display:none;"><h3 id="pj-cards-title"></h3><div id="pj-cards"></div></div>
   `;
 };
@@ -91,6 +173,7 @@ window.confirmDeleteProject = async (id) => {
   } catch (e) { btn.disabled = false; fail(e.message); }
 };
 window.addProject = async () => {
+  if (!val('pj-title').trim()) return alert('Enter a project title.');
   try {
     await api('/projects', { method: 'POST', body: JSON.stringify({
       title: val('pj-title'), sales_order_id: val('pj-order') || null, start_date: val('pj-start'), target_date: val('pj-target')

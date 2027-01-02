@@ -2089,6 +2089,9 @@ const MIGRATIONS = [
   `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_mode TEXT`,
   // 'Included' | 'Excluded'; NULL (proformas from before the field) prints as Included.
   `ALTER TABLE proforma_invoices ADD COLUMN freight_terms TEXT`,
+  // Sub-Projects: one level under a Main Project; sub_seq is the Main Project's next-code counter.
+  `ALTER TABLE projects ADD COLUMN parent_project_id INTEGER REFERENCES projects(id)`,
+  `ALTER TABLE projects ADD COLUMN sub_seq INTEGER NOT NULL DEFAULT 0`,
   // Spares offer Machine Type (Admin-managed list: offer_field_options 'spares_machine_type')
   `ALTER TABLE offer_items ADD COLUMN machine_type TEXT`,
   `ALTER TABLE spares_library ADD COLUMN machine_type TEXT`,
@@ -2612,6 +2615,15 @@ const UNIQUE_INDEXES = [
 for (const stmt of UNIQUE_INDEXES) {
   try { raw.exec(stmt); } catch (e) { throw e; }
 }
+// One Main Project per Sales Order, enforced by the database. Not in the list above: a database that still holds duplicates
+// must start, so the index waits until Admin has cleaned them up (called again after each cleanup action).
+function ensureMainProjectIndex() {
+  const dup = raw.prepare(`SELECT COUNT(*) n FROM (SELECT 1 FROM projects WHERE sales_order_id IS NOT NULL AND parent_project_id IS NULL GROUP BY sales_order_id HAVING COUNT(*) > 1)`).get().n;
+  if (dup) { console.warn(`[db] ${dup} Sales Order(s) still have more than one Main Project - see Projects > Cleanup. The unique index is not in place yet.`); return false; }
+  raw.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_unique_so_main ON projects(sales_order_id) WHERE sales_order_id IS NOT NULL AND parent_project_id IS NULL');
+  return true;
+}
+ensureMainProjectIndex();
 // Plain (non-unique) lookup indexes for hot filter columns - the To-Do List's
 // role-based scoping (routes/todos.js `/mine`) now filters every request by
 // assigned_to and, via a join, by the hod's department, so both need to stay
@@ -3627,7 +3639,7 @@ function bootstrapChallanEditApproval() {
   } catch (e) { console.error('[db] Challan edit approval bootstrap failed:', e.message); }
 }
 
-module.exports = { bootstrapProjectCreateGrant, bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
+module.exports = { ensureMainProjectIndex, bootstrapProjectCreateGrant, bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,
   bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals,
   bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields,

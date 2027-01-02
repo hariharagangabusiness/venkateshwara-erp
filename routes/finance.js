@@ -23,6 +23,7 @@ const { oversightDepartmentIds } = require('../lib/roleOversight');
 const { computeVendorLedger } = require('../lib/vendorLedger');
 const { generateVendorLedgerPdf } = require('../lib/vendorLedgerPdf');
 const { makeUpload } = require('../lib/upload');
+const { mainProject } = require('../lib/mainProject');
 const router = express.Router();
 router.use(authRequired);
 // so.view_amounts: sales Proforma / Tax Invoice rows are SO-derived money. Reads are masked; routes that need prices (context, create, edit, email, PDF) and the GST summary are 403.
@@ -272,7 +273,7 @@ router.post('/foc', requirePermission('foc.request'), (req, res) => {
   let projectId = null;
   let clientId = client_id || null;
   if (sales_order_id) {
-    const project = db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(sales_order_id);
+    const project = mainProject(sales_order_id);
     if (project) projectId = project.id;
     // Customer is implied by the SO - same auto-derivation as project_id.
     const so = db.prepare('SELECT client_id FROM sales_orders WHERE id = ?').get(sales_order_id);
@@ -341,7 +342,7 @@ router.put('/foc/:id', requirePermission('foc.request', 'foc.approve'), (req, re
   let projectId = existing.project_id;
   let clientId = client_id !== undefined ? (client_id || null) : existing.client_id;
   if (sales_order_id !== undefined) {
-    const project = sales_order_id ? db.prepare('SELECT id FROM projects WHERE sales_order_id = ?').get(sales_order_id) : null;
+    const project = sales_order_id ? mainProject(sales_order_id) : null;
     projectId = project ? project.id : null;
     if (sales_order_id) {
       const so = db.prepare('SELECT client_id FROM sales_orders WHERE id = ?').get(sales_order_id);

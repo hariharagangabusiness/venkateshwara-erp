@@ -64,9 +64,10 @@ if (order.status !== 'Confirmed') {
   process.exit(0);
 }
 
-const project = db.prepare('SELECT * FROM projects WHERE sales_order_id = ?').get(order.id);
+// Main Project and any Sub-Projects.
+const projects = db.prepare('SELECT * FROM projects WHERE sales_order_id = ? ORDER BY id').all(order.id);
 let jobCardIds = [];
-if (project) {
+for (const project of projects) {
   console.log(`  linked project: ${project.project_code} (id ${project.id}), status ${project.status}`);
   const startedJobCard = db.prepare(`
     SELECT id, stage, status, started_at FROM job_cards WHERE project_id = ? AND ((status != 'Pending' AND status != 'NotApplicable') OR started_at IS NOT NULL)
@@ -77,10 +78,9 @@ if (project) {
     process.exit(0);
   }
   console.log('  job cards: none started (ok)');
-  jobCardIds = db.prepare('SELECT id FROM job_cards WHERE project_id = ?').all(project.id).map(r => r.id);
-} else {
-  console.log('  linked project: none');
+  jobCardIds.push(...db.prepare('SELECT id FROM job_cards WHERE project_id = ?').all(project.id).map(r => r.id));
 }
+if (!projects.length) console.log('  linked project: none');
 
 const manualBlockers = [
   ['Bank Guarantee (order_type/order_id)', db.prepare(`SELECT COUNT(*) as n FROM bank_guarantees WHERE order_type = 'SO' AND order_id = ?`).get(order.id).n],
@@ -88,7 +88,7 @@ const manualBlockers = [
 ];
 const fkBlockers = [
   ...findForeignKeyBlockers('sales_orders', [order.id], [...ORDER_DELETE_CASCADE_TABLES, 'projects', 'offers']),
-  ...(project ? findForeignKeyBlockers('projects', [project.id], ORDER_DELETE_CASCADE_TABLES) : []),
+  ...(projects.length ? findForeignKeyBlockers('projects', projects.map(p => p.id), [...ORDER_DELETE_CASCADE_TABLES, 'projects']) : []),
   ...(jobCardIds.length ? findForeignKeyBlockers('job_cards', jobCardIds, ORDER_DELETE_CASCADE_TABLES) : []),
 ];
 

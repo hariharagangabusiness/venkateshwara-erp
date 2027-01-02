@@ -4,7 +4,8 @@ const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
-const { projectDeletePlan, deleteProject } = require('../lib/projectDelete');
+const { projectDeletePlan, deleteProject, cleanupPreview, cleanupDelete, makeSubProject } = require('../lib/projectDelete');
+const { mainProject, takeSubCode } = require('../lib/mainProject');
 const { getProjectPlanSparesMode } = require('../lib/settings');
 const {
   PIPELINE_STAGES, STAGE_LABELS: STAGE_LABELS_SERVER, createJobCardsForProject, combinedStagesForRole,
@@ -193,7 +194,14 @@ router.get('/', (req, res) => {
 
 // Manual creation only. Projects raised by a Sales Order / Offer confirmation do not come through here.
 router.post('/', requirePermission('project.create'), (req, res) => {
-  const { sales_order_id, title, start_date, target_date } = req.body;
+  const { sales_order_id, start_date, target_date } = req.body;
+  const title = String(req.body.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Enter a project title.' });
+  if (sales_order_id) {
+    if (!db.prepare('SELECT 1 FROM sales_orders WHERE id = ?').get(sales_order_id)) return res.status(400).json({ error: 'That Sales Order does not exist.' });
+    const existing = mainProject(sales_order_id);
+    if (existing) return res.status(409).json({ error: `This Sales Order already has its Main Project ${existing.project_code}. Add a Sub-Project under it instead.` });
+  }
   const code = 'PRJ-' + Date.now();
   const info = db.prepare(`
     INSERT INTO projects (project_code, sales_order_id, title, pm_id, start_date, target_date)
@@ -203,6 +211,53 @@ router.post('/', requirePermission('project.create'), (req, res) => {
   // plus nested sub-process cards for any department that has them)
   createJobCardsForProject(db, info.lastInsertRowid);
   res.json({ id: info.lastInsertRowid, project_code: code });
+});
+
+// Sub-Project: same order (so same client) as its parent, its own pipeline; unticked departments are Not Applicable.
+router.post('/:id/sub-projects', requirePermission('project.create'), (req, res) => {
+  const parent = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
+  if (!parent) return res.status(404).json({ error: 'Not found' });
+  if (parent.parent_project_id) return res.status(400).json({ error: 'A Sub-Project cannot have its own Sub-Projects.' });
+  const title = String(req.body.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Enter a Sub-Project title.' });
+  const excluded = Array.isArray(req.body.excluded_stages) ? req.body.excluded_stages : [];
+  if (PIPELINE_STAGES.every(s => excluded.includes(s))) return res.status(400).json({ error: 'Tick at least one department.' });
+  const result = db.transaction(() => {
+    const code = takeSubCode(parent);
+    const id = db.prepare(`INSERT INTO projects (project_code, parent_project_id, sales_order_id, title, pm_id, start_date) VALUES (?,?,?,?,?,?)`)
+      .run(code, parent.id, parent.sales_order_id, title, req.user.id, localDateStr()).lastInsertRowid;
+    createJobCardsForProject(db, id);
+    return { id, project_code: code };
+  })();
+  // Outside the transaction above: excludeJobCard opens its own, and they cannot nest.
+  db.prepare('SELECT id, stage FROM job_cards WHERE project_id = ? AND parent_job_card_id IS NULL').all(result.id)
+    .filter(c => excluded.includes(c.stage)).forEach(c => excludeJobCard(db, c.id, req.user.id));
+  res.json(result);
+});
+
+// ---- Admin cleanup of blank / duplicate projects (literal routes: keep above /:id ones) ----
+router.get('/cleanup', requireRole('Admin'), (req, res) => res.json(cleanupPreview()));
+router.post('/cleanup/delete', requireRole('Admin'), (req, res) => {
+  const reason = String(req.body.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'Give a reason for the cleanup.' });
+  if (!Array.isArray(req.body.ids) || !req.body.ids.length) return res.status(400).json({ error: 'Tick at least one project.' });
+  res.json(cleanupDelete(req.body.ids, req.user.id, reason));
+});
+router.patch('/:id/title', requireRole('Admin'), (req, res) => {
+  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
+  if (!project) return res.status(404).json({ error: 'Not found' });
+  const title = String(req.body.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Enter a project title.' });
+  db.prepare('UPDATE projects SET title = ? WHERE id = ?').run(title, project.id);
+  db.prepare('INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?,?,?,?,?)').run(req.user.id, 'project_renamed', 'project', project.id, `${project.title || '(blank)'} -> ${title}`);
+  res.json({ ok: true });
+});
+router.post('/:id/make-sub', requireRole('Admin'), (req, res) => {
+  const reason = String(req.body.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'Give a reason.' });
+  const result = makeSubProject(req.params.id, req.body.parent_id, req.user.id, reason);
+  if (result.error) return res.status(400).json(result);
+  res.json(result);
 });
 
 router.get('/:id/delete-check', requireRole('Admin'), (req, res) => {
@@ -232,7 +287,7 @@ router.get('/by-sales-order/:soId', (req, res) => {
     FROM projects p
     JOIN sales_orders so ON so.id = p.sales_order_id
     LEFT JOIN clients c ON c.id = so.client_id
-    WHERE p.sales_order_id = ?
+    WHERE p.sales_order_id = ? AND p.parent_project_id IS NULL ORDER BY p.id LIMIT 1
   `).get(req.params.soId);
   if (!project) return res.json({ project: null, jobCards: [] });
   const jobCards = db.prepare(`
