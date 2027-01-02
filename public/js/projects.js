@@ -1,10 +1,47 @@
 // projects.js - Projects, Targets, Department Capacity, Job Cards.
 
 // ---- Projects ----
+const pjVisibleRows = () => (window.__PJ_ALL || []).filter(p => listMatches(listQuery('pj-list'),
+  [p.project_code, p.sales_order_no, p.title, p.client_name, p.status, p.pm_name].filter(Boolean).join(' ')));
+const pjCountText = (shown, total) => `Projects (${shown === total ? total : shown + ' of ' + total})`;
+// A link only for users whose sidebar has Sales Orders; everyone else sees the number as text.
+function pjOrderCell(p) {
+  if (!p.sales_order_no) return '<span class="muted">—</span>';
+  const canOpen = NAV.some(g => g.items.some(i => i.id === 'orders')) && (!ALLOWED_PAGES || ALLOWED_PAGES.has('orders'));
+  return canOpen ? `<a href="#" onclick="openProjectOrder(${p.sales_order_id});return false;">${esc(p.sales_order_no)}</a>` : esc(p.sales_order_no);
+}
+function pjListHTML() {
+  const rows = pjVisibleRows(), q = listQuery('pj-list');
+  if (!rows.length && q) return `<div class="empty">No projects match "${esc(q)}".</div>`;
+  return tableHTML(['Code', 'Sales Order', 'Title', 'Client', 'Status', 'PM', 'Target Completion', ''], rows, p => `
+        <tr data-project-row="${p.id}"><td style="white-space:nowrap;">${esc(p.project_code)}</td><td style="white-space:nowrap;">${pjOrderCell(p)}</td><td>${esc(p.title)}</td><td>${esc(p.client_name)||'-'}</td><td>${badge(p.status)}</td><td>${esc(p.pm_name)}</td>
+        <td class="pr-target">${p.target_date ? `<b>${fmtDMY(p.target_date)}</b>` : '<span class="muted">Not planned yet</span>'}</td>
+        <td>${actionButtonsCell(`<button class="btn small outline" onclick="viewProjectCards(${p.id}, '${esc(p.project_code)}')">View Pipeline</button>
+          ${p.status !== 'Completed' && p.status !== 'Cancelled' && !p.order_closed && !p.order_cancelled ? `<button class="btn small" type="button" onclick="openProjectRequestMaterial(${p.id}, '${esc(p.project_code)}')">Request Material</button>` : ''}
+          ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openDeleteProject(${p.id}, '${esc(p.project_code)}')">Delete</button>` : ''}`)}</td></tr>`);
+}
+function pjRenderList() {
+  document.getElementById('pj-list-wrap').innerHTML = pjListHTML();
+  document.getElementById('pj-count').textContent = pjCountText(pjVisibleRows().length, window.__PJ_ALL.length);
+}
+// The Sales Orders list and its customer groups are collapsed: open both and bring the order's row into view.
+window.openProjectOrder = async (soId) => {
+  SO_VIEW = { type: 'All', pendingOnly: false }; // either list filter could hide the order
+  await navigate('orders');
+  const sub = document.getElementById(`so-terms-row-${soId}`);
+  if (!sub) return;
+  if (document.getElementById('cp-orders-list').classList.contains('collapsed')) toggleCollapsiblePanel('orders-list');
+  const group = sub.closest('tbody[id^="so-grp-"][id$="-body"]');
+  if (group && group.style.display === 'none') toggleCustomerGroupRollup(group.id.slice(0, -5));
+  const row = sub.previousElementSibling;
+  row.style.outline = '2px solid var(--primary)';
+  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
 PAGES.projects = async (el) => {
   const projects = await api('/projects');
   const canCreate = has('project.create');
   const orders = canCreate ? await api('/sales/orders') : [];
+  window.__PJ_ALL = projects;
   el.innerHTML = `
     ${canCreate ? `<div class="panel">
       <h3>New Project</h3>
@@ -16,13 +53,9 @@ PAGES.projects = async (el) => {
       </div>
       <div class="hig-savebar"><button class="btn" onclick="addProject()">Create Project (auto-generates full department pipeline)</button></div>
     </div>` : ''}
-    ${collapsiblePanel('projects-list', `Projects (${projects.length})`, `
-      ${tableHTML(['Code', 'Title', 'Client', 'Status', 'PM', 'Target Completion', ''], projects, p => `
-        <tr data-project-row="${p.id}"><td>${esc(p.project_code)}</td><td>${esc(p.title)}</td><td>${esc(p.client_name)||'-'}</td><td>${badge(p.status)}</td><td>${esc(p.pm_name)}</td>
-        <td class="pr-target">${p.target_date ? `<b>${fmtDMY(p.target_date)}</b>` : '<span class="muted">Not planned yet</span>'}</td>
-        <td>${actionButtonsCell(`<button class="btn small outline" onclick="viewProjectCards(${p.id}, '${esc(p.project_code)}')">View Pipeline</button>
-          ${p.status !== 'Completed' && p.status !== 'Cancelled' && !p.order_closed && !p.order_cancelled ? `<button class="btn small" type="button" onclick="openProjectRequestMaterial(${p.id}, '${esc(p.project_code)}')">Request Material</button>` : ''}
-          ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openDeleteProject(${p.id}, '${esc(p.project_code)}')">Delete</button>` : ''}`)}</td></tr>`)}
+    ${collapsiblePanel('projects-list', `<span id="pj-count">${pjCountText(pjVisibleRows().length, projects.length)}</span>`, `
+      ${listSearchBoxHTML('pj-list', 'Search project code, sales order, title, client, status, PM...', pjRenderList)}
+      <div id="pj-list-wrap">${pjListHTML()}</div>
       <p class="muted" style="margin-top:10px;">Set or edit each project's department targets from the <a href="#" onclick="navigate('targets');return false;">Targets</a> tab.</p>
     `)}
     <div class="panel" id="pj-cards-panel" style="display:none;"><h3 id="pj-cards-title"></h3><div id="pj-cards"></div></div>
