@@ -6,6 +6,7 @@ const multer = require('multer');
 const { db } = require('../db');
 const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
 const sparesMatch = require('../lib/sparesMatch');
+const sparesComparison = require('../lib/sparesComparison');
 const storeMatch = require('../lib/storeMatch');
 const { logChange } = require('../lib/settingsAudit');
 const defaults = require('../lib/offerDefaults');
@@ -1061,6 +1062,12 @@ router.put('/:id', offerPerm(), (req, res) => {
     return res.status(403).json({ error: 'Only Admin can edit a Standard Template - use "Create Offer from Template" to start a real customer offer from it.' });
   }
 
+  // Won means "became a Sales Order" (POST /:id/confirm); it cannot be typed in without one.
+  if (f.status === 'Won' && existing.status !== 'Won'
+    && !db.prepare("SELECT 1 FROM sales_orders WHERE id = ? AND status <> 'Cancelled'").get(existing.sales_order_id)) {
+    return res.status(400).json({ error: 'An offer becomes Won only by confirming it into a Sales Order.' });
+  }
+
   let targetId = existing.id;
   let forked = false;
   if (existing.status !== 'Draft' && !f.statusOnly) {
@@ -1621,7 +1628,11 @@ router.post('/:id/confirm', requirePermission('sales_order.manage'), async (req,
       client: confirmClient,
     });
   }
-  const orderValue = full.items.reduce((a, b) => a + Number(b.total_price || 0), 0);
+  // A Spares offer priced only on its Annexure tab: those priced rows ARE what is being ordered (owner rule, 2027-01-02).
+  const annexureLines = full.offer.offer_format === 'Spares' && !full.items.length
+    ? full.annexures.filter(a => Number(a.rate) > 0).map(a => ({ ...a, orderQty: sparesComparison.annexureQty(a.qty) }))
+    : [];
+  const orderValue = full.items.reduce((a, b) => a + Number(b.total_price || 0), 0) + annexureLines.reduce((a, r) => a + r.orderQty * Number(r.rate), 0);
 
   const tx = db.transaction(() => {
     const orderNo = 'SO-' + Date.now();
@@ -1681,6 +1692,13 @@ router.post('/:id/confirm', requirePermission('sales_order.manage'), async (req,
         );
       });
     }
+
+    const insertAnnexureLine = db.prepare(`
+      INSERT INTO sales_order_items (sales_order_id, description, hsn_code, item_code, quantity, unit, rate, value, gst_rate, sort_order, unit_price, source_annexure_id)
+      VALUES (?,?,?,?,?,?,?,?,18,?,?,?)
+    `);
+    annexureLines.forEach((r, i) => insertAnnexureLine.run(salesOrderId, r.description || r.item_code || 'Item', r.hsn_code || null, r.item_code || null,
+      r.orderQty, r.unit || 'Nos', Number(r.rate), r.orderQty * Number(r.rate), i, Number(r.rate), r.id));
 
     // The order gets its own editable copy of the offer's content (header, tech specs, bought-out, annexure grid, line extras).
     copyOfferContentToOrder(db, full.offer.id, salesOrderId);
@@ -1829,7 +1847,6 @@ router.delete('/:id', requireRole('Admin'), (req, res) => {
 // against a new spares RFQ - see lib/sparesComparison.js for the matching
 // logic (Spares Library id where available, a normalized-description
 // fallback otherwise, flagged `approximate` either way it's used).
-const sparesComparison = require('../lib/sparesComparison');
 // The ordered side of the comparison is read from Sales Order lines, so it follows so.view_amounts (offered prices stay visible).
 router.use('/spares-comparison', soAmountMask([], SPARES_ORDERED_KEYS));
 router.get('/spares-comparison/customer/:clientId', offerPerm(), (req, res) => {

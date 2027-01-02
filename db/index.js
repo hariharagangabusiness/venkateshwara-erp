@@ -2053,6 +2053,8 @@ const MIGRATIONS = [
   // a Spares offer's per-item picture. Nullable - a line added directly via
   // the Items panel (no offer counterpart) simply has none.
   `ALTER TABLE sales_order_items ADD COLUMN source_offer_item_id INTEGER REFERENCES offer_items(id)`,
+  // set when the line came from an Annexure-only Spares offer (no FK: a plain back-reference)
+  `ALTER TABLE sales_order_items ADD COLUMN source_annexure_id INTEGER`,
   // Offer-style line extras (2026-11-30) - must come after sales_order_items is created above (a fresh install has no such table earlier in this list)
   `ALTER TABLE sales_order_items ADD COLUMN item_code TEXT`,
   `ALTER TABLE sales_order_items ADD COLUMN section_title TEXT`,
