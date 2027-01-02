@@ -3186,6 +3186,19 @@ function bootstrapStockValuationGrant() {
   } catch (e) { console.error('[db] stock.view_valuation grant failed:', e.message); }
 }
 
+// project.create: manual "New Project" only. Granted once to ProjectManager (Admin bypasses), so a later revocation sticks.
+function bootstrapProjectCreateGrant() {
+  try {
+    raw.exec(`INSERT OR IGNORE INTO permissions (code) VALUES ('project.create')`);
+    if (raw.prepare(`SELECT value FROM settings WHERE key = 'project_create_granted'`).get()) return;
+    raw.exec(`
+      INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+      SELECT r.id, (SELECT id FROM permissions WHERE code = 'project.create') FROM roles r WHERE r.name = 'ProjectManager'
+    `);
+    raw.prepare(`INSERT INTO settings (key, value) VALUES ('project_create_granted', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'`).run();
+  } catch (e) { console.error('[db] project.create grant failed:', e.message); }
+}
+
 // so.view_amounts (2026-12-09): who may see / enter Sales Order money (rate, value, order value, BG amounts, pending value). Same flagged
 // one-time grant as stock.view_valuation above, so Admin's later revocation on Role Permissions sticks.
 function bootstrapSoViewAmountsGrant() {
@@ -3614,7 +3627,7 @@ function bootstrapChallanEditApproval() {
   } catch (e) { console.error('[db] Challan edit approval bootstrap failed:', e.message); }
 }
 
-module.exports = { bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
+module.exports = { bootstrapProjectCreateGrant, bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,
   bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals,
   bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields,

@@ -2,7 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { db } = require('../db');
-const { SECRET, authRequired, canViewSoAmounts } = require('../middleware/auth');
+const { SECRET, authRequired, canViewSoAmounts, hasPermission } = require('../middleware/auth');
 const { createToken, verifyToken, consumeToken } = require('../lib/passwordReset');
 const { sendMail } = require('../lib/mailer');
 const { computeAllowedPages } = require('../lib/pageAccess');
@@ -136,14 +136,9 @@ router.get('/my-pages', authRequired, (req, res) => {
 
 // Permissions for current user's role (for frontend nav gating)
 router.get('/my-permissions', authRequired, (req, res) => {
-  if (req.user.role_name === 'Admin') {
-    const all = db.prepare('SELECT code FROM permissions').all().map(r => r.code);
-    return res.json({ role: 'Admin', permissions: all });
-  }
-  const rows = db.prepare(`
-    SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = ?
-  `).all(req.user.role_id);
-  res.json({ role: req.user.role_name, permissions: rows.map(r => r.code) });
+  // Same test the server routes use (Admin, role, oversight, per-user / department extras), so the screen shows what will be allowed.
+  const permissions = db.prepare('SELECT code FROM permissions').all().map(r => r.code).filter(c => hasPermission(req.user, c));
+  res.json({ role: req.user.role_name, permissions });
 });
 
 module.exports = router;

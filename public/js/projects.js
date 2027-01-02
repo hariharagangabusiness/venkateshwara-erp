@@ -3,9 +3,10 @@
 // ---- Projects ----
 PAGES.projects = async (el) => {
   const projects = await api('/projects');
-  const orders = await api('/sales/orders');
+  const canCreate = has('project.create');
+  const orders = canCreate ? await api('/sales/orders') : [];
   el.innerHTML = `
-    <div class="panel">
+    ${canCreate ? `<div class="panel">
       <h3>New Project</h3>
       <div class="form-grid">
         <div><label>Title</label><input id="pj-title"></div>
@@ -14,17 +15,47 @@ PAGES.projects = async (el) => {
         <div><label>Target Date</label><input id="pj-target" type="date"></div>
       </div>
       <div class="hig-savebar"><button class="btn" onclick="addProject()">Create Project (auto-generates full department pipeline)</button></div>
-    </div>
+    </div>` : ''}
     ${collapsiblePanel('projects-list', `Projects (${projects.length})`, `
       ${tableHTML(['Code', 'Title', 'Client', 'Status', 'PM', 'Target Completion', ''], projects, p => `
         <tr data-project-row="${p.id}"><td>${esc(p.project_code)}</td><td>${esc(p.title)}</td><td>${esc(p.client_name)||'-'}</td><td>${badge(p.status)}</td><td>${esc(p.pm_name)}</td>
         <td class="pr-target">${p.target_date ? `<b>${fmtDMY(p.target_date)}</b>` : '<span class="muted">Not planned yet</span>'}</td>
         <td>${actionButtonsCell(`<button class="btn small outline" onclick="viewProjectCards(${p.id}, '${esc(p.project_code)}')">View Pipeline</button>
-          ${p.status !== 'Completed' && p.status !== 'Cancelled' && !p.order_closed && !p.order_cancelled ? `<button class="btn small" type="button" onclick="openProjectRequestMaterial(${p.id}, '${esc(p.project_code)}')">Request Material</button>` : ''}`)}</td></tr>`)}
+          ${p.status !== 'Completed' && p.status !== 'Cancelled' && !p.order_closed && !p.order_cancelled ? `<button class="btn small" type="button" onclick="openProjectRequestMaterial(${p.id}, '${esc(p.project_code)}')">Request Material</button>` : ''}
+          ${ME.role === 'Admin' ? `<button class="btn small outline" type="button" onclick="openDeleteProject(${p.id}, '${esc(p.project_code)}')">Delete</button>` : ''}`)}</td></tr>`)}
       <p class="muted" style="margin-top:10px;">Set or edit each project's department targets from the <a href="#" onclick="navigate('targets');return false;">Targets</a> tab.</p>
     `)}
     <div class="panel" id="pj-cards-panel" style="display:none;"><h3 id="pj-cards-title"></h3><div id="pj-cards"></div></div>
   `;
+};
+window.openDeleteProject = async (id, code) => {
+  let plan;
+  try { plan = await api(`/projects/${id}/delete-check`); } catch (e) { alert(e.message); return; }
+  if (plan.blockers.length) {
+    openAppModal(`Cannot delete ${esc(code)}`, `<p>This project has real activity, so it cannot be deleted:</p>
+      <ul>${plan.blockers.map(([label, n]) => `<li>${esc(label)}: <b>${n}</b></li>`).join('')}</ul>
+      <div class="hig-savebar"><button class="btn outline" type="button" onclick="closeAppModal()">Close</button></div>`);
+    return;
+  }
+  openAppModal(`Delete project ${esc(code)}`, `
+    <p>Will delete: <b>${plan.jobCards}</b> untouched job cards.</p>
+    ${plan.unlink.length ? `<p>Will unlink (the records are kept):</p><ul>${plan.unlink.map(u => `<li>${esc(u.label)}: ${u.ids.length}</li>`).join('')}</ul>` : ''}
+    <p class="muted">The Sales Order stays as it is. This cannot be undone.</p>
+    <label for="pj-del-reason">Reason *</label><textarea id="pj-del-reason" rows="3" required></textarea>
+    <div id="pj-del-err" class="msg err" style="display:none;margin-top:8px;"></div>
+    <div class="hig-savebar"><button class="btn outline" type="button" onclick="closeAppModal()">Cancel</button>
+      <button class="btn" type="button" id="pj-del-btn" onclick="confirmDeleteProject(${id})">Delete Project</button></div>`);
+};
+window.confirmDeleteProject = async (id) => {
+  const err = document.getElementById('pj-del-err'), btn = document.getElementById('pj-del-btn');
+  const fail = (m) => { err.textContent = m; err.style.display = 'block'; };
+  if (!val('pj-del-reason').trim()) return fail('Give a reason for deleting this project.');
+  btn.disabled = true;
+  try {
+    await api(`/projects/${id}`, { method: 'DELETE', body: JSON.stringify({ reason: val('pj-del-reason') }) });
+    closeAppModal();
+    navigate('projects');
+  } catch (e) { btn.disabled = false; fail(e.message); }
 };
 window.addProject = async () => {
   try {

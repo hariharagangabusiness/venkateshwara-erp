@@ -12,7 +12,7 @@ const cors = require('cors');
 const path = require('path');
 
 // initializes db + runs schema on require
-const { isNew, bootstrapForeignPayments, bootstrapBgManageGrant, bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission, bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals, bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields, bootstrapServiceRequestApproval, bootstrapGrnReconciliationApproval, bootstrapTodoCompletionApproval, bootstrapJobCardRecallPermission, bootstrapProjectPlanSparesPermission, bootstrapTourExpenseGrant, bootstrapSalesReturnApproval, bootstrapChallanEditApproval } = require('./db');
+const { isNew, bootstrapForeignPayments, bootstrapBgManageGrant, bootstrapProjectCreateGrant, bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission, bootstrapPurchaseOrderApproval, bootstrapPurchaseInvoiceApproval, bootstrapHrCompensationApprovals, bootstrapSalesFulfillmentApprovals, bootstrapPurchaseApproverGrants, bootstrapDataExportGrant, repairCorruptedEmployeeNumericFields, bootstrapServiceRequestApproval, bootstrapGrnReconciliationApproval, bootstrapTodoCompletionApproval, bootstrapJobCardRecallPermission, bootstrapProjectPlanSparesPermission, bootstrapTourExpenseGrant, bootstrapSalesReturnApproval, bootstrapChallanEditApproval } = require('./db');
 const { getUploadsDir } = require('./lib/paths');
 
 // Seed roles/departments/permissions/demo users/admin login whenever the
@@ -34,6 +34,7 @@ if (isNew) {
 bootstrapForeignPayments();
 bootstrapBgManageGrant();
 bootstrapStockValuationGrant();
+bootstrapProjectCreateGrant();
 bootstrapSoViewAmountsGrant();
 bootstrapSparesLibraryReviewPermission();
 bootstrapPurchaseOrderApproval();

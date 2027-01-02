@@ -1322,7 +1322,7 @@ const HISTORY_ACTION_LABELS = {
   item_added: 'Line added', item_edited: 'Line edited', item_deleted: 'Line deleted', po_updated: 'Customer PO updated',
   po_terms_accepted: 'PO terms accepted', po_terms_mismatch_acknowledged: 'PO terms mismatch acknowledged',
   order_status_synced: 'Order status updated (FG dispatch approved)', dispatch_deleted: 'FG dispatch deleted',
-  order_closed: 'Order closed by Admin (cleanup)',
+  order_closed: 'Order closed by Admin (cleanup)', project_deleted: 'Project deleted',
   terms_changed: 'Terms changed', dispatch_auto_approved: 'FG dispatch approved', dispatch_cancelled: 'FG dispatch cancelled', dispatch_emailed: 'FG dispatch emailed',
   dispatch_recorded_historical: 'Historical dispatch recorded',
   proforma_edited: 'Proforma invoice edited', proforma_received: 'Proforma payment received', proforma_cancelled: 'Proforma invoice cancelled', proforma_emailed: 'Proforma invoice emailed',
@@ -1399,7 +1399,8 @@ router.post('/orders/:id/regenerate-annexure', requirePermission('sales_order.ma
     return res.status(400).json({ error: 'This annexure is awaiting approval and cannot be regenerated - it must be approved or rejected first.' });
   }
   try {
-    ensureProjectForOrder(salesOrder, req.user.id);
+    // Backfills the project of an old order, but never brings back one an Admin deleted.
+    if (!db.prepare(`SELECT 1 FROM audit_log WHERE entity_type = 'sales_order' AND entity_id = ? AND action = 'project_deleted'`).get(salesOrder.id)) ensureProjectForOrder(salesOrder, req.user.id);
     const annex = await ensureAnnexureForOrder(salesOrder);
     logSalesOrderEvent(req.user.id, 'annexure_regenerated', salesOrder.id, 'Annexure regenerated from live order/offer data.');
     res.json({ ok: true, annexureFile: annex.fileName });

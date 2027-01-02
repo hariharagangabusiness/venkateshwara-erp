@@ -42,7 +42,7 @@ departments.forEach(d => insertDept.run(d));
 const permissionCodes = [
   'user.manage', 'role.manage',
   'lead.manage', 'sales_order.manage',
-  'project.manage', 'job_card.manage',
+  'project.manage', 'project.create', 'job_card.manage',
   'purchase_request.create', 'purchase_request.approve', 'purchase_order.manage',
   'store.manage', 'item.manage',
   'expense_voucher.create', 'expense_voucher.approve', 'expense_voucher.view_all',

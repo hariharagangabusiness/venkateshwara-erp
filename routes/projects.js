@@ -3,7 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { db } = require('../db');
-const { authRequired, requirePermission, hasPermission } = require('../middleware/auth');
+const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
+const { projectDeletePlan, deleteProject } = require('../lib/projectDelete');
 const { getProjectPlanSparesMode } = require('../lib/settings');
 const {
   PIPELINE_STAGES, STAGE_LABELS: STAGE_LABELS_SERVER, createJobCardsForProject, combinedStagesForRole,
@@ -190,7 +191,8 @@ router.get('/', (req, res) => {
   `).all());
 });
 
-router.post('/', requirePermission('project.manage'), (req, res) => {
+// Manual creation only. Projects raised by a Sales Order / Offer confirmation do not come through here.
+router.post('/', requirePermission('project.create'), (req, res) => {
   const { sales_order_id, title, start_date, target_date } = req.body;
   const code = 'PRJ-' + Date.now();
   const info = db.prepare(`
@@ -201,6 +203,20 @@ router.post('/', requirePermission('project.manage'), (req, res) => {
   // plus nested sub-process cards for any department that has them)
   createJobCardsForProject(db, info.lastInsertRowid);
   res.json({ id: info.lastInsertRowid, project_code: code });
+});
+
+router.get('/:id/delete-check', requireRole('Admin'), (req, res) => {
+  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
+  if (!project) return res.status(404).json({ error: 'Not found' });
+  res.json(projectDeletePlan(project));
+});
+router.delete('/:id', requireRole('Admin'), (req, res) => {
+  const reason = String((req.body && req.body.reason) || '').trim();
+  if (!reason) return res.status(400).json({ error: 'Give a reason for deleting this project.' });
+  if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Not found' });
+  const result = deleteProject(req.params.id, req.user.id, reason);
+  if (result.blockers.length) return res.status(409).json({ error: 'This project cannot be deleted: ' + result.blockers.map(([l, n]) => `${l}: ${n}`).join(', ') + '.', blockers: result.blockers });
+  res.json({ ok: true });
 });
 
 router.patch('/:id/status', requirePermission('project.manage'), (req, res) => {
