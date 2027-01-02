@@ -1518,6 +1518,7 @@ PAGES['sales-invoices'] = async (el) => {
         ${proformaChargeFieldHTML('pf-pf', 'Packing & Forwarding', '', '')}
         ${proformaChargeFieldHTML('pf-cc', 'Courier Charges', '', '')}
         ${proformaChargeFieldHTML('pf-ins', 'Insurance', '', '')}
+        ${pfFreightHTML('pf-freight', '')}
       </div>
       ${pfTotalsHTML('pf')}
       <p class="muted" style="margin-top:4px;">Ship To is picked up from the client's Shipping address. Payment Terms are copied from the Sales Order and saved on this proforma.</p>
@@ -1710,10 +1711,18 @@ window.pfDefaults = () => {
   pfRecalc('pf');
 };
 const pfClaimPayload = (p) => (val(p + '-cm') === 'full' ? { advance_claim_amount: '', advance_claim_percent: '' } : PF_FORM[p].claimBy === 'amount' ? { advance_claim_amount: val(p + '-ca'), advance_claim_percent: '' } : { advance_claim_percent: val(p + '-cp'), advance_claim_amount: '' });
+const PF_FREIGHT_REQUIRED = 'Select Freight Charges: Excluded or Included.';
+function pfFreightHTML(id, value) {
+  return `<div><label for="${id}">Freight Charges *</label><select id="${id}" required>
+    <option value="">-- Select Freight Charges --</option>
+    ${['Excluded', 'Included'].map(v => `<option value="${v}" ${value === v ? 'selected' : ''}>${v}</option>`).join('')}
+  </select></div>`;
+}
 window.generateProforma = async () => {
   const errEl = document.getElementById('pf-err'); errEl.style.display = 'none';
   const soId = val('pf-so');
   if (!soId) { errEl.textContent = 'Pick a sales order.'; errEl.style.display = 'block'; return; }
+  if (!val('pf-freight')) { errEl.textContent = PF_FREIGHT_REQUIRED; errEl.style.display = 'block'; return; }
   const selectedLines = PF_LINES.filter(l => l.selected);
   try {
     const r = await api(`/finance/proforma-invoices/from-sales-order/${soId}`, { method: 'POST', body: JSON.stringify({
@@ -1728,7 +1737,7 @@ window.generateProforma = async () => {
       ...proformaChargePayload('pf-pf', 'packing_forwarding_percent', 'packing_forwarding_amount'),
       ...proformaChargePayload('pf-cc', 'courier_charges_percent', 'courier_charges_amount'),
       ...proformaChargePayload('pf-ins', 'insurance_percent', 'insurance_amount'),
-      advance_received: val('pf-advance'), payment_terms: val('pf-terms'), ...pfClaimPayload('pf'),
+      advance_received: val('pf-advance'), payment_terms: val('pf-terms'), ...pfClaimPayload('pf'), freight_terms: val('pf-freight'),
     })});
     // Doesn't block creation (Finance may legitimately need to invoice
     // before the bank paperwork clears) - just surfaces the gap loudly
@@ -1794,6 +1803,7 @@ window.openEditProforma = async (id) => {
       ${proformaChargeFieldHTML('pfe-pf', 'Packing & Forwarding', pf.packing_forwarding_percent, pf.packing_forwarding_amount)}
       ${proformaChargeFieldHTML('pfe-cc', 'Courier Charges', pf.courier_charges_percent, pf.courier_charges_amount)}
       ${proformaChargeFieldHTML('pfe-ins', 'Insurance', pf.insurance_percent, pf.insurance_amount)}
+      ${pfFreightHTML('pfe-freight', pf.freight_terms)}
     </div>
     ${pfTotalsHTML('pfe', pf)}
     </div>
@@ -1820,6 +1830,7 @@ window.pfePrefillAmountFromPercent = (soId) => {
 };
 window.saveEditProforma = async (id) => {
   const errEl = document.getElementById('pfe-err'); errEl.style.display = 'none';
+  if (!val('pfe-freight')) { errEl.textContent = PF_FREIGHT_REQUIRED; errEl.style.display = 'block'; return; }
   const selectedLines = PFE_LINES.filter(l => l.selected);
   try {
     await api(`/finance/proforma-invoices/${id}`, { method: 'PUT', body: JSON.stringify({
@@ -1834,7 +1845,7 @@ window.saveEditProforma = async (id) => {
       ...proformaChargePayload('pfe-pf', 'packing_forwarding_percent', 'packing_forwarding_amount'),
       ...proformaChargePayload('pfe-cc', 'courier_charges_percent', 'courier_charges_amount'),
       ...proformaChargePayload('pfe-ins', 'insurance_percent', 'insurance_amount'),
-      advance_received: val('pfe-advance'), payment_terms: val('pfe-terms'), ...pfClaimPayload('pfe'),
+      advance_received: val('pfe-advance'), payment_terms: val('pfe-terms'), ...pfClaimPayload('pfe'), freight_terms: val('pfe-freight'),
     })});
     confirmSavedThenClose(`pfe-save-btn-${id}`, 'sales-invoices');
   } catch (e) { errEl.textContent = e.message; errEl.style.display = 'block'; }
