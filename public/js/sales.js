@@ -3826,6 +3826,8 @@ window.editOfferItem = async (itemId) => {
   EDITING_OFFER_ITEM_ID = itemId;
   document.getElementById('it-code').value = it.item_code || '';
   document.getElementById('it-section').value = it.section_title || '';
+  // keep the line's Spares Library pick, or saving the edit would unlink it
+  if (window.__IS_SPARES_OFFER) document.getElementById('it-section-select').value = it.spares_library_id || '';
   document.getElementById('it-desc').value = it.description || '';
   document.getElementById('it-summary').value = it.summary || '';
   document.getElementById('it-qty').value = it.qty;
@@ -4090,47 +4092,56 @@ PAGES['sales-analytics'] = async (el) => {
 // ---- Spares Price Comparison (2026-11-01) ----
 // Finance's "what did we quote vs. what did they actually order" review
 // before quoting a new spares RFQ - a per-customer lookup plus a QoQ/YoY
-// rollup across every customer. See lib/sparesComparison.js for the match
-// logic (Spares Library id where available, else a normalized-description
-// fallback, flagged `approximate` either way it's rendered here).
+// rollup across every customer. See lib/sparesComparison.js for the rules
+// (net rates; `approximate` = not linked to a Spares Library entry).
 let SPARES_TREND_PERIOD = 'quarter';
 function sparesApproxNote(row) {
-  return row.approximate ? ' <span class="muted" title="Matched by description text, not a Spares Library id or Item Code - may be approximate.">(approx.)</span>' : '';
+  return row.approximate ? ' <span class="muted" title="Not linked to a Spares Library entry - matched by exact name and description.">(approx.)</span>' : '';
 }
 function sparesSourceBadge(row) {
   return row.source === 'annexure'
     ? ' <span class="badge" style="background:#e8f1f8;color:#2f5f8a;" title="Priced on this offer\'s Annexure tab (pasted/uploaded price list), not Scope of Supply.">Annexure</span>'
     : ' <span class="badge" style="background:#f1e6da;color:#8a5a2f;" title="Priced on this offer\'s Scope of Supply tab.">Scope of Supply</span>';
 }
-function renderSparesPerCustomerTable(rows) {
-  if (!rows.length) return '<p class="empty">No spares quote history for this customer yet.</p>';
-  return tableHTML(['Spare', 'Source', 'Last Quoted Rate', 'Quoted On', 'Last Ordered Rate', 'Ordered On', 'Quotes', 'Orders'], rows, r => `
+function sparesNameCell(r) {
+  const details = [r.description, r.make && 'Make ' + r.make, r.part_code && 'Part ' + r.part_code, r.hsn_code && 'HSN ' + r.hsn_code].filter(Boolean);
+  return `<td><b>${esc(r.spare)}</b>${sparesApproxNote(r)}${details.length ? `<div class="muted">${esc(details.join(' · '))}</div>` : ''}</td>`;
+}
+// Net rate x qty, with list price and line discount underneath when there was one.
+function sparesRateCell(rate, qty, list, discount) {
+  if (rate === null) return '<td>-</td>';
+  return `<td>₹${fmt(rate)} <span class="muted">x ${esc(qty)}</span>${discount ? `<div class="muted">list ₹${fmt(list)}, disc ₹${fmt(discount)}</div>` : ''}</td>`;
+}
+function renderSparesTable(rows, withCustomer) {
+  const heads = ['Spare', 'Source', 'Unit', 'Last Quoted (net)', 'Quoted On', 'Last Ordered (net)', 'Ordered On', 'Quotes', 'Orders'];
+  return tableHTML(withCustomer ? ['Customer', ...heads] : heads, rows, r => `
     <tr>
-      <td>${esc(r.spare)}${sparesApproxNote(r)}</td>
+      ${withCustomer ? `<td>${esc(r.client_name)}</td>` : ''}
+      ${sparesNameCell(r)}
       <td>${sparesSourceBadge(r)}</td>
-      <td>₹${fmt(r.last_quoted_rate)}</td>
+      <td>${esc(r.unit)}</td>
+      ${sparesRateCell(r.last_quoted_rate, r.last_quoted_qty, r.last_quoted_list_price, r.last_quoted_discount)}
       <td>${r.last_quoted_date ? fmtDMY(r.last_quoted_date) : '-'}</td>
-      <td>${r.last_ordered_rate !== null ? '₹' + fmt(r.last_ordered_rate) : '-'}</td>
+      ${sparesRateCell(r.last_ordered_rate, r.last_ordered_qty, r.last_ordered_list_price, r.last_ordered_discount)}
       <td>${r.last_ordered_date ? fmtDMY(r.last_ordered_date) : '-'}</td>
       <td>${r.quote_count}</td>
       <td>${r.order_count}</td>
     </tr>`);
 }
-function renderSparesSearchTable(rows) {
-  if (!rows.length) return '<p class="empty">No matching spare found in any customer\'s quote history.</p>';
-  return tableHTML(['Customer', 'Spare', 'Source', 'Last Quoted Rate', 'Quoted On', 'Last Ordered Rate', 'Ordered On', 'Quotes', 'Orders'], rows, r => `
-    <tr>
-      <td>${esc(r.client_name)}</td>
-      <td>${esc(r.spare)}${sparesApproxNote(r)}</td>
-      <td>${sparesSourceBadge(r)}</td>
-      <td>₹${fmt(r.last_quoted_rate)}</td>
-      <td>${r.last_quoted_date ? fmtDMY(r.last_quoted_date) : '-'}</td>
-      <td>${r.last_ordered_rate !== null ? '₹' + fmt(r.last_ordered_rate) : '-'}</td>
-      <td>${r.last_ordered_date ? fmtDMY(r.last_ordered_date) : '-'}</td>
-      <td>${r.quote_count}</td>
-      <td>${r.order_count}</td>
-    </tr>`);
-}
+const SPARES_RATE_NOTE = '<p class="muted">Rates are per unit after discount, excluding GST. Each offer counts once (latest sent version); drafts and cancelled orders are left out.</p>';
+window.loadSparesAudit = async () => {
+  const wrap = document.getElementById('spc-audit-wrap');
+  wrap.innerHTML = '<p class="muted">Checking...</p>';
+  try {
+    const { links, annexure } = await api('/offers/spares-comparison/audit');
+    const ref = (r) => `<td>${esc(r.offer_no)} v${esc(r.version)} <span class="muted">${esc(r.status)}</span></td><td>${esc(r.client_name || '-')}</td>`;
+    wrap.innerHTML = `
+      <h4>Spares Library link missing (${links.length})</h4>
+      ${links.length ? tableHTML(['Offer', 'Customer', 'Line', 'Library entry', 'Evidence'], links, r => `<tr>${ref(r)}<td>${esc(r.spare)}</td><td>${esc(r.library_title)}</td><td>${esc(r.evidence)}</td></tr>`) : '<p class="empty">None found.</p>'}
+      <h4>Annexure columns lost on revision (${annexure.length})</h4>
+      ${annexure.length ? tableHTML(['Offer', 'Customer', 'Line', 'Earlier version had', 'Item Code', 'HSN', 'Rate'], annexure, r => `<tr>${ref(r)}<td>${esc(r.description)}</td><td>v${esc(r.from_version)}</td><td>${esc(r.item_code || '-')}</td><td>${esc(r.hsn_code || '-')}</td><td>${r.rate ? '₹' + fmt(r.rate) : '-'}</td></tr>`) : '<p class="empty">None found.</p>'}`;
+  } catch (e) { wrap.innerHTML = `<p class="msg err">${esc(e.message)}</p>`; }
+};
 window.searchSparesByName = async () => {
   const q = val('spc-search-q').trim();
   const wrap = document.getElementById('spc-search-wrap');
@@ -4138,7 +4149,7 @@ window.searchSparesByName = async () => {
   wrap.innerHTML = '<p class="muted">Searching...</p>';
   try {
     const rows = await api('/offers/spares-comparison/search?q=' + encodeURIComponent(q));
-    wrap.innerHTML = renderSparesSearchTable(rows);
+    wrap.innerHTML = rows.length ? SPARES_RATE_NOTE + renderSparesTable(rows, true) : '<p class="empty">No matching spare found in any customer\'s quote history.</p>';
   } catch (e) { wrap.innerHTML = `<p class="msg err">${esc(e.message)}</p>`; }
 };
 let SPARES_SEARCH_TIMER = null;
@@ -4153,7 +4164,7 @@ window.loadSparesPerCustomer = async () => {
   wrap.innerHTML = '<p class="muted">Loading...</p>';
   try {
     const rows = await api('/offers/spares-comparison/customer/' + clientId);
-    wrap.innerHTML = renderSparesPerCustomerTable(rows);
+    wrap.innerHTML = rows.length ? SPARES_RATE_NOTE + renderSparesTable(rows, false) : '<p class="empty">No spares quote history for this customer yet.</p>';
   } catch (e) { wrap.innerHTML = `<p class="msg err">${esc(e.message)}</p>`; }
 };
 function groupSparesTrendByPeriod(rows) {
@@ -4174,8 +4185,8 @@ async function loadSparesTrend() {
     wrap.innerHTML = groups.map(([period, periodRows], i) => collapsiblePanel(`spc-trend-period-${i}`, `${esc(period)} (${periodRows.length} spare${periodRows.length === 1 ? '' : 's'})`, `
       ${tableHTML(['Spare', 'Avg Quoted Rate', 'Avg Ordered Rate', 'Quotes', 'Orders'], periodRows, r => `
         <tr>
-          <td>${esc(r.spare)}${sparesApproxNote(r)}</td>
-          <td>₹${fmt(r.avg_quoted_rate)}</td>
+          ${sparesNameCell(r)}
+          <td>${r.avg_quoted_rate !== null ? '₹' + fmt(r.avg_quoted_rate) : '-'}</td>
           <td>${r.avg_ordered_rate !== null ? '₹' + fmt(r.avg_ordered_rate) : '-'}</td>
           <td>${r.quote_count}</td>
           <td>${r.order_count}</td>
@@ -4194,7 +4205,7 @@ PAGES['spares-comparison'] = async (el) => {
   el.innerHTML = `
     <div class="panel">
       <h3>Search by Spare Part</h3>
-      <p class="muted">Type a spare's name (library title or free-typed description) to see every customer it's ever been quoted/ordered against.</p>
+      <p class="muted">Type a spare's name or part code to see every customer it's been quoted or ordered against. Searches name, description, make, part code and HSN.</p>
       <div class="form-grid">
         <div><label>Spare Name</label><input id="spc-search-q" placeholder="e.g. Bearing 6205" oninput="debouncedSearchSpares()"></div>
       </div>
@@ -4210,12 +4221,19 @@ PAGES['spares-comparison'] = async (el) => {
     </div>
     <div class="panel">
       ${collapsiblePanel('spc-trend', 'QoQ / YoY Trend (all customers)', `
-        <p class="muted">Average quoted rate vs. average ordered rate per spare, across every customer, bucketed by period.</p>
+        <p class="muted">Average quoted vs. average ordered net rate (excluding GST) per spare, across every customer, bucketed by period.</p>
         <button type="button" class="btn small" id="spc-trend-quarter-btn" onclick="switchSparesTrendPeriod('quarter')">By Quarter</button>
         <button type="button" class="btn small outline" id="spc-trend-year-btn" onclick="switchSparesTrendPeriod('year')">By Year</button>
         <div id="spc-trend-wrap" style="margin-top:10px;"></div>
       `)}
     </div>
+    ${ME.role === 'Admin' ? `<div class="panel">
+      ${collapsiblePanel('spc-audit', 'Data check: lost library links and Annexure prices', `
+        <p class="muted">Lists lines that may have lost data through earlier edits or revisions. Nothing is changed.</p>
+        <button type="button" class="btn small" onclick="loadSparesAudit()">Run check</button>
+        <div id="spc-audit-wrap" style="margin-top:10px;"></div>
+      `)}
+    </div>` : ''}
   `;
   loadSparesTrend();
 };
