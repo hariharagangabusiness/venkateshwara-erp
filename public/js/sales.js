@@ -4121,14 +4121,14 @@ function renderSparesTable(rows, withCustomer) {
       <td>${sparesSourceBadge(r)}</td>
       <td>${esc(r.unit)}</td>
       ${sparesRateCell(r.last_quoted_rate, r.last_quoted_qty, r.last_quoted_list_price, r.last_quoted_discount)}
-      <td>${r.last_quoted_date ? fmtDMY(r.last_quoted_date) : '-'}</td>
+      <td>${r.last_quoted_date ? fmtDMY(r.last_quoted_date) : '-'}${r.last_quoted_status === 'Draft' ? ' <span class="muted" title="The latest version of this offer has not been marked Sent.">(Draft)</span>' : ''}</td>
       ${sparesRateCell(r.last_ordered_rate, r.last_ordered_qty, r.last_ordered_list_price, r.last_ordered_discount)}
       <td>${r.last_ordered_date ? fmtDMY(r.last_ordered_date) : '-'}</td>
       <td>${r.quote_count}</td>
       <td>${r.order_count}</td>
     </tr>`);
 }
-const SPARES_RATE_NOTE = '<p class="muted">Rates are per unit after discount, excluding GST. Each offer counts once (latest sent version); drafts and cancelled orders are left out.</p>';
+const SPARES_RATE_NOTE = '<p class="muted">Rates are per unit after discount, excluding GST. Each offer counts once (latest version, including drafts); cancelled orders are left out.</p>';
 window.loadSparesAudit = async () => {
   const wrap = document.getElementById('spc-audit-wrap');
   wrap.innerHTML = '<p class="muted">Checking...</p>';
