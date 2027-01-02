@@ -1121,6 +1121,8 @@ function fallbackPercent(req, so, invoiceType, defaultReceived) {
   if (Number(req.body.advance_claim_percent) > 0 || Number(req.body.advance_claim_amount) > 0 || received > 0) return 100;
   return Number(invoiceType === 'Advance' ? so.advance_percent : so.predispatch_percent) || 0;
 }
+const FREIGHT_TERMS = ['Included', 'Excluded'];
+const FREIGHT_REQUIRED = 'Select Freight Charges: Excluded or Included.';
 // What a proforma actually asks the customer for: the advance claim when there is one, else Grand Total less advance received.
 const proformaDue = (pf) => (pf.advance_claim_amount != null ? pf.advance_claim_amount : pf.total_value);
 // Every "Received" proforma on the order counts toward the next one's Advance Received (part payments before dispatch included).
@@ -1279,6 +1281,8 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
   if (!client) return res.status(400).json({ error: 'This sales order has no linked client.' });
   const { invoice_type, milestone_id, buyer_state, buyer_gstin } = req.body;
   if (!['Advance', 'PreDispatch'].includes(invoice_type)) return res.status(400).json({ error: 'invoice_type must be Advance or PreDispatch' });
+  const freightTerms = req.body.freight_terms;
+  if (!FREIGHT_TERMS.includes(freightTerms)) return res.status(400).json({ error: FREIGHT_REQUIRED });
 
   let milestone = null;
   if (milestone_id) {
@@ -1340,12 +1344,12 @@ router.post('/proforma-invoices/from-sales-order/:soId', requirePermission('sale
         place_of_supply, buyer_gstin, buyer_state, ship_to_address, taxable_value, cgst, sgst, igst,
         packing_forwarding_percent, packing_forwarding_amount, courier_charges_percent, courier_charges_amount,
         insurance_percent, insurance_amount, advance_received, total_value, status, created_by,
-        payment_terms, advance_claim_percent, advance_claim_amount, advance_claim_mode)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        payment_terms, advance_claim_percent, advance_claim_amount, advance_claim_mode, freight_terms)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(proformaNo, so.id, client.id, milestone_id || null, invoice_type,
       buyerState || company.default_place_of_supply, buyerGstin, buyerState, shipToAddress, taxableTotal, cgst, sgst, igst,
       pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total, 'Draft', req.user.id,
-      paymentTerms, claimPercent, claimAmount, claimMode);
+      paymentTerms, claimPercent, claimAmount, claimMode, freightTerms);
     const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id) VALUES (?,?,?,?,?,?,?,?,?)`);
     lineRows.forEach(r => insertItem.run(info.lastInsertRowid, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id));
     // The tax-invoice pipeline uses 'Invoiced' for this same transition -
@@ -1382,6 +1386,9 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), re
   const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(so.client_id);
   const { invoice_type, milestone_id, buyer_state, buyer_gstin } = req.body;
   if (!['Advance', 'PreDispatch'].includes(invoice_type)) return res.status(400).json({ error: 'invoice_type must be Advance or PreDispatch' });
+  // A caller that omits it keeps the stored value; a blank, or a proforma that never had one, must choose.
+  const freightTerms = req.body.freight_terms === undefined ? pf.freight_terms : req.body.freight_terms;
+  if (!FREIGHT_TERMS.includes(freightTerms)) return res.status(400).json({ error: FREIGHT_REQUIRED });
 
   let milestone = null;
   if (milestone_id) {
@@ -1424,11 +1431,11 @@ router.put('/proforma-invoices/:id', requirePermission('sales_order.manage'), re
         packing_forwarding_percent = ?, packing_forwarding_amount = ?,
         courier_charges_percent = ?, courier_charges_amount = ?,
         insurance_percent = ?, insurance_amount = ?, advance_received = ?, total_value = ?,
-        payment_terms = ?, advance_claim_percent = ?, advance_claim_amount = ?, advance_claim_mode = ?
+        payment_terms = ?, advance_claim_percent = ?, advance_claim_amount = ?, advance_claim_mode = ?, freight_terms = ?
       WHERE id = ?
     `).run(milestone_id || null, invoice_type, buyerState || company.default_place_of_supply, buyerGstin, buyerState,
       taxableTotal, cgst, sgst, igst, pfPercent, packingAmount, ccPercent, courierAmount, insPercent, insuranceAmount, advanceReceived, total,
-      paymentTerms, claimPercent, claimAmount, claimMode, pf.id);
+      paymentTerms, claimPercent, claimAmount, claimMode, freightTerms, pf.id);
     db.prepare(`DELETE FROM proforma_invoice_items WHERE proforma_id = ?`).run(pf.id);
     const insertItem = db.prepare(`INSERT INTO proforma_invoice_items (proforma_id, description, quantity, unit, rate, taxable_value, gst_rate, sort_order, sales_order_item_id) VALUES (?,?,?,?,?,?,?,?,?)`);
     lineRows.forEach(r => insertItem.run(pf.id, r.description, r.quantity, r.unit, r.rate, r.taxable_value, r.gst_rate, r.sort_order, r.sales_order_item_id));

@@ -2087,6 +2087,8 @@ const MIGRATIONS = [
   `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_percent REAL`,
   `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_amount REAL`,
   `ALTER TABLE proforma_invoices ADD COLUMN advance_claim_mode TEXT`,
+  // 'Included' | 'Excluded'; NULL (proformas from before the field) prints as Included.
+  `ALTER TABLE proforma_invoices ADD COLUMN freight_terms TEXT`,
   // Spares offer Machine Type (Admin-managed list: offer_field_options 'spares_machine_type')
   `ALTER TABLE offer_items ADD COLUMN machine_type TEXT`,
   `ALTER TABLE spares_library ADD COLUMN machine_type TEXT`,
