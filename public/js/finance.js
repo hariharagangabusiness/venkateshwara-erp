@@ -1472,10 +1472,10 @@ PAGES['sales-invoices'] = async (el) => {
   el.innerHTML = `
     <div class="panel"><h3>Generate Invoice from Sales Order</h3>
       <div class="form-grid">
-        <div><label>Sales Order</label>${salesOrderPickerHTML('inv-so', window.__INV_ORDERS, null, 'onchange="invoiceSOChanged()"')}</div>
+        <div style="grid-column:1/-1;max-width:680px;"><label>Sales Order</label>${salesOrderPickerHTML('inv-so', window.__INV_ORDERS, null, 'onchange="invoiceSOChanged()"')}</div>
         <div><label>Buyer State</label><input id="inv-buyer-state" placeholder="e.g. Haryana"></div>
         <div><label>Buyer GSTIN</label><input id="inv-buyer-gstin"></div>
-        <div><label>Item Description</label><input id="inv-desc" placeholder="Defaults to order description"></div>
+        <div><label>Item Description</label><input id="inv-desc" placeholder="Defaults to order description"><div id="inv-names" class="muted" style="font-size:12px;"></div></div>
         <div><label>HSN/SAC</label><input id="inv-hsn"></div>
         <div><label>Qty</label><input id="inv-qty" type="number" value="1"></div>
         <div><label>Rate (₹)</label><input id="inv-rate" type="number"></div>
@@ -1504,7 +1504,7 @@ PAGES['sales-invoices'] = async (el) => {
     <div class="panel" id="pf-form" oninput="pfInput('pf', event)" onchange="pfInput('pf', event)"><h3>Generate Proforma Invoice (Advance / Pre-Dispatch)</h3>
       <p class="muted">Not a tax invoice - a payment request document for an advance or pre-dispatch payment term.</p>
       <div class="form-grid">
-        <div><label>Sales Order</label>${salesOrderPickerHTML('pf-so', window.__INV_ORDERS, null, 'onchange="pfSOChanged()"')}</div>
+        <div style="grid-column:1/-1;max-width:680px;"><label>Sales Order</label>${salesOrderPickerHTML('pf-so', window.__INV_ORDERS, null, 'onchange="pfSOChanged()"')}</div>
         <div><label>Type</label><select id="pf-type" onchange="pfDefaults()"><option value="Advance">Advance</option><option value="PreDispatch">Payment Before Dispatch</option></select></div>
         <div><label>Payment Milestone (optional)</label><select id="pf-milestone" onchange="pfDefaults()"><option value="">-- None / manual amount --</option></select></div>
         <div><label>Buyer State</label><input id="pf-buyer-state" placeholder="e.g. Haryana"></div>
@@ -1600,7 +1600,7 @@ function pfLinesHTML(lines, arr, rerender) {
   const hint = (l, k) => String(l[k]) !== String(l['o_' + k]) ? `<div class="muted" style="font-size:11px;">orig: ${esc(String(l['o_' + k]))}</div>` : '';
   return gridLineTableHTML('36px minmax(220px,2fr) 90px 90px 110px 100px', ['', 'Description', 'Qty', 'Unit', 'Rate (₹)', 'GST %'], lines, (l, i) => `
       <div><input type="checkbox" ${l.selected ? 'checked' : ''} onchange="${arr}[${i}].selected=this.checked"></div>
-      <div><input value="${esc(l.description)}" style="width:100%;" onchange="${arr}[${i}].description=this.value;${rerender}()">${hint(l, 'description')}</div>
+      <div>${l.item_name ? `<div style="font-weight:600;">${esc(l.item_name)}</div>` : ''}<input value="${esc(l.description)}" style="width:100%;" onchange="${arr}[${i}].description=this.value;${rerender}()">${hint(l, 'description')}</div>
       <div><input type="number" min="0" step="any" value="${l.quantity}" style="width:80px;" onchange="${arr}[${i}].quantity=Number(this.value);${rerender}()">${hint(l, 'quantity')}</div>
       <div>${esc(l.unit || 'Nos')}</div>
       <div><input type="number" min="0" step="any" value="${l.rate}" style="width:100px;" onchange="${arr}[${i}].rate=Number(this.value);${rerender}()">${hint(l, 'rate')}</div>
@@ -1865,7 +1865,17 @@ window.invoiceSOChanged = () => {
   document.getElementById('inv-buyer-contact').value = o.client_contact_person || '';
   document.getElementById('inv-buyer-address').value = o.client_address || '';
   document.getElementById('inv-buyer-phone').value = o.client_phone || '';
+  showInvoiceItemNames(o.id);
 };
+// The names that will print above the description on the Tax Invoice line.
+async function showInvoiceItemNames(soId) {
+  const el = document.getElementById('inv-names');
+  el.textContent = '';
+  const items = await api(`/sales/orders/${soId}/items`).catch(() => []);
+  if (Number(val('inv-so')) !== soId) return;
+  const names = [...new Set(items.map(i => i.item_name).filter(Boolean))].join(' / ');
+  el.textContent = names ? 'Item name on invoice: ' + names : '';
+}
 // Same searchable-picker + auto-fill pattern as Generate Invoice's own
 // invoiceSOChanged() above (2026-10-26) - Proforma previously used a plain
 // unsearchable <select> with no auto-fill at all. Both forms share one

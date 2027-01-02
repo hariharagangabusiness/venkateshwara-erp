@@ -2093,6 +2093,9 @@ const MIGRATIONS = [
   `ALTER TABLE projects ADD COLUMN parent_project_id INTEGER REFERENCES projects(id)`,
   `ALTER TABLE projects ADD COLUMN sub_seq INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE store_material_requests ADD COLUMN request_no TEXT`,
+  // Item name / section printed with the description (lib/lineItemName.js)
+  `ALTER TABLE proforma_invoice_items ADD COLUMN item_name TEXT`,
+  `ALTER TABLE sales_invoice_items ADD COLUMN item_name TEXT`,
   // Spares offer Machine Type (Admin-managed list: offer_field_options 'spares_machine_type')
   `ALTER TABLE offer_items ADD COLUMN machine_type TEXT`,
   `ALTER TABLE spares_library ADD COLUMN machine_type TEXT`,
