@@ -2092,6 +2092,7 @@ const MIGRATIONS = [
   // Sub-Projects: one level under a Main Project; sub_seq is the Main Project's next-code counter.
   `ALTER TABLE projects ADD COLUMN parent_project_id INTEGER REFERENCES projects(id)`,
   `ALTER TABLE projects ADD COLUMN sub_seq INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE store_material_requests ADD COLUMN request_no TEXT`,
   // Spares offer Machine Type (Admin-managed list: offer_field_options 'spares_machine_type')
   `ALTER TABLE offer_items ADD COLUMN machine_type TEXT`,
   `ALTER TABLE spares_library ADD COLUMN machine_type TEXT`,
@@ -3638,6 +3639,10 @@ function bootstrapChallanEditApproval() {
     if (managementRoleId) upsertStep.run(chainId, 2, managementRoleId, 50000, 0);
   } catch (e) { console.error('[db] Challan edit approval bootstrap failed:', e.message); }
 }
+
+// Number Material Requests raised before request_no existed (no-op once done).
+raw.exec('BEGIN');
+try { require('../lib/materialRequests').backfillMrNumbers(raw); raw.exec('COMMIT'); } catch (e) { raw.exec('ROLLBACK'); throw e; }
 
 module.exports = { ensureMainProjectIndex, bootstrapProjectCreateGrant, bootstrapStockValuationGrant, bootstrapSoViewAmountsGrant, bootstrapSparesLibraryReviewPermission,
   db, isNew, issueRfqToken, dataDir, dbPath, bootstrapForeignPayments, bootstrapBgManageGrant,

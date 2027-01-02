@@ -18,6 +18,8 @@ const { buildDownloadFilename, buildVersionStamp } = require('../lib/downloadFil
 const { runInboundRfqScan } = require('../lib/inboundRfqMail');
 const { poReceivedQty } = require('../lib/purchaseOrders');
 const grnLots = require('../lib/grnLots');
+const materialRequests = require('../lib/materialRequests');
+const { generateMaterialRequestPdf } = require('../lib/materialRequestPdf');
 const QRCode = require('qrcode');
 const { LIVE_PO_COND, ORDERED_PO_COND, existsPo } = require('../lib/prLines');
 const { formatDate } = require('../lib/dateFormat');
@@ -2495,20 +2497,39 @@ router.post('/store/issue', requirePermission('store.manage'), (req, res) => {
 // department_id so project costing can read consumption straight off the
 // movement.
 router.get('/store/material-requests', requirePermission('store.manage'), (req, res) => {
-  res.json(db.prepare(`
-    SELECT smr.*, jc.stage as job_card_stage, p.project_code, p.title as project_title,
-      d.name as department_name, i.unit as item_master_unit,
-      ur.full_name as requested_by_name, ui.full_name as issued_by_name
-    FROM store_material_requests smr
-    LEFT JOIN job_cards jc ON jc.id = smr.job_card_id
-    LEFT JOIN projects p ON p.id = smr.project_id
-    LEFT JOIN departments d ON d.id = smr.department_id
-    LEFT JOIN items i ON i.id = smr.item_id
-    LEFT JOIN users ur ON ur.id = smr.requested_by
-    LEFT JOIN users ui ON ui.id = smr.issued_by
-    ORDER BY (smr.status = 'Pending') DESC, smr.id DESC
-  `).all());
+  res.json(materialRequests.requestLines(db));
 });
+// Issues the given Pending lines of one request (one project) in a single transaction. Returns false when it answered
+// with the reserved-stock refusal. Stock sufficiency is the caller's check.
+function issueRequestLines(req, res, lines, notes) {
+  const plan = grnLots.planIssue(db, lines.map(l => ({ item_id: l.item_id, quantity: l.quantity_requested })), lines[0].project_id);
+  if (refuseReserved(req, res, plan.conflicts)) return false;
+  db.transaction(() => {
+    const insert = db.prepare(`
+      INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, moved_by, lot_id)
+      VALUES (?, 'OUT', ?, ?, ?, ?, ?, ?)
+    `);
+    // The planner returns moves in line order, each line's adding up to its quantity (more than one when it spans lots).
+    let next = 0;
+    for (const l of lines) {
+      let need = l.quantity_requested, first = null;
+      while (need > 0.0005 && next < plan.moves.length) {
+        const m = plan.moves[next++];
+        const id = insert.run(m.item_id, m.quantity, l.job_card_id ? 'JobCard#' + l.job_card_id : 'Project#' + l.project_id,
+          l.project_id || null, l.department_id || null, req.user.id, m.lot_id).lastInsertRowid;
+        first = first || id;
+        need -= m.quantity;
+      }
+      db.prepare('UPDATE items SET current_stock = current_stock - ? WHERE id = ?').run(l.quantity_requested, l.item_id);
+      db.prepare(`UPDATE store_material_requests SET status = 'Issued', issued_by = ?, decision_notes = ?, stock_movement_id = ?, updated_at = (datetime('now','localtime')) WHERE id = ?`)
+        .run(req.user.id, notes, first, l.id);
+    }
+    logReservedOverride(req, plan.conflicts);
+  })();
+  return true;
+}
+const rejectRequestLine = (req, id, notes) => db.prepare(`UPDATE store_material_requests SET status = 'Rejected', issued_by = ?, decision_notes = ?, updated_at = (datetime('now','localtime')) WHERE id = ?`)
+  .run(req.user.id, notes, id);
 router.post('/store/material-requests/:id/action', requirePermission('store.manage'), (req, res) => {
   const reqRow = db.prepare('SELECT * FROM store_material_requests WHERE id = ?').get(req.params.id);
   if (!reqRow) return res.status(404).json({ error: 'Not found' });
@@ -2517,8 +2538,7 @@ router.post('/store/material-requests/:id/action', requirePermission('store.mana
   if (action !== 'Issue' && action !== 'Reject') return res.status(400).json({ error: "action must be 'Issue' or 'Reject'." });
   const notes = req.body.notes || null;
   if (action === 'Reject') {
-    db.prepare(`UPDATE store_material_requests SET status = 'Rejected', issued_by = ?, decision_notes = ?, updated_at = (datetime('now','localtime')) WHERE id = ?`)
-      .run(req.user.id, notes, reqRow.id);
+    rejectRequestLine(req, reqRow.id, notes);
     return res.json({ ok: true });
   }
   const item = db.prepare('SELECT * FROM items WHERE id = ?').get(reqRow.item_id);
@@ -2526,23 +2546,48 @@ router.post('/store/material-requests/:id/action', requirePermission('store.mana
   if (item.current_stock < reqRow.quantity_requested) {
     return res.status(400).json({ error: `Insufficient stock for ${item.name} - only ${item.current_stock} ${item.unit || ''} available, ${reqRow.quantity_requested} requested.` });
   }
-  const plan = grnLots.planIssue(db, [{ item_id: reqRow.item_id, quantity: reqRow.quantity_requested }], reqRow.project_id);
-  if (refuseReserved(req, res, plan.conflicts)) return;
-  const tx = db.transaction(() => {
-    const insert = db.prepare(`
-      INSERT INTO stock_movements (item_id, movement_type, quantity, reference, project_id, department_id, moved_by, lot_id)
-      VALUES (?, 'OUT', ?, ?, ?, ?, ?, ?)
-    `);
-    const moveIds = plan.moves.map(m => insert.run(m.item_id, m.quantity, reqRow.job_card_id ? 'JobCard#' + reqRow.job_card_id : 'Project#' + reqRow.project_id,
-      reqRow.project_id || null, reqRow.department_id || null, req.user.id, m.lot_id).lastInsertRowid);
-    db.prepare('UPDATE items SET current_stock = current_stock - ? WHERE id = ?').run(reqRow.quantity_requested, reqRow.item_id);
-    db.prepare(`
-      UPDATE store_material_requests SET status = 'Issued', issued_by = ?, decision_notes = ?, stock_movement_id = ?, updated_at = (datetime('now','localtime')) WHERE id = ?
-    `).run(req.user.id, notes, moveIds[0], reqRow.id);
-    logReservedOverride(req, plan.conflicts);
-  });
-  tx();
+  if (!issueRequestLines(req, res, [reqRow], notes)) return;
   res.json({ ok: true });
+});
+// Whole request: every Pending line that the stock covers is issued, the rest stay Pending; or every Pending line is rejected.
+// :id is any line of the request.
+router.post('/store/material-requests/:id/group-action', requirePermission('store.manage'), (req, res) => {
+  const row = db.prepare('SELECT request_no FROM store_material_requests WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  const action = req.body.action;
+  if (action !== 'Issue' && action !== 'Reject') return res.status(400).json({ error: "action must be 'Issue' or 'Reject'." });
+  const pending = db.prepare(`SELECT * FROM store_material_requests WHERE request_no = ? AND status = 'Pending' ORDER BY id`).all(row.request_no);
+  if (!pending.length) return res.status(400).json({ error: 'This request has no pending lines.' });
+  const notes = req.body.notes || null;
+  if (action === 'Reject') {
+    db.transaction(() => pending.forEach(l => rejectRequestLine(req, l.id, notes)))();
+    return res.json({ rejected: pending.length });
+  }
+  const stock = new Map(); // counted across lines, so the same item twice cannot overdraw
+  const fits = pending.filter(l => {
+    if (!stock.has(l.item_id)) stock.set(l.item_id, (db.prepare('SELECT current_stock FROM items WHERE id = ?').get(l.item_id) || {}).current_stock || 0);
+    if (stock.get(l.item_id) < l.quantity_requested) return false;
+    stock.set(l.item_id, stock.get(l.item_id) - l.quantity_requested);
+    return true;
+  });
+  if (!fits.length) return res.status(400).json({ error: 'No pending line has enough stock to be issued.' });
+  if (!issueRequestLines(req, res, fits, notes)) return;
+  res.json({ issued: fits.length, short: pending.length - fits.length });
+});
+// The slip for the whole request, by any of its line ids: Store (or Admin) and the person who raised it.
+router.get('/store/material-requests/:id/pdf', async (req, res) => {
+  const row = db.prepare('SELECT request_no, requested_by FROM store_material_requests WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  if (row.requested_by !== req.user.id && !hasPermission(req.user, 'store.manage')) return res.status(403).json({ error: 'Only Store or the person who raised this request can print it.' });
+  try {
+    const lines = materialRequests.requestLines(db, 'smr.request_no = ?', row.request_no);
+    const gen = await generateMaterialRequestPdf(lines, getCompanySettings());
+    const filename = buildDownloadFilename({ docType: 'Material_Request', reference: row.request_no, date: localDateFromValue(lines[0].created_at), version: buildVersionStamp() });
+    res.download(gen.outPath, filename, () => fs.rm(gen.tmpDir, { recursive: true, force: true }, () => {}));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Could not create the PDF.' });
+  }
 });
 
 // reference stores 'PO#'+id (an internal row id, see POST /store/receive) -

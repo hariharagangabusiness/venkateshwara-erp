@@ -899,8 +899,8 @@ window.openJobCardDetail = async (id) => {
 
   const materialHTML = `
     <h4>Material Requests ${canAct ? `<button class="btn small outline" onclick="openRequestMaterialModal(${c.id})">Request Material</button>` : ''}</h4>
-    ${materialRequests.length ? tableHTML(['Item', 'Qty', 'Status', 'Requested By', 'Notes'], materialRequests, r => `
-      <tr><td>${esc(r.item_master_name || r.item_name)}</td><td>${r.quantity_requested} ${esc(r.unit||'')}</td><td>${badge(r.status)}</td><td>${esc(r.requested_by_name)||'-'}</td><td>${esc(r.request_notes)||'-'}${r.decision_notes ? `<br><span class="muted">${esc(r.decision_notes)}</span>` : ''}</td></tr>`)
+    ${materialRequests.length ? tableHTML(['Request No', 'Item', 'Qty', 'Status', 'Requested By', 'Notes'], materialRequests, r => `
+      <tr><td style="white-space:nowrap;">${esc(r.request_no)}${r.requested_by === ME.id || has('store.manage') ? ` <button class="btn small outline" type="button" onclick="printMaterialRequest(${r.id}, '${esc(r.request_no)}')">PDF</button>` : ''}</td><td>${esc(r.item_master_name || r.item_name)}</td><td>${r.quantity_requested} ${esc(r.unit||'')}</td><td>${badge(r.status)}</td><td>${esc(r.requested_by_name)||'-'}</td><td>${esc(r.request_notes)||'-'}${r.decision_notes ? `<br><span class="muted">${esc(r.decision_notes)}</span>` : ''}</td></tr>`)
     : '<div class="empty">No material requests yet.</div>'}
   `;
 
@@ -1050,9 +1050,9 @@ window.submitProjectRequestMaterial = async (projectId) => {
   }
   const btn = document.getElementById('rm-submit'); btn.disabled = true;
   try {
-    await api(`/projects/${projectId}/request-material`, { method: 'POST', body: JSON.stringify({ department_id: val('rm-dept'), notes: val('rm-notes'), lines: RM_LINES }) });
-    closeAppModal();
-    alert('Material request sent to Store Q.');
+    const r = await api(`/projects/${projectId}/request-material`, { method: 'POST', body: JSON.stringify({ department_id: val('rm-dept'), notes: val('rm-notes'), lines: RM_LINES }) });
+    openAppModal('Request sent', `<p>Material request <b>${esc(r.request_no)}</b> was sent to Store Q.</p>
+      <div class="hig-savebar"><button class="btn outline" type="button" onclick="printMaterialRequest(${r.ids[0]}, '${esc(r.request_no)}')">PDF</button><button class="btn" type="button" onclick="closeAppModal()">Close</button></div>`);
   } catch (e) { btn.disabled = false; fail(e.message); }
 };
 // Multi-item Request Material modal (2026-10-26, replacing the original

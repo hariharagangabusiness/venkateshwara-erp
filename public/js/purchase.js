@@ -2583,16 +2583,10 @@ async function renderStockInOutSheet(el) {
       ${listSearchBoxHTML('grn-list', 'Search by PO no, item, vendor, invoice no, status or lot...', grnSearchChanged)}
       <div id="grn-table-wrap">${grnPageHTML(grnPage)}</div>
     `),
-    'material-requests': collapsiblePanel('material-requests', `Store Q — Material Requests (${materialRequests.filter(m => m.status === 'Pending').length} pending)`, `
-      <p class="muted">Material requisitions raised against a Job Card ("Request Material" in the Job Card detail) or straight against a Project ("Request Material" on the Projects page). Issuing one decrements stock and logs a stock movement tagged to the project, same as a normal Issue.</p>
-      ${tableHTML(['Job Card', 'Project', 'Department', 'Item', 'Qty', 'Requested By', 'Notes', 'Status', ''], materialRequests, r => `
-        <tr><td>${r.job_card_id ? `${esc(r.job_card_stage)||'-'} #${r.job_card_id}` : `<span class="badge Draft">[Project] ${esc(r.project_code)||'-'}</span>`}</td><td>${esc(r.project_code)||'-'}</td><td>${esc(r.department_name)||'-'}</td>
-          <td>${esc(r.item_master_name || r.item_name)}</td><td>${r.quantity_requested} ${esc(r.unit || r.item_master_unit || '')}</td>
-          <td>${esc(r.requested_by_name)||'-'}</td><td>${esc(r.request_notes)||'-'}</td><td>${badge(r.status)}</td>
-          <td>${actionButtonsCell(r.status === 'Pending' ? `
-            <button class="btn small green" type="button" onclick="actionMaterialRequest(${r.id}, 'Issue')">Issue</button>
-            <button class="btn small red" type="button" onclick="actionMaterialRequest(${r.id}, 'Reject')">Reject</button>
-          ` : (r.decision_notes ? esc(r.decision_notes) : ''))}</td></tr>`)}
+    'material-requests': collapsiblePanel('material-requests', `Store Q — Material Requests (${mrGroups(materialRequests).filter(g => g.status === 'Pending' || g.status === 'Partially Issued').length} pending)`, `
+      <p class="muted">Material requisitions raised against a Job Card ("Request Material" in the Job Card detail) or straight against a Project ("Request Material" on the Projects page). Issuing a line decrements stock and logs a stock movement tagged to the project, same as a normal Issue.</p>
+      ${listSearchBoxHTML('mr-list', 'Search MR no, project, sales order, requester, item...', mrRenderList)}
+      <div id="mr-list-wrap">${mrListHTML(materialRequests)}</div>
     `),
   };
   const stockLabels = { 'scan-barcode': 'Scan Barcode', 'stock-in-out': 'Stock In / Out', 'bulk-upload': 'Bulk Upload via Excel Template', 'recent-movements': 'Recent Movements', 'grn-reconciliation': 'GRN Reconciliation', 'material-requests': 'Store Q - Material Requests' };
@@ -2890,6 +2884,65 @@ window.storeMove = async (type) => {
   try {
     const body = { item_id: val('st-item'), quantity: val('st-qty') };
     await api('/purchase/store/' + type, { method: 'POST', body: JSON.stringify(body) });
+    navigate('stock-in-out');
+  } catch (e) { alert(e.message); }
+};
+// ---- Store Q: material requests, one row per request (request_no), collapsed until opened ----
+let MR_OPEN = new Set(), MR_ROWS = [];
+function mrGroups(rows) {
+  const by = new Map();
+  rows.forEach(r => { if (!by.has(r.request_no)) by.set(r.request_no, []); by.get(r.request_no).push(r); });
+  const open = (g) => g.status === 'Pending' || g.status === 'Partially Issued';
+  return [...by.values()].map(lines => {
+    const has = (s) => lines.some(l => l.status === s);
+    // Same rule as requestStatus() in lib/materialRequests.js.
+    const status = has('Pending') ? (has('Issued') ? 'Partially Issued' : 'Pending') : (has('Issued') ? 'Issued' : 'Rejected');
+    return { no: lines[0].request_no, head: lines[0], lines, status };
+  }).sort((a, b) => (open(b) - open(a)) || b.head.id - a.head.id);
+}
+function mrDetailHTML(g) {
+  return tableHTML(['Code', 'Item', 'Requested', 'Issued', 'In Stock', 'Notes', 'Status', ''], g.lines, r => {
+    const unit = esc(r.unit || r.item_master_unit || '');
+    return `<tr><td>${esc(r.item_code) || '-'}</td><td>${esc(r.item_master_name || r.item_name)}</td><td>${r.quantity_requested} ${unit}</td>
+      <td>${r.status === 'Issued' ? `${r.quantity_requested} ${unit}` : '—'}</td><td>${r.current_stock ?? '-'}</td>
+      <td>${esc(r.request_notes) || '-'}${r.decision_notes ? `<br><span class="muted">${esc(r.decision_notes)}</span>` : ''}</td><td>${badge(r.status)}</td>
+      <td>${actionButtonsCell(r.status === 'Pending' ? `
+        <button class="btn small green" type="button" onclick="actionMaterialRequest(${r.id}, 'Issue')">Issue</button>
+        <button class="btn small red" type="button" onclick="actionMaterialRequest(${r.id}, 'Reject')">Reject</button>` : '')}</td></tr>`;
+  });
+}
+function mrListHTML(rows) {
+  MR_ROWS = rows;
+  const q = listQuery('mr-list');
+  const groups = mrGroups(rows).filter(g => listMatches(q, [g.no, g.head.project_code, g.head.project_title, g.head.order_no, g.head.client_name, g.head.requested_by_name, g.head.department_name,
+    ...g.lines.flatMap(l => [l.item_code, l.item_master_name || l.item_name])].filter(Boolean).join(' ')));
+  if (!groups.length && q) return `<div class="empty">No material requests match "${esc(q)}".</div>`;
+  return tableHTML(['Request No', 'Project', 'Sales Order', 'Requested By', 'Date', 'Status', 'Items', ''], groups, g => {
+    const h = g.head, open = MR_OPEN.has(g.no), pending = g.lines.filter(l => l.status === 'Pending').length;
+    const issued = g.lines.filter(l => l.status === 'Issued').length;
+    return `<tr data-mr="${esc(g.no)}">
+      <td style="white-space:nowrap;"><button type="button" class="btn small outline" aria-expanded="${open}" onclick="mrToggle('${esc(g.no)}')">${open ? '&#9660;' : '&#9654;'} ${esc(g.no)}</button></td>
+      <td>${h.project_code ? `${esc(h.project_code)}<br><span class="muted">${esc(h.project_title)}</span>` : '-'}</td>
+      <td style="white-space:nowrap;">${esc(h.order_no) || '—'}</td>
+      <td>${esc(h.requested_by_name) || '-'}<br><span class="muted">${esc(h.department_name) || ''}${h.job_card_id ? ` · ${esc(h.job_card_stage) || ''} #${h.job_card_id}` : ''}</span></td>
+      <td>${fmtDMY(h.created_at)}</td><td>${badge(g.status)}</td>
+      <td>${g.lines.length}${issued && issued < g.lines.length ? `<br><span class="muted">${issued} of ${g.lines.length} issued</span>` : ''}</td>
+      <td>${actionButtonsCell(`${pending ? `<button class="btn small green" type="button" onclick="actionMaterialGroup(${h.id}, 'Issue')">Issue all available</button>
+        <button class="btn small red" type="button" onclick="actionMaterialGroup(${h.id}, 'Reject')">Reject pending</button>` : ''}
+        <button class="btn small outline" type="button" onclick="printMaterialRequest(${h.id}, '${esc(g.no)}')">PDF</button>`)}</td></tr>
+      ${open ? `<tr><td colspan="8">${mrDetailHTML(g)}</td></tr>` : ''}`;
+  });
+}
+function mrRenderList() { document.getElementById('mr-list-wrap').innerHTML = mrListHTML(MR_ROWS); }
+window.mrToggle = (no) => { MR_OPEN.has(no) ? MR_OPEN.delete(no) : MR_OPEN.add(no); mrRenderList(); };
+window.printMaterialRequest = (id, no) => downloadTemplateFile(`/purchase/store/material-requests/${id}/pdf`, `${no}.pdf`);
+window.actionMaterialGroup = async (id, action) => {
+  if (action === 'Reject' && !confirm('Reject every pending line of this request?')) return;
+  const notes = prompt(action === 'Issue' ? 'Issue notes (optional):' : 'Reason for rejecting (optional):');
+  if (notes === null) return;
+  try {
+    const r = await postWithOverride(`/purchase/store/material-requests/${id}/group-action`, { action, notes });
+    if (r.short) alert(`${r.issued} line(s) issued. ${r.short} line(s) are short of stock and stay Pending.`);
     navigate('stock-in-out');
   } catch (e) { alert(e.message); }
 };
