@@ -6,6 +6,7 @@ const { db } = require('../db');
 const { authRequired, requirePermission, requireRole, hasPermission } = require('../middleware/auth');
 const { projectDeletePlan, deleteProject, cleanupPreview, cleanupDelete, makeSubProject } = require('../lib/projectDelete');
 const { mainProject, takeSubCode } = require('../lib/mainProject');
+const { nextMrNo } = require('../lib/materialRequests');
 const { getProjectPlanSparesMode } = require('../lib/settings');
 const {
   PIPELINE_STAGES, STAGE_LABELS: STAGE_LABELS_SERVER, createJobCardsForProject, combinedStagesForRole,
@@ -913,10 +914,13 @@ router.post('/:id/request-material', requirePermission('job_card.manage'), (req,
     if (!(qty > 0)) return res.status(400).json({ error: `${prefix}enter a quantity greater than 0.` });
     resolved.push({ item, qty, notes: [remarks, String(l.request_notes || '').trim()].filter(Boolean).join(' - ') || null });
   }
-  const insert = db.prepare(`INSERT INTO store_material_requests (job_card_id, project_id, department_id, item_id, item_name, quantity_requested, unit, requested_by, request_notes)
-    VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  const ids = db.transaction(() => resolved.map(r => insert.run(p.id, departmentId, r.item.id, r.item.name, r.qty, r.item.unit || 'Nos', req.user.id, r.notes).lastInsertRowid))();
-  res.json({ ids });
+  const insert = db.prepare(`INSERT INTO store_material_requests (request_no, job_card_id, project_id, department_id, item_id, item_name, quantity_requested, unit, requested_by, request_notes)
+    VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const out = db.transaction(() => {
+    const request_no = nextMrNo(db, localDateStr());
+    return { request_no, ids: resolved.map(r => insert.run(request_no, p.id, departmentId, r.item.id, r.item.name, r.qty, r.item.unit || 'Nos', req.user.id, r.notes).lastInsertRowid) };
+  })();
+  res.json(out);
 });
 // Net material issued: OUT (job-card / store issue, challan out, manual out) minus challan RETURNS only. GRN receipts and manual IN against a
 // project are procurement, not returns, so they are left out. Value only for stock.view_valuation holders (the ledger never creates it otherwise).
@@ -982,18 +986,20 @@ router.post('/job-cards/:id/request-material', requirePermission('job_card.manag
     resolved.push({ item, qty, notes: l.request_notes || null });
   }
   const insert = db.prepare(`
-    INSERT INTO store_material_requests (job_card_id, project_id, department_id, item_id, item_name, quantity_requested, unit, requested_by, request_notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO store_material_requests (request_no, job_card_id, project_id, department_id, item_id, item_name, quantity_requested, unit, requested_by, request_notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ids = [];
+  let request_no;
   const tx = db.transaction(() => {
+    request_no = nextMrNo(db, localDateStr());
     resolved.forEach(r => {
-      const info = insert.run(jc.id, jc.project_id || null, jc.department_id || null, r.item.id, r.item.name, r.qty, r.item.unit || 'Nos', req.user.id, r.notes);
+      const info = insert.run(request_no, jc.id, jc.project_id || null, jc.department_id || null, r.item.id, r.item.name, r.qty, r.item.unit || 'Nos', req.user.id, r.notes);
       ids.push(info.lastInsertRowid);
     });
   });
   tx();
-  res.json({ ids });
+  res.json({ ids, request_no });
 });
 
 // ---- Comments / handover notes ----
