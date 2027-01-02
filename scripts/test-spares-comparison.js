@@ -12,10 +12,14 @@ const line = (o, title) => run("INSERT INTO offer_items (offer_id, item_code, se
 
 line(offer('1', 'Sent'), 'Bearing 6205');
 line(offer('2', 'Sent'), 'Bearing 6310');
-line(offer('3', 'Draft'), 'Draft only');
+const draft = offer('3', 'Draft'); line(draft, 'Draft only');
 
 const rows = sc.perCustomer(client);
-assert.deepStrictEqual(rows.map(r => r.spare).sort(), ['Bearing 6205', 'Bearing 6310']); // same line letter and description stay apart
+assert.deepStrictEqual(rows.map(r => r.spare).sort(), ['Bearing 6205', 'Bearing 6310', 'Draft only']); // same line letter and description stay apart
 assert.strictEqual(rows[0].last_quoted_rate, 450);
+const status = () => sc.perCustomer(client).find(r => r.spare === 'Draft only').last_quoted_status;
+assert.strictEqual(status(), 'Draft');
+run("UPDATE offers SET status = 'Sent' WHERE id = ?", draft);
+assert.strictEqual(status(), 'Sent');
 assert.strictEqual(sc.searchBySpare('6310 bearing').length, 1);
 console.log('sparesComparison: all assertions passed');
